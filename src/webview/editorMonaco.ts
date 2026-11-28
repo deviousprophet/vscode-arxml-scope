@@ -447,6 +447,10 @@ function updateInspector(): void {
 		renderStaleDetails(stale);
 		return;
 	}
+	renderRowDetails(focus);
+}
+
+function renderRowDetails(focus: DetailsFocusAnchor | undefined): void {
 	const row = selectedRow();
 	if (row === undefined) {
 		inspectorRows.renderEmpty();
@@ -857,14 +861,16 @@ function markStaleDraft(nodeId: string, field: EditField, display: string): void
 /** Mark every queued/invalid draft whose row the latest rebuild removed. */
 function markMissingDraftsStale(): void {
 	for (const edit of pendingEdits.values()) {
-		if (!rowById.has(edit.nodeId)) {
-			markStaleDraft(edit.nodeId, edit.field ?? 'value', edit.display);
-		}
+		markStaleIfMissing(edit.nodeId, edit.field ?? 'value', edit.display);
 	}
 	for (const invalid of invalidEdits.values()) {
-		if (!rowById.has(invalid.nodeId)) {
-			markStaleDraft(invalid.nodeId, invalid.field, invalid.display);
-		}
+		markStaleIfMissing(invalid.nodeId, invalid.field, invalid.display);
+	}
+}
+
+function markStaleIfMissing(nodeId: string, field: EditField, display: string): void {
+	if (!rowById.has(nodeId)) {
+		markStaleDraft(nodeId, field, display);
 	}
 }
 
@@ -892,21 +898,13 @@ function renderStaleBanner(): void {
 
 /** Drop every blocked draft and restore the host rows, keeping other drafts. */
 function discardStaleDrafts(): void {
-	const staleNodes = new Set<string>();
-	for (const [key, stale] of Array.from(staleDrafts)) {
-		staleNodes.add(stale.nodeId);
-		dropDraft(key, stale.nodeId);
-	}
+	const staleNodes = dropAllStaleDrafts();
 	staleDrafts.clear();
 	for (const nodeId of staleNodes) {
-		if (!draftForNode(nodeId)) {
-			draftRows.delete(nodeId);
-		}
+		forgetEmptyDraft(nodeId);
 	}
 	saveRequested = false;
-	if (selectedId !== undefined && !rowById.has(selectedId)) {
-		selectedId = undefined;
-	}
+	clearDeadSelection();
 	subtreeIds = subtreeRowIdsOf(selectedId);
 	documentModel = buildSyntheticDocument(rows, header);
 	overlayLocalEdits(documentModel);
@@ -917,37 +915,58 @@ function discardStaleDrafts(): void {
 	updateDirtyStatus();
 }
 
-function dropDraft(key: string, nodeId: string): void {
-	pendingEdits.delete(key);
-	invalidEdits.delete(key);
-	for (const [editId, edit] of Array.from(inflightEdits)) {
-		if (draftKey(edit.nodeId, edit.field) === key) {
-			inflightEdits.delete(editId);
-		}
+/** Drops every stale draft, returning the nodes they belonged to. */
+function dropAllStaleDrafts(): Set<string> {
+	const staleNodes = new Set<string>();
+	for (const [key, stale] of Array.from(staleDrafts)) {
+		staleNodes.add(stale.nodeId);
+		dropDraft(key, stale.nodeId);
 	}
-	for (const [editId, intent] of Array.from(renameIntents)) {
-		if (draftKey(intent.nodeId, 'shortName') === key) {
-			renameIntents.delete(editId);
-		}
-	}
+	return staleNodes;
+}
+
+function forgetEmptyDraft(nodeId: string): void {
 	if (!draftForNode(nodeId)) {
 		draftRows.delete(nodeId);
 	}
 }
 
+function clearDeadSelection(): void {
+	if (selectedId !== undefined && !rowById.has(selectedId)) {
+		selectedId = undefined;
+	}
+}
+
+function dropDraft(key: string, nodeId: string): void {
+	pendingEdits.delete(key);
+	invalidEdits.delete(key);
+	deleteMatching(inflightEdits, (edit) => draftKey(edit.nodeId, edit.field) === key);
+	deleteMatching(renameIntents, (intent) => draftKey(intent.nodeId, 'shortName') === key);
+	if (!draftForNode(nodeId)) {
+		draftRows.delete(nodeId);
+	}
+}
+
+/** Deletes the entries a predicate accepts, over a snapshot so deletion is safe. */
+function deleteMatching<K, T>(edits: Map<K, T>, matches: (edit: T) => boolean): void {
+	for (const [editId, edit] of Array.from(edits)) {
+		if (matches(edit)) {
+			edits.delete(editId);
+		}
+	}
+}
+
 function draftForNode(nodeId: string): boolean {
-	for (const edit of pendingEdits.values()) {
+	return (
+		hasDraftNode(pendingEdits.values(), nodeId) ||
+		hasDraftNode(inflightEdits.values(), nodeId) ||
+		hasDraftNode(invalidEdits.values(), nodeId)
+	);
+}
+
+function hasDraftNode(edits: Iterable<{ nodeId: string }>, nodeId: string): boolean {
+	for (const edit of edits) {
 		if (edit.nodeId === nodeId) {
-			return true;
-		}
-	}
-	for (const edit of inflightEdits.values()) {
-		if (edit.nodeId === nodeId) {
-			return true;
-		}
-	}
-	for (const invalid of invalidEdits.values()) {
-		if (invalid.nodeId === nodeId) {
 			return true;
 		}
 	}
@@ -992,9 +1011,17 @@ function renderErrorStrip(first: InvalidEdit | undefined): void {
 	}
 	// The field's own surface owns the refusal while Details is visible; the top
 	// strip is the fallback for a hidden Details tab, never a second copy.
-	const visible = first !== undefined && !detailsShowsInvalid(first);
+	const visible = errorStripVisible(first);
 	errorStrip.hidden = !visible;
-	errorStrip.textContent = visible && first !== undefined ? `${invalidHeadline(first)} — ${first.message}` : '';
+	errorStrip.textContent = errorStripText(first, visible);
+}
+
+function errorStripVisible(first: InvalidEdit | undefined): boolean {
+	return first !== undefined && !detailsShowsInvalid(first);
+}
+
+function errorStripText(first: InvalidEdit | undefined, visible: boolean): string {
+	return visible && first !== undefined ? `${invalidHeadline(first)} — ${first.message}` : '';
 }
 
 function applyErrorMarkers(): void {
@@ -1759,17 +1786,23 @@ function applySelection(nextSelectedId: string | undefined): void {
 	if (nextSelectedId !== undefined) {
 		selectedId = nextSelectedId;
 	}
-	if (selectedId !== undefined && !rowById.has(selectedId)) {
-		if (staleForNode(selectedId) !== undefined) {
-			// The host selection still names the blocked draft; keep it so Details
-			// can explain the dead row instead of silently moving to another node.
-			return;
-		}
-		// A patch without a selection still follows a rename the re-scan proved, so
-		// the Details panel never targets a dead id (the renamed container or any
-		// draft-bearing row under it).
-		selectedId = renamedSelection(selectedId);
+	followDeadSelection();
+}
+
+/** Moves a dead selection to its renamed row unless a blocked draft still owns it. */
+function followDeadSelection(): void {
+	if (selectedId === undefined || rowById.has(selectedId)) {
+		return;
 	}
+	if (staleForNode(selectedId) !== undefined) {
+		// The host selection still names the blocked draft; keep it so Details
+		// can explain the dead row instead of silently moving to another node.
+		return;
+	}
+	// A patch without a selection still follows a rename the re-scan proved, so
+	// the Details panel never targets a dead id (the renamed container or any
+	// draft-bearing row under it).
+	selectedId = renamedSelection(selectedId);
 }
 
 function renamedSelection(id: string): string | undefined {

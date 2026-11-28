@@ -1208,13 +1208,12 @@ function requestSave(side: unknown): void {
 	postToHost({ type: 'save', side } satisfies DiffWebviewToProvider);
 }
 function isSaveShortcut(event: KeyboardEvent): boolean {
-	return (
-		(event.ctrlKey || event.metaKey) &&
-		!event.altKey &&
-		!event.shiftKey &&
-		!event.repeat &&
-		event.key.toLowerCase() === 's'
-	);
+	return isSaveChord(event) && !event.repeat && event.key.toLowerCase() === 's';
+}
+
+/** `Ctrl+S`/`Cmd+S` without any other modifier. */
+function isSaveChord(event: KeyboardEvent): boolean {
+	return (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
 }
 /**
  * `Ctrl+S`/`Cmd+S` saves the focused dirty side, or the receiving side of the

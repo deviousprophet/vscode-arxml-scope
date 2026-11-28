@@ -115,13 +115,18 @@ async function readFileIndex(uri: vscode.Uri, maxBytes: number): Promise<FileInd
 	}
 	const builder = new IndexBuilder(uri.toString());
 	const decoding: FileDecoding = { head: Buffer.alloc(0) };
+	await feedFile(builder, decoding, uri);
+	finishDecoding(builder, decoding);
+	return builder.finish();
+}
+
+/** Streams the whole file into the builder, refusing an encoding the index cannot read. */
+async function feedFile(builder: IndexBuilder, decoding: FileDecoding, uri: vscode.Uri): Promise<void> {
 	for await (const chunk of createReadStream(uri.fsPath, { highWaterMark: CHUNK_BYTES })) {
 		if (!writeChunk(builder, decoding, chunk)) {
 			throw new IndexSkipError('unsupported-encoding');
 		}
 	}
-	finishDecoding(builder, decoding);
-	return builder.finish();
 }
 
 /** Feeds one stream chunk through the decoder, detecting the encoding on the head. */
@@ -595,12 +600,19 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 
 	/** Hidden while disabled, and on a window with nothing to report. */
 	private shouldHideStatus(settings: IndexSettings, stats: IndexStats): boolean {
-		if (!settings.enabled) {
-			return true;
-		}
-		// A skipped file is a report even when nothing was indexed: keep the item
-		// so the tooltip can name the reason.
-		return !this.building && stats.files === 0 && this.skipped.size === 0 && workspaceFoldersExist();
+		return !settings.enabled || this.hasNothingToReport(stats);
+	}
+
+	/**
+	 * A skipped file is a report even when nothing was indexed: keep the item
+	 * so the tooltip can name the reason.
+	 */
+	private hasNothingToReport(stats: IndexStats): boolean {
+		return !this.building && stats.files === 0 && this.noReportableWork();
+	}
+
+	private noReportableWork(): boolean {
+		return this.skipped.size === 0 && workspaceFoldersExist();
 	}
 
 	private statusTooltip(stats: IndexStats, mode: ReturnType<typeof crossFileRulesSetting>): string {

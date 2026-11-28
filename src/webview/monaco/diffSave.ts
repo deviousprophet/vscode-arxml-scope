@@ -24,11 +24,10 @@ export function saveTargetSide(
 	lastReceiving: DiffSide | undefined,
 	isDirty: (side: DiffSide) => boolean
 ): DiffSide | undefined {
-	if (focused !== undefined && isDirty(focused)) {
-		return focused;
-	}
-	if (lastReceiving !== undefined && isDirty(lastReceiving)) {
-		return lastReceiving;
-	}
-	return undefined;
+	return dirtySide(focused, isDirty) ?? dirtySide(lastReceiving, isDirty);
+}
+
+/** The side when it is dirty; an undefined or clean side never saves. */
+function dirtySide(side: DiffSide | undefined, isDirty: (side: DiffSide) => boolean): DiffSide | undefined {
+	return side !== undefined && isDirty(side) ? side : undefined;
 }

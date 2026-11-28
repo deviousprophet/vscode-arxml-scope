@@ -173,7 +173,7 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 /** What one side save did; only the failed outcomes are reported to the page. */
-export type DiffSaveOutcome = 'saved' | 'clean' | 'missing' | 'refused';
+type DiffSaveOutcome = 'saved' | 'clean' | 'missing' | 'refused';
 /**
  * Saves one compared side through VS Code's normal document save path.
  *
@@ -820,11 +820,8 @@ export class DiffPanel {
 			return plan.span;
 		};
 
-		/** The module row at the top of a parent chain, and the name the user reads. */
-		const moduleAtTop = (
-			parentKey: string | null,
-			sourceSide: 'left' | 'right'
-		): { key: string; label: string } | undefined => {
+		/** The last module row on the chain to the root: the outermost ancestor. */
+		const outermostModuleRow = (parentKey: string | null): DiffRow | undefined => {
 			let moduleRow: DiffRow | undefined;
 			for (const index of parentChain(parentKey)) {
 				const row = current.rows[index];
@@ -832,16 +829,55 @@ export class DiffPanel {
 					moduleRow = row;
 				}
 			}
+			return moduleRow;
+		};
+
+		/** The name the user reads for a module cell, with its definition ref when it has one. */
+		const moduleLabel = (cell: DiffCell | undefined): string => {
+			const shortName = cellName(cell);
+			if (shortName === undefined) {
+				return 'the module';
+			}
+			return `"${shortName}"${refSuffix(cell)}`;
+		};
+
+		const cellName = (cell: DiffCell | undefined): string | undefined => {
+			if (cell === undefined) {
+				return undefined;
+			}
+			return cell.shortName ?? cell.label;
+		};
+
+		const refSuffix = (cell: DiffCell | undefined): string => {
+			const ref = cell?.definitionRef;
+			return ref ? ` (${ref})` : '';
+		};
+
+		/** The module row at the top of a parent chain, and the name the user reads. */
+		const moduleAtTop = (
+			parentKey: string | null,
+			sourceSide: 'left' | 'right'
+		): { key: string; label: string } | undefined => {
+			const moduleRow = outermostModuleRow(parentKey);
 			if (moduleRow === undefined) {
 				return undefined;
 			}
-			const cell = cellOn(moduleRow, sourceSide);
-			const shortName = cell?.shortName ?? cell?.label;
-			if (shortName === undefined) {
-				return { key: moduleRow.key, label: 'the module' };
-			}
-			const named = cell?.definitionRef ? `"${shortName}" (${cell.definitionRef})` : `"${shortName}"`;
-			return { key: moduleRow.key, label: named };
+			return { key: moduleRow.key, label: moduleLabel(cellOn(moduleRow, sourceSide)) };
+		};
+
+		/** Refuses a copy of a chain whose top module is missing on the target. */
+		const refuseMissingChain = async (parentKey: string | null, side: 'left' | 'right'): Promise<void> => {
+			const module = moduleAtTop(parentKey, side);
+			const target = otherSideOf(side);
+			const message = module === undefined
+				? `The module is missing on the ${target}; copy its module row first.`
+				: `Module ${module.label} is missing on the ${target}; copy its module row first.`;
+			await refuseActiveCopy(
+				message,
+				module === undefined
+					? undefined
+					: { kind: 'reveal', label: 'Reveal module', side, key: module.key }
+			);
 		};
 
 		/** Creates the missing ancestors around the copied element and inserts the chain. */
@@ -854,18 +890,7 @@ export class DiffPanel {
 			const targetSide = otherSideOf(side);
 			const chain = ancestorChain(row.parentKey, side, childKindOf(row.kind));
 			if (chain === undefined) {
-				const module = moduleAtTop(row.parentKey, side);
-				const target = otherSideOf(side);
-				const message =
-					module === undefined
-						? `The module is missing on the ${target}; copy its module row first.`
-						: `Module ${module.label} is missing on the ${target}; copy its module row first.`;
-				await refuseActiveCopy(
-					message,
-					module === undefined
-						? undefined
-						: { kind: 'reveal', label: 'Reveal module', side, key: module.key }
-				);
+				await refuseMissingChain(row.parentKey, side);
 				return true;
 			}
 			// The chain belongs *inside* the anchor parent: its last existing child is
@@ -1055,6 +1080,10 @@ export class DiffPanel {
 				void refreshNow();
 				return true;
 			}
+			return handleQueryMessage(message);
+		};
+
+		const handleQueryMessage = (message: DiffWebviewToProvider): boolean => {
 			if (message.type === 'matchMode') {
 				onMatchMode(message.semantic);
 				return true;
@@ -1066,16 +1095,22 @@ export class DiffPanel {
 			return false;
 		};
 
+		/** Reports a save the host refused or could not find open. */
+		const reportSaveOutcome = async (uri: vscode.Uri, outcome: DiffSaveOutcome): Promise<void> => {
+			if (outcome === 'missing') {
+				await postError(`"${fileName(uri)}" is not open; reopen it and try again.`);
+				return;
+			}
+			if (outcome === 'refused') {
+				await postError(`"${fileName(uri)}" could not be saved.`);
+			}
+		};
+
 		/** Saves one side; a failure keeps the markers and reaches the page's error notice. */
 		const handleSave = async (side: 'left' | 'right'): Promise<void> => {
 			const uri = side === 'left' ? leftUri : rightUri;
 			try {
-				const outcome = await saveDiffDocument(uri);
-				if (outcome === 'missing') {
-					await postError(`"${fileName(uri)}" is not open; reopen it and try again.`);
-				} else if (outcome === 'refused') {
-					await postError(`"${fileName(uri)}" could not be saved.`);
-				}
+				await reportSaveOutcome(uri, await saveDiffDocument(uri));
 			} catch (error) {
 				await postError(`"${fileName(uri)}" could not be saved: ${errorMessage(error)}`);
 			}
@@ -1110,13 +1145,7 @@ export class DiffPanel {
 			}
 		};
 
-		const handleMessage = (message: DiffWebviewToProvider): void => {
-			if (handleSessionMessage(message)) {
-				return;
-			}
-			if (handleMergeProtocol(message)) {
-				return;
-			}
+		const handleRowAction = (message: DiffWebviewToProvider): void => {
 			if (message.type === 'save') {
 				void handleSave(message.side);
 				return;
@@ -1124,6 +1153,13 @@ export class DiffPanel {
 			if (message.type === 'reveal') {
 				void reveal(message.side, message.key);
 			}
+		};
+
+		const handleMessage = (message: DiffWebviewToProvider): void => {
+			if (handleSessionMessage(message) || handleMergeProtocol(message)) {
+				return;
+			}
+			handleRowAction(message);
 		};
 
 		disposables.push(

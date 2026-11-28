@@ -2279,18 +2279,18 @@ export function changeSummaryText(summary: DiffSummary): string | undefined {
 	if (total === 0) {
 		return undefined;
 	}
-	const parts: string[] = [];
-	if (summary.changed > 0) {
-		parts.push(`${summary.changed} changed`);
-	}
-	if (summary.added > 0) {
-		parts.push(`${summary.added} added`);
-	}
-	if (summary.removed > 0) {
-		parts.push(`${summary.removed} removed`);
-	}
+	const parts = [
+		countText(summary.changed, 'changed'),
+		countText(summary.added, 'added'),
+		countText(summary.removed, 'removed')
+	].filter((part): part is string => part !== undefined);
 	const count = `${total} change${total === 1 ? '' : 's'}`;
 	return parts.length > 1 ? `${count} (${parts.join(', ')})` : count;
+}
+
+/** One counted change kind, or nothing when the kind has no rows. */
+function countText(count: number, label: string): string | undefined {
+	return count > 0 ? `${count} ${label}` : undefined;
 }
 
 /** Builds the document the panel embeds and refreshes. */

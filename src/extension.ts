@@ -84,13 +84,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 function logActivationFailure(context: vscode.ExtensionContext, error: unknown): void {
 	const channel = vscode.window.createOutputChannel('ARXML Scope');
 	context.subscriptions.push(channel);
-	channel.appendLine(`[activate] engine start failed: ${error instanceof Error ? error.message : String(error)}`);
-	if (error instanceof Error && error.cause instanceof Error) {
-		channel.appendLine(`[activate] cause: ${error.cause.message}`);
+	channel.appendLine(`[activate] engine start failed: ${errorDetail(error)}`);
+	const cause = error instanceof Error ? error.cause : undefined;
+	if (cause instanceof Error) {
+		channel.appendLine(`[activate] cause: ${cause.message}`);
 	}
-	if (error instanceof Error && error.stack !== undefined) {
-		channel.appendLine(error.stack);
+	const stack = stackOf(error);
+	if (stack !== undefined) {
+		channel.appendLine(stack);
 	}
+}
+
+/** The stack when the thrown value has one; anything thrown is still logged without it. */
+function stackOf(error: unknown): string | undefined {
+	if (!(error instanceof Error)) {
+		return undefined;
+	}
+	return error.stack;
+}
+
+/** The error's message when it has one; anything thrown is still logged. */
+function errorDetail(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
 }
 
 // This method is called when your extension is deactivated

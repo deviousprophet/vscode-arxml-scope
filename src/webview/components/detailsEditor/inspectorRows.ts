@@ -115,11 +115,28 @@ export function createInspectorRows(host: InspectorRowsHost): InspectorRows {
 	/** Derived formats follow the draft; an unformattable draft keeps no stale numbers. */
 	function appendFormats(container: HTMLElement, row: EcucRow, data: InspectorFields): void {
 		const draft = host.valueDraft?.(row);
-		const formats = draft === undefined ? data.formats : (host.valueFormats?.(row, data) ?? data.formats);
-		if (draft !== undefined && data.formats.length > 0 && formats.length === 0) {
+		const formats = formatsForDraft(draft, row, data);
+		if (lostFormats(draft, data, formats)) {
 			container.appendChild(inspectorRow('Numeric formats', 'last accepted value'));
 			return;
 		}
+		appendFormatRows(container, formats);
+	}
+
+	function formatsForDraft(draft: string | undefined, row: EcucRow, data: InspectorFields): ParameterFormat[] {
+		return draft === undefined ? data.formats : (host.valueFormats?.(row, data) ?? data.formats);
+	}
+
+	/** A typed draft that no longer parses hides its stale derived numbers. */
+	function lostFormats(
+		draft: string | undefined,
+		data: InspectorFields,
+		formats: readonly ParameterFormat[]
+	): boolean {
+		return draft !== undefined && data.formats.length > 0 && formats.length === 0;
+	}
+
+	function appendFormatRows(container: HTMLElement, formats: readonly ParameterFormat[]): void {
 		for (const format of formats) {
 			container.appendChild(inspectorRow(format.label, format.value));
 		}

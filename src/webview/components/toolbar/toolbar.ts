@@ -209,16 +209,25 @@ function setPressed(id: string, pressed: boolean): void {
  * unpressed, so an inert control never reads as switched on.
  */
 function applyContextState(context: HTMLElement, changesOnly: boolean, active: boolean): void {
-	if (changesOnly) {
-		context.removeAttribute('disabled');
-	} else {
-		context.setAttribute('disabled', '');
-	}
-	context.setAttribute('aria-pressed', changesOnly && active ? 'true' : 'false');
+	setDisabled(context, !changesOnly);
+	context.setAttribute('aria-pressed', pressedValue(changesOnly, active));
 	context.title = changesOnly
 		? 'Show 5 unchanged lines above and below each difference'
 		: 'Context applies to Show diff';
 	context.setAttribute('aria-label', changesOnly ? 'Show 5 lines of context' : 'Context applies to Show diff');
+}
+
+/** Pressed only where Context can act: an inert control never reads as switched on. */
+function pressedValue(changesOnly: boolean, active: boolean): string {
+	return changesOnly && active ? 'true' : 'false';
+}
+
+function setDisabled(element: HTMLElement, disabled: boolean): void {
+	if (disabled) {
+		element.setAttribute('disabled', '');
+		return;
+	}
+	element.removeAttribute('disabled');
 }
 
 function setMatchButton(id: string, active: boolean, pending: boolean): void {
