@@ -188,11 +188,11 @@ shared row primitive in `src/webview/render/rowView.ts`; the editor and diff pag
   renders `Condition`/`Conditions` through `conditionCodeRow` in a wrapped `.condition-code` block.
 - **Synthetic line tokens follow the row shape.** A container line with a definition label is
   `type` for the label and `string` for the quoted short name. A container with an empty or
-  missing definition ref starts with the quoted short name and must emit `string` for that
-  leading token, never `type`. Module labels are `variable`, parameter/reference labels are
-  `variable`, quoted values are `string`, reference targets are the reference/function token,
-  and braces/conditions/annotations use the delimiter/syscond/comment tokens. The aligned diff
-  line follows the same tokenizer.
+  missing definition ref starts with its quoted short name, which is the node's only label, so it
+  emits `type`; a quoted short name later in the line still emits `string`. Module labels are
+  `variable`, parameter/reference labels are `variable`, quoted values are `string`, reference
+  targets are the reference/function token, and braces/conditions/annotations use the
+  delimiter/syscond/comment tokens. The aligned diff line follows the same tokenizer.
 - Rows are built with `document.createElement` / `textContent`; the only `innerHTML`-like SVG is the
   inline twisty created with `createElementNS`. Brace rows are `aria-hidden`.
 - The details control is `<input class="details-value">` for numeric/text types and a
@@ -267,9 +267,9 @@ shared row primitive in `src/webview/render/rowView.ts`; the editor and diff pag
 
 ## Manual previews
 
-The webview is served and captured by the `webview-preview` skill
-(`.agents/skills/webview-preview/`); see its
-[`SKILL.md`](../../../.agents/skills/webview-preview/SKILL.md) for the executable workflow and
+The webview is served and captured by the `ux-review` skill's Preview mode
+(`.agents/skills/ux-review/`); see its
+[`SKILL.md`](../../../.agents/skills/ux-review/SKILL.md) for the executable workflow and
 [`preview-audit.md`](./preview-audit.md) for the rendered-geometry invariants. The harness wraps the
 production `editorShell`/`diffShell` page; a second renderer is a test that agrees with itself.
 
@@ -335,8 +335,9 @@ produced it.
 - The diff toolbar uses icon-over-label buttons. The left group is **Show all** / **Show diff**, a
   divider, **Context**, a divider, **Semantic** / **Strict**, a divider, **Prev diff** /
   **Next diff**, a divider, **Merge**, a divider, **Collapse** / **Expand**. **Swap sides** is the
-  centered control over the pane divider; the right group is the live mode status. There is no
-  changed/added/removed/renamed count summary and no Search slot: find is Monaco's native widget.
+  centered control over the pane divider; the right group is the live mode status: `Switching to …`
+  while a mode switch is pending, otherwise the compact change count. There is no
+  changed/added/removed/renamed filter and no Search slot: find is Monaco's native widget.
   **Context** is the only standalone toggle: active by default, fixed at 5 unchanged rows above and
   below each change, disabled in Show all. While a mode switch is pending, the toolbar shows
   `aria-busy`, a spinner and a live `Switching to …` status instead of a silent wait. Search is

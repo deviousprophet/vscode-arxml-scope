@@ -305,7 +305,11 @@ function pushLabel(text: string, at: number, push: PushToken): number {
 
 function pushLeadingToken(text: string, at: number, push: PushToken): number {
 	if (text[at] === '"') {
-		return pushQuoted(text, at, push);
+		// No line starts with a quoted value: a leading quote is the short name of a
+		// container with no usable definition ref, so it is the node's label.
+		const close = quotedEnd(text, at);
+		push(at, close, 'type');
+		return close;
 	}
 	if (text[at] === '@') {
 		push(at, text.length, 'comment');

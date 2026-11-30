@@ -105,9 +105,10 @@ reference target, contexts, conditions and annotations as applicable.
   **Definition description** and **Definition file**. Only declared fields appear.
 - References show **Jump to target** only when the target resolves to a row in the same file.
 - **Reveal in source** opens the text editor at the node's range.
-- The Details status line carries follow failures and a field refusal when the Details tab is hidden;
-  field errors otherwise appear inline beside the control. There is no banner and no Source block or
-  copy action.
+- The Details status line carries follow failures. A field refusal appears inline beside the control
+  while Details is visible and in the top strip when it is hidden; the status line never repeats it.
+  There is no field-error banner, Source block or copy action; the stale-draft banner is the only
+  page-level recovery notice.
 
 ## Workspace index and definitions
 
@@ -176,7 +177,8 @@ invalidates it, and the next **Find References** rebuilds it lazily.
 
 The right edge also has a **Conditions** tab. Both tabs share the panel; only one is visible at a time.
 The toolbar's **Sidebar** toggle hides the whole shell and gives the Document the full width; showing
-it restores the previous tab (Details by default). The sidebar width, active tab, section sizes,
+it restores the previous tab (Details by default). It is a quiet chrome toggle: its pressed state is a
+subtle tint, not the primary option fill the Semantic/Strict group uses. The sidebar width, active tab, section sizes,
 collapsed sections and visibility persist across a webview reload.
 
 ## Editing rules
@@ -209,9 +211,17 @@ never marked.
 - Details typing is live; `Enter` does not commit. `Escape` restores the field's accepted value, and
   `Tab` uses normal browser focus movement without writing.
 - Integer, Float, Boolean and XML-invalid input is marked locally as a problem while typing; the host
-  still validates the complete value against Rust before it reaches the document.
-- A refusal keeps the typed text, marks the field and the page error strip, and blocks save. The
-  refused value never reaches the file.
+  still validates the complete value against Rust before it reaches the document. Numeric formats
+  follow the draft; while the draft cannot be formatted they read `last accepted value` instead of
+  showing the previous numbers.
+- A refusal keeps the typed text, marks the field inline, and blocks save; the toolbar carries one
+  compact `Invalid value`/`Short name refused`/`Save blocked` state. The same reason is not repeated
+  in the page strip or the status line while the field is visible. The refused value never reaches
+  the file.
+- If an external change removes the draft's row, the draft is kept but marked blocked: a persistent
+  banner says **This row is no longer in the file**, that row's Details controls are disabled, and
+  **Discard draft** removes the local text while **Reload** re-scans the document. `Ctrl+S` stays
+  blocked and does not resend the dead draft.
 - A value backed by CDATA is shown but not editable.
 - A module cannot be renamed: its short name is part of every container id.
 - Direct typing is local-first: the value stays visible while the host write is in flight, and a
@@ -286,9 +296,9 @@ lookup is also cross-file and updates an open panel when a definition file chang
 |---|---|---|---|
 | `arxmlScope.ecuc.editor.sort` | `all` / `declaration` | `all` | `all` sorts modules, containers, parameters and references by the display rules; `declaration` keeps the file's own order. |
 | `arxmlScope.ecuc.editor.sortExcept` | array of `DEFINITION-REF` tails | the 15-entry legacy list | Rows whose definition tail matches keep declaration order even under `sort: all`. |
-| `arxmlScope.ecuc.editor.revealMode` | `beside` / `focus` / `replace` | `beside` | `beside` opens the source next to the editor and keeps focus in the tree; `focus` also moves focus to the source; `replace` swaps the ECUC editor's tab for the text editor. |
+| `arxmlScope.ecuc.editor.revealMode` | `beside` / `focus` / `replace` | `beside` | `beside` opens the source next to the editor and keeps focus in the tree; `focus` also moves focus to the source; `replace` closes the ECUC editor's tab after showing the text editor, so one tab remains. |
 | `arxmlScope.index.enabled` | boolean | `true` | Build the in-memory workspace index used for definition details and the status bar. |
-| `arxmlScope.index.maxFileSizeMB` | number ≥ 1 | `50` | Largest `.arxml` file the index reads. Larger files are skipped and counted in the tooltip. |
+| `arxmlScope.index.maxFileSizeMB` | number ≥ 1 | `50` | Largest `.arxml` file the index reads. Larger files are skipped; the tooltip names the reason and the threshold (`over arxmlScope.index.maxFileSizeMB = 1 MB`). Unreadable files and files with an unsupported encoding are reported with their own reason. |
 | `arxmlScope.index.exclude` | array of workspace-relative globs | `[]` | Files never indexed, validated or used by navigation or text-editor features. Example: `**/_fwd/**`, `**/_out/**`, `**/_gen/**`. |
 | `arxmlScope.validation.enabled` | boolean | `true` | Publish ECUC validation diagnostics to the Problems panel and the text editor. |
 | `arxmlScope.validation.severities` | per-rule `error` / `warning` / `information` / `off` | see defaults | Choose the severity of each rule, or turn one off. |

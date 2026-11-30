@@ -285,8 +285,9 @@ after Swap.
 The toolbar is a 54px strip with divider-separated groups and icon-over-label tools: a 60x48 box with
 an 18px icon above a 10px label. The dense diff group drops its secondary labels (Show all/Show diff,
 Prev/Next, Collapse/Expand) at 1399px, then its primary labels (Context, Semantic, Strict, Merge) at
-1150px; the editor labels hide at 1040px. Diff boxes compact to 40px, then 36px at 960px, 32px at
-880px and 28px at 720px. The strip is a flex row at every width: the diff actions stay left, Swap
+1040px; the editor labels hide at the same 1040px. The right status shows the compact change count
+when idle and `Switching to …` while a mode switch is pending. Diff boxes compact to 40px, then 36px
+at 960px, 32px at 880px and 28px at 720px. The strip is a flex row at every width: the diff actions stay left, Swap
 follows Merge, and the match status sits on the right. The Document strip puts Collapse/Expand left
 and the Sidebar toggle on the right, in the same variant as the diff toolbar. Use the shared sidebar
 button primitives for other actions; do not invent a second button style. The sidebar is a 360px

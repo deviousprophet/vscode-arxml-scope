@@ -107,8 +107,8 @@ that is not obvious from the code.
   (adjacent parameter for a value, the other container field for a container). A refusal keeps the
   typed text, marks the control invalid and shows the reason beside the field. Recoverable warnings
   never use a banner: condition-name warnings go to the Conditions status; follow failures and field
-  refusals that cannot be shown inline go to the Details status. The editor has no notice element;
-  page errors are console-only.
+  refusals that cannot be shown inline go to the Details status. The editor has one notice element,
+  the stale-draft banner; every other page error is console-only.
   Only
   a container is editable this
   way; a module rename is refused because its short name is part of every container id. The panel
@@ -174,12 +174,14 @@ that is not obvious from the code.
   immediately and shows `aria-busy` while the engine answers. `DiffSession` survives only as the
   TypeScript test oracle under `src/test`; do not route production through it. Do not call
   `refreshNow()` from the match-mode handler unless the prepared version is stale.
-- **The diff toolbar has no count summary.** The left order is Show all / Show diff, divider,
-  Context, divider, Semantic / Strict, divider, Prev/Next, divider, Merge, divider, Collapse /
-  Expand; the strip stays a three-column grid and Swap sits over the pane divider. Context is the
-  only standalone toggle, default active at five lines and disabled in Show all. Every main button
-  uses an inline icon over a small label; the secondary labels drop first, then the primary labels,
-  and the Search count drops at 940px while the match arrows stay.
+- **The diff toolbar's status slot shows the compact change count.** The left order is Show all /
+  Show diff, divider, Context, divider, Semantic / Strict, divider, Prev/Next, divider, Merge,
+  divider, Collapse / Expand; the strip stays a three-column grid and Swap sits over the pane
+  divider. Context is the only standalone toggle, default active at five lines and disabled in Show
+  all. The right status reads `Switching to …` while a mode switch is pending and otherwise the
+  count from `setChangeSummary`. Every main button uses an inline icon over a small label; the
+  secondary labels drop first, then the primary labels, and the Search count drops at 940px while
+  the match arrows stay.
 - **One virtual scroll owns the document.** `VirtualScroll` owns the vertical bar, the per-pane
   horizontal bars and the precomputed offsets; `DocumentTreeView` renders only the visible window.
   Header rows are ordinary content rows and must not be pinned again. The diff keeps the file-name
@@ -190,7 +192,7 @@ that is not obvious from the code.
   tree node: it must stay out of `displayIndexByKey`, `navigationVisible`, `F7` and search. The
   displayed left pane owns the toggle; the right pane draws the line only.
 - **Collapse controls stay findable.** The editor's Collapse/Expand controls keep their labels above
-  1040px. The dense diff strip hides its secondary labels at 1399px, its primary labels at 1150px,
+  1040px. The dense diff strip hides its secondary labels at 1399px, its primary labels at 1040px,
   and compacts its boxes to 40px, then 36px at 960px, 32px at 880px and 28px at 720px. The
   `aria-label` remains at every width. The fixed gutter keeps the row control at the far left instead
   of indenting it with the label.

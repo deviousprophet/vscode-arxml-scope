@@ -1,14 +1,14 @@
 # Webview Preview Audit Code-Spec
 
-The `webview-preview` harness is the rendered-layout proof for the webview. It serves the
+The `ux-review` preview harness is the rendered-layout proof for the webview. It serves the
 **production** shell and bundled page entries, drives them through the real host
 protocol, captures each seeded state in headless Chromium and writes a geometry/paint
 audit. A screenshot can look plausible while the geometry is wrong — a toolbar control
 under the Search field, a gutter item offering both directions on a deletion — and the
 jsdom suites cannot see layout at all.
 
-Executable workflow, flags, outputs and cleanup: [`SKILL.md`](../../../.agents/skills/webview-preview/SKILL.md).
-Human state table and limits: [`docs/contributor/WEBVIEW_PREVIEW.md`](../../../docs/contributor/WEBVIEW_PREVIEW.md).
+Executable workflow, flags, outputs and cleanup: [`SKILL.md`](../../../.agents/skills/ux-review/SKILL.md).
+Human state table and limits: [`.agents/skills/ux-review/references/WEBVIEW_PREVIEW.md`](../../../.agents/skills/ux-review/references/WEBVIEW_PREVIEW.md).
 Pinned Monaco surface: [`diff-parity.md`](./diff-parity.md).
 
 ## Trigger
@@ -58,7 +58,7 @@ not evidence.
   aborts with `no rendered-geometry audit`; every other sampled state captures in 1.7-2.1 s.
   Treat this as runner nondeterminism, not a page regression. A replacement runner must wait
   for the page's published readiness signal. Evidence and the decision are in
-  [`WEBVIEW_PREVIEW_STACK.md`](../../../docs/contributor/WEBVIEW_PREVIEW_STACK.md).
+  [`WEBVIEW_PREVIEW_STACK.md`](../../../.agents/skills/ux-review/references/WEBVIEW_PREVIEW_STACK.md).
 - `previewWebview.mjs` bundles the skill's `previewData.ts` for Node and
   `previewPage.ts` for the browser with esbuild and serves one HTML document per state.
   It serves the bundled `monaco.worker.js` and hashed font assets and deliberately drops
@@ -98,16 +98,18 @@ the listed DOM/model state, not a screenshot diff.
   unchanged numbers; the Conditions panel constant name/state use the same colours and the
   state keeps its dashed border. A token falling back to the foreground or a panel colour
   drifting from the shared tokens is a violation.
-- **A short name is never a definition label.** `editor-labels`: the no-label container
-  line reads `"EmptyDef" { }` with the quoted short name in the string colour; the normal
+- **A definition-less container reads as a node.** `editor-labels`: the no-label container
+  line reads `"EmptyDef" { }` with the quoted short name in the type colour; the normal
   container reads `Items "Items"` with the label in the type colour and the short name in
-  the string colour. A no-label first token that is not the string colour, a swapped
+  the string colour. A no-label first token that is not the type colour, a swapped
   label/short-name pair, or an unselected no-label container is a violation.
 - **Dirty typing is visible and coalesced.** `editor-dirty` shows `● Unsaved changes`
   after a multi-character typing run and posts no host edit before `Ctrl+S`. The audit
   fails when the status is hidden or empty.
-- **Invalid input blocks save.** `editor-invalid` shows the page error, posts no edit and
-  no save after the `Ctrl+S` attempt.
+- **Invalid input blocks save on one surface.** `editor-invalid` shows one inline Details
+  error plus the compact `Invalid value` toolbar state, hides the page strip and status
+  duplicate, labels the derived formats `last accepted value`, and posts no edit or save
+  after the `Ctrl+S` attempt.
 - **Details typing stays local and keeps the caret.** `editor-details` shows the redrawn
   editor line, focus and the caret at the end of `#details-value`, and posts no host edit;
   `editor-details-save` sends one raw edit on `Ctrl+S`, posts the save only after the ack,
@@ -118,8 +120,8 @@ the listed DOM/model state, not a screenshot diff.
   appears.
 - **A refusal after the renamed re-scan lands at the new id.** `editor-rename-refusal`
   shows the post-flush `Syntax23` addressed at the host's new id, the inline reason beside
-  the short-name field, the refusal in the Details status, focus on that control, and no
-  save after the refusal.
+  the short-name field, a `Short name refused` toolbar state, focus on that control, no
+  strip/status duplicate, and no save after the refusal.
 - **A late acknowledgement keeps the caret.** `editor-rename-late-ack` delivers the
   renamed re-scan first and the host pair second; the post-flush `Syntax23` still moves to
   the new id, the short-name field keeps focus/caret, and the save follows that edit's ack.
@@ -136,9 +138,11 @@ the listed DOM/model state, not a screenshot diff.
 - **A pasted newline stays one line.** `editor-paste` pastes `\nsecond` into `Text`; the
   line reads `Text = "hello\nsecond"` with the newline escaped, one quote pair, and no host
   edit.
-- **A stale draft blocks the save.** `editor-stale-save` types into `Text`, receives a
-  re-scan without that row, and attempts `Ctrl+S`; no edit and no save are posted and the
-  Details status says the node is no longer in the file.
+- **A stale draft blocks the save and recovers.** `editor-stale-save` types into `Text`,
+  receives a re-scan without that row, and attempts `Ctrl+S`; no edit and no save are
+  posted, the persistent banner says the row is no longer in the file, the dead node has
+  no editable Details control, and Discard/Reload actions are present. `editor-stale-discard`
+  clicks Discard and requires the banner and blocked state to disappear with no host post.
 - **Sticky scroll keeps the scope.** `editor-sticky` keeps the enclosing `Items` header
   pinned while the viewport is deep in its parameter list.
 - **The diff sticky header shows the full parent scope.** `diff-sticky` scrolls deep into

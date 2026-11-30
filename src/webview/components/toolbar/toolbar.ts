@@ -13,15 +13,26 @@ export interface EditorToolbarCallbacks {
 	onToggleSidebar?(): void;
 }
 
-/** Editor strip: flexible slot, dirty status, sidebar toggle, Collapse, Expand. */
+/**
+ * Editor strip: Collapse, Expand, then the dirty status in its own slot, the
+ * flexible gap and the sidebar toggle. The status follows the actions so a
+ * draft appearing never moves them; only the free space shrinks.
+ */
 export function renderEditorToolbarHtml(): string {
 	return `<div class="toolbar">
-<span id="editor-dirty-status" class="editor-dirty-status" role="status" aria-live="polite" hidden></span>
 <button id="collapse-all" class="tool diff-tool" type="button" title="Collapse every container" aria-label="Collapse every container">${ICON_COLLAPSE_ALL}<span class="lbl">Collapse</span></button>
 <button id="expand-all" class="tool diff-tool" type="button" title="Expand every container" aria-label="Expand every container">${ICON_EXPAND_ALL}<span class="lbl">Expand</span></button>
+<span id="editor-dirty-status" class="editor-dirty-status" role="status" aria-live="polite" hidden></span>
 <span class="grow"></span>
-<button id="toggle-sidebar" class="tool diff-tool" type="button" aria-pressed="true" title="Hide sidebar" aria-label="Sidebar">${ICON_SIDEBAR}<span class="lbl">Sidebar</span></button>
+<button id="toggle-sidebar" class="tool diff-tool tool-quiet" type="button" aria-pressed="true" title="Hide sidebar" aria-label="Sidebar">${ICON_SIDEBAR}<span class="lbl">Sidebar</span></button>
 </div>`;
+}
+
+/** The one compact save signal the toolbar paints for a blocked local draft. */
+export interface DirtyBlock {
+	text: string;
+	title: string;
+	severity: 'error' | 'warning';
 }
 
 export class EditorToolbar {
@@ -53,17 +64,18 @@ export class EditorToolbar {
 		button.title = hidden ? 'Show sidebar' : 'Hide sidebar';
 	}
 
-	/** Show the unsaved or invalid marker while the page has a local draft. */
-	setDirty(dirty: boolean, invalid?: string): void {
+	/** Show the unsaved or blocked marker while the page has a local draft. */
+	setDirty(dirty: boolean, block?: DirtyBlock): void {
 		const status = document.getElementById('editor-dirty-status');
 		if (!status) {
 			return;
 		}
-		const next = dirtyStatus(dirty, invalid);
+		const next = dirtyStatus(dirty, block);
 		writeHidden(status, next.hidden);
 		writeText(status, next.text);
 		writeTitle(status, next.title);
-		status.classList.toggle('invalid', next.invalid);
+		status.classList.toggle('invalid', next.severity === 'error');
+		status.classList.toggle('warning', next.severity === 'warning');
 	}
 
 	private bind(id: string, action: () => void): void {
@@ -78,22 +90,21 @@ interface DirtyStatus {
 	text: string;
 	title: string;
 	hidden: boolean;
-	invalid: boolean;
+	severity?: 'error' | 'warning';
 }
 
-function dirtyStatus(dirty: boolean, invalid?: string): DirtyStatus {
-	if (invalid !== undefined) {
-		return { text: 'Invalid value — not saved', title: invalid, hidden: false, invalid: true };
+function dirtyStatus(dirty: boolean, block?: DirtyBlock): DirtyStatus {
+	if (block !== undefined) {
+		return { text: block.text, title: block.title, hidden: false, severity: block.severity };
 	}
 	if (dirty) {
 		return {
 			text: '● Unsaved changes',
 			title: 'This ECUC document has unsaved changes',
-			hidden: false,
-			invalid: false
+			hidden: false
 		};
 	}
-	return { text: '', title: '', hidden: true, invalid: false };
+	return { text: '', title: '', hidden: true };
 }
 
 function writeHidden(status: HTMLElement, hidden: boolean): void {
@@ -193,16 +204,30 @@ function setPressed(id: string, pressed: boolean): void {
 	}
 }
 
-function applyContextState(context: HTMLElement, changesOnly: boolean): void {
-	if (changesOnly) {
-		context.removeAttribute('disabled');
-	} else {
-		context.setAttribute('disabled', '');
-	}
+/**
+ * Context only applies to Show diff. When it cannot act it is disabled *and*
+ * unpressed, so an inert control never reads as switched on.
+ */
+function applyContextState(context: HTMLElement, changesOnly: boolean, active: boolean): void {
+	setDisabled(context, !changesOnly);
+	context.setAttribute('aria-pressed', pressedValue(changesOnly, active));
 	context.title = changesOnly
 		? 'Show 5 unchanged lines above and below each difference'
 		: 'Context applies to Show diff';
 	context.setAttribute('aria-label', changesOnly ? 'Show 5 lines of context' : 'Context applies to Show diff');
+}
+
+/** Pressed only where Context can act: an inert control never reads as switched on. */
+function pressedValue(changesOnly: boolean, active: boolean): string {
+	return changesOnly && active ? 'true' : 'false';
+}
+
+function setDisabled(element: HTMLElement, disabled: boolean): void {
+	if (disabled) {
+		element.setAttribute('disabled', '');
+		return;
+	}
+	element.removeAttribute('disabled');
 }
 
 function setMatchButton(id: string, active: boolean, pending: boolean): void {
@@ -218,21 +243,23 @@ function pendingValue(active: boolean, pending: boolean): string {
 	return pending && active ? 'true' : 'false';
 }
 
-function setMatchStatus(semantic: boolean, pending: boolean): void {
-	const status = document.getElementById('diff-match-status');
-	if (!status) {
-		return;
+function matchStatusText(semantic: boolean, pending: boolean, summary: string): string {
+	if (pending) {
+		return `Switching to ${semantic ? 'Semantic' : 'Strict'}…`;
 	}
-	status.textContent = matchStatusText(semantic, pending);
-}
-
-function matchStatusText(semantic: boolean, pending: boolean): string {
-	return pending ? `Switching to ${semantic ? 'Semantic' : 'Strict'}…` : '';
+	return summary;
 }
 
 export class DiffToolbar {
 	private callbacks: DiffToolbarCallbacks;
 	mounted: boolean;
+	/** The page's Context preference, kept while it is unavailable in Show all. */
+	private contextActive = true;
+	private changesOnly = false;
+	private semantic = true;
+	private pending = false;
+	/** The compact change count shown in the status slot while nothing is pending. */
+	private summary = '';
 
 	constructor(callbacks: DiffToolbarCallbacks = {}) {
 		this.callbacks = callbacks;
@@ -267,13 +294,13 @@ export class DiffToolbar {
 	}
 
 	setViewMode(changesOnly: boolean): void {
+		this.changesOnly = changesOnly;
 		setPressed('diff-view-all', !changesOnly);
 		setPressed('diff-view-diff', changesOnly);
 		const context = document.getElementById('diff-context');
-		if (!context) {
-			return;
+		if (context) {
+			applyContextState(context, changesOnly, this.contextActive);
 		}
-		applyContextState(context, changesOnly);
 	}
 
 	setSwapped(swapped: boolean): void {
@@ -289,15 +316,31 @@ export class DiffToolbar {
 	}
 
 	setMatchMode(semantic: boolean, pending = false): void {
+		this.semantic = semantic;
+		this.pending = pending;
 		setMatchButton('diff-mode-semantic', semantic, pending);
 		setMatchButton('diff-mode-strict', !semantic, pending);
-		setMatchStatus(semantic, pending);
+		this.writeStatus();
+	}
+
+	/** The open comparison's change count, kept in the existing status live region. */
+	setChangeSummary(summary: string): void {
+		this.summary = summary;
+		this.writeStatus();
 	}
 
 	setContext(active: boolean): void {
+		this.contextActive = active;
 		const button = document.getElementById('diff-context');
 		if (button) {
-			button.setAttribute('aria-pressed', active ? 'true' : 'false');
+			applyContextState(button, this.changesOnly, active);
+		}
+	}
+
+	private writeStatus(): void {
+		const status = document.getElementById('diff-match-status');
+		if (status) {
+			status.textContent = matchStatusText(this.semantic, this.pending, this.summary);
 		}
 	}
 

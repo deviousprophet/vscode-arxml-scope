@@ -33,9 +33,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 	try {
 		resolvedEngine = await resolveEngine(context.extensionPath);
 	} catch (error) {
-		void vscode.window.showErrorMessage(
-			`ARXML Scope: ${error instanceof Error ? error.message : String(error)}`
-		);
+		// One user-facing notification: VS Code already reports the activation
+		// failure with this message. Internal detail goes to the output channel
+		// instead of a second toast or the user-facing copy.
+		logActivationFailure(context, error);
 		throw error;
 	}
 	context.subscriptions.push({ dispose: () => resolvedEngine.dispose() });
@@ -73,6 +74,38 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 		statusBarText: () => indexService.statusText(),
 		reindex: () => indexService.rebuild(),
 	};
+}
+
+/**
+ * Keeps internal activation detail out of the user-facing notification and in
+ * one place the message can point at. The channel is created lazily, so a
+ * successful activation never adds a panel.
+ */
+function logActivationFailure(context: vscode.ExtensionContext, error: unknown): void {
+	const channel = vscode.window.createOutputChannel('ARXML Scope');
+	context.subscriptions.push(channel);
+	channel.appendLine(`[activate] engine start failed: ${errorDetail(error)}`);
+	const cause = error instanceof Error ? error.cause : undefined;
+	if (cause instanceof Error) {
+		channel.appendLine(`[activate] cause: ${cause.message}`);
+	}
+	const stack = stackOf(error);
+	if (stack !== undefined) {
+		channel.appendLine(stack);
+	}
+}
+
+/** The stack when the thrown value has one; anything thrown is still logged without it. */
+function stackOf(error: unknown): string | undefined {
+	if (!(error instanceof Error)) {
+		return undefined;
+	}
+	return error.stack;
+}
+
+/** The error's message when it has one; anything thrown is still logged. */
+function errorDetail(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
 }
 
 // This method is called when your extension is deactivated

@@ -2268,6 +2268,31 @@ function summarizeDiff(rows: readonly DiffRow[]): DiffSummary {
 	return summary;
 }
 
+/**
+ * The compact change count the diff toolbar shows on open. It counts changed,
+ * added and removed rows, not hunks: a container highlighted because a
+ * descendant changed is one of them. `undefined` means the comparison has no
+ * differences to count.
+ */
+export function changeSummaryText(summary: DiffSummary): string | undefined {
+	const total = summary.changed + summary.added + summary.removed;
+	if (total === 0) {
+		return undefined;
+	}
+	const parts = [
+		countText(summary.changed, 'changed'),
+		countText(summary.added, 'added'),
+		countText(summary.removed, 'removed')
+	].filter((part): part is string => part !== undefined);
+	const count = `${total} change${total === 1 ? '' : 's'}`;
+	return parts.length > 1 ? `${count} (${parts.join(', ')})` : count;
+}
+
+/** One counted change kind, or nothing when the kind has no rows. */
+function countText(count: number, label: string): string | undefined {
+	return count > 0 ? `${count} ${label}` : undefined;
+}
+
 /** Builds the document the panel embeds and refreshes. */
 export function buildDiffDocument(
 	left: FileLabel,

@@ -27,10 +27,10 @@ Webview markup and CSS follow [`DESIGN.md`](DESIGN.md). Read it together with
 [`.trellis/spec/frontend/css-guidelines.md`](.trellis/spec/frontend/css-guidelines.md) before changing
 the document tree, diff, toolbar, search or sidebar. `npm run design:lint` validates the document.
 
-Layout changes also need eyes: load the `webview-preview` skill and run its
-`scripts/shotWebview.mjs`. It captures every seeded state to
-`.agents/skills/webview-preview/artifacts/`. The states and the audit checklist are in
-[`docs/contributor/WEBVIEW_PREVIEW.md`](docs/contributor/WEBVIEW_PREVIEW.md).
+Layout changes also need eyes: load the `ux-review` skill's Preview mode and run
+`.agents/skills/ux-review/scripts/preview/shotWebview.mjs`. It captures every seeded state to
+`.agents/skills/ux-review/artifacts/`. The states and the audit checklist are in
+[`.agents/skills/ux-review/references/WEBVIEW_PREVIEW.md`](.agents/skills/ux-review/references/WEBVIEW_PREVIEW.md).
 
 <!-- DESIGN.md:END -->
 
@@ -43,3 +43,13 @@ and `npm run rust:test`. `npm run engine:build` stages the engine binary when it
 not built yet.
 
 <!-- VERIFICATION:END -->
+
+<!-- SHIP:START -->
+## Shipping
+
+After planning, `/ship` (agent `shipper`, skill `.agents/skills/ship/`) runs the flow to one draft
+PR: parallel worktree implementation, integration merges, full gates, `fallow-fix`,
+`update-changelog`, `code-review` and `create-pr`. It stops only on a documented blocker; it never
+force-pushes, pushes `main`, merges, or suppresses a gate.
+
+<!-- SHIP:END -->

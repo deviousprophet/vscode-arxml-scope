@@ -17,7 +17,7 @@ import { copiedRowKeys } from '../core/copy/copyDirty';
 import type { CopyDirtyRows } from '../core/copy/copyDirty';
 import { SORT_EXCEPTIONS } from '../core/ecuc/order';
 import { FileLabel, compareTitle } from '../core/diff/diffModel';
-import type { DiffCell, DiffDocument } from '../core/diff/diffModel';
+import type { DiffCell, DiffDocument, DiffRow } from '../core/diff/diffModel';
 import { applyDiffPatch } from '../core/diff/diffPatch';
 import type { CoreEngine, EngineCopyRequest, EngineDiffPatchResult, EngineDiffSide } from './engine/coreEngine';
 import { diffShell } from './webviewShell';
@@ -27,8 +27,8 @@ import { revealRangeInTextEditor } from './navigation';
 import { watchBoot } from './bootWatchdog';
 import { copyDirty } from './copyDirty';
 import { CopyClock, logCopyTiming } from './copyTiming';
-import { diffMessageType } from '../diffProtocol';
-import type { DiffWebviewToProvider } from '../diffProtocol';
+import { isDiffWebviewMessage } from '../diffProtocol';
+import type { DiffNoticeAction, DiffWebviewToProvider } from '../diffProtocol';
 
 /** Re-scan debounce: one edit produces one refresh. */
 const REFRESH_DEBOUNCE_MS = 150;
@@ -121,6 +121,28 @@ function firstGateReason(
 	return gateReason(left.getText(), leftUri.fsPath) ?? gateReason(right.getText(), rightUri.fsPath);
 }
 
+/**
+ * The diff-specific notice for a refresh whose side stopped being ECUC. The
+ * gate copy belongs to the open command; here the panel stays on its last good
+ * comparison, so the message says that and offers a reload.
+ */
+function staleSideNotice(
+	left: vscode.TextDocument,
+	leftUri: vscode.Uri,
+	right: vscode.TextDocument,
+	rightUri: vscode.Uri
+): string | undefined {
+	const side = gateReason(left.getText(), leftUri.fsPath)
+		? leftUri
+		: gateReason(right.getText(), rightUri.fsPath)
+			? rightUri
+			: undefined;
+	if (side === undefined) {
+		return undefined;
+	}
+	return `"${fileName(side)}" is no longer an ECUC-Values document. The comparison stopped updating; the last good result stays visible. Reload the comparison after the file is ECUC again.`;
+}
+
 function shellHtml(panel: vscode.WebviewPanel, context: vscode.ExtensionContext): string {
 	return diffShell({
 		cspSource: panel.webview.cspSource || 'https://webview.test',
@@ -149,6 +171,25 @@ function isStale(disposed: boolean, generation: number, currentGeneration: numbe
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+/** What one side save did; only the failed outcomes are reported to the page. */
+type DiffSaveOutcome = 'saved' | 'clean' | 'missing' | 'refused';
+/**
+ * Saves one compared side through VS Code's normal document save path.
+ *
+ * The host's `onDidSaveTextDocument` listeners own the dirty/copied marker
+ * refresh, so nothing is cleared here: a refused or missing document keeps
+ * every marker exactly as it was.
+ */
+export async function saveDiffDocument(uri: vscode.Uri): Promise<DiffSaveOutcome> {
+	const document = vscode.workspace.textDocuments.find((open) => open.uri.toString() === uri.toString());
+	if (document === undefined) {
+		return 'missing';
+	}
+	if (!document.isDirty) {
+		return 'clean';
+	}
+	return (await document.save()) ? 'saved' : 'refused';
 }
 
 export class DiffPanel {
@@ -212,11 +253,11 @@ export class DiffPanel {
 			);
 		}, BOOT_TIMEOUT_MS);
 
-		const postError = async (message: string): Promise<void> => {
+		const postError = async (message: string, action?: DiffNoticeAction): Promise<void> => {
 			if (disposed) {
 				return;
 			}
-			await panel.webview.postMessage({ type: 'error', message });
+			await panel.webview.postMessage({ type: 'error', message, action });
 		};
 
 		/** The label each side has right now: a dirty buffer carries the marker. */
@@ -294,11 +335,11 @@ export class DiffPanel {
 			if (isStale(disposed, generation, documentGeneration)) {
 				return;
 			}
-			const why = firstGateReason(nextLeft, leftUri, nextRight, rightUri);
+			const why = staleSideNotice(nextLeft, leftUri, nextRight, rightUri);
 			if (why) {
 				// Keep the last good document: the page still shows a useful
-				// comparison and the banner explains why it stopped updating.
-				await postError(why);
+				// comparison and the notice explains why it stopped updating.
+				await postError(why, { kind: 'reload', label: 'Reload comparison' });
 				return;
 			}
 			if (!(await reopenSides(generation, nextLeft, nextRight))) {
@@ -518,9 +559,10 @@ export class DiffPanel {
 		const refuseCopy = async (
 			side: 'left' | 'right',
 			key: string,
-			message: string
+			message: string,
+			action?: DiffNoticeAction
 		): Promise<void> => {
-			await postError(message);
+			await postError(message, action);
 			await panel.webview.postMessage({
 				type: 'copyResult',
 				ok: false,
@@ -530,8 +572,8 @@ export class DiffPanel {
 			});
 		};
 
-		const refuseActiveCopy = (message: string): Promise<void> =>
-			refuseCopy(copySide ?? 'left', copyKey ?? '', message);
+		const refuseActiveCopy = (message: string, action?: DiffNoticeAction): Promise<void> =>
+			refuseCopy(copySide ?? 'left', copyKey ?? '', message, action);
 
 		/**
 		 * Remembers one applied copy and answers the page. `side` is the edited
@@ -778,6 +820,66 @@ export class DiffPanel {
 			return plan.span;
 		};
 
+		/** The last module row on the chain to the root: the outermost ancestor. */
+		const outermostModuleRow = (parentKey: string | null): DiffRow | undefined => {
+			let moduleRow: DiffRow | undefined;
+			for (const index of parentChain(parentKey)) {
+				const row = current.rows[index];
+				if (row.kind === 'module') {
+					moduleRow = row;
+				}
+			}
+			return moduleRow;
+		};
+
+		/** The name the user reads for a module cell, with its definition ref when it has one. */
+		const moduleLabel = (cell: DiffCell | undefined): string => {
+			const shortName = cellName(cell);
+			if (shortName === undefined) {
+				return 'the module';
+			}
+			return `"${shortName}"${refSuffix(cell)}`;
+		};
+
+		const cellName = (cell: DiffCell | undefined): string | undefined => {
+			if (cell === undefined) {
+				return undefined;
+			}
+			return cell.shortName ?? cell.label;
+		};
+
+		const refSuffix = (cell: DiffCell | undefined): string => {
+			const ref = cell?.definitionRef;
+			return ref ? ` (${ref})` : '';
+		};
+
+		/** The module row at the top of a parent chain, and the name the user reads. */
+		const moduleAtTop = (
+			parentKey: string | null,
+			sourceSide: 'left' | 'right'
+		): { key: string; label: string } | undefined => {
+			const moduleRow = outermostModuleRow(parentKey);
+			if (moduleRow === undefined) {
+				return undefined;
+			}
+			return { key: moduleRow.key, label: moduleLabel(cellOn(moduleRow, sourceSide)) };
+		};
+
+		/** Refuses a copy of a chain whose top module is missing on the target. */
+		const refuseMissingChain = async (parentKey: string | null, side: 'left' | 'right'): Promise<void> => {
+			const module = moduleAtTop(parentKey, side);
+			const target = otherSideOf(side);
+			const message = module === undefined
+				? `The module is missing on the ${target}; copy its module row first.`
+				: `Module ${module.label} is missing on the ${target}; copy its module row first.`;
+			await refuseActiveCopy(
+				message,
+				module === undefined
+					? undefined
+					: { kind: 'reveal', label: 'Reveal module', side, key: module.key }
+			);
+		};
+
 		/** Creates the missing ancestors around the copied element and inserts the chain. */
 		const synthesizeInto = async (
 			otherDoc: vscode.TextDocument,
@@ -788,7 +890,7 @@ export class DiffPanel {
 			const targetSide = otherSideOf(side);
 			const chain = ancestorChain(row.parentKey, side, childKindOf(row.kind));
 			if (chain === undefined) {
-				await refuseActiveCopy('the module is missing on the target side; copy it first');
+				await refuseMissingChain(row.parentKey, side);
 				return true;
 			}
 			// The chain belongs *inside* the anchor parent: its last existing child is
@@ -974,6 +1076,14 @@ export class DiffPanel {
 				onReady();
 				return true;
 			}
+			if (message.type === 'reload') {
+				void refreshNow();
+				return true;
+			}
+			return handleQueryMessage(message);
+		};
+
+		const handleQueryMessage = (message: DiffWebviewToProvider): boolean => {
 			if (message.type === 'matchMode') {
 				onMatchMode(message.semantic);
 				return true;
@@ -985,6 +1095,26 @@ export class DiffPanel {
 			return false;
 		};
 
+		/** Reports a save the host refused or could not find open. */
+		const reportSaveOutcome = async (uri: vscode.Uri, outcome: DiffSaveOutcome): Promise<void> => {
+			if (outcome === 'missing') {
+				await postError(`"${fileName(uri)}" is not open; reopen it and try again.`);
+				return;
+			}
+			if (outcome === 'refused') {
+				await postError(`"${fileName(uri)}" could not be saved.`);
+			}
+		};
+
+		/** Saves one side; a failure keeps the markers and reaches the page's error notice. */
+		const handleSave = async (side: 'left' | 'right'): Promise<void> => {
+			const uri = side === 'left' ? leftUri : rightUri;
+			try {
+				await reportSaveOutcome(uri, await saveDiffDocument(uri));
+			} catch (error) {
+				await postError(`"${fileName(uri)}" could not be saved: ${errorMessage(error)}`);
+			}
+		};
 		const handleFind = async (message: Extract<DiffWebviewToProvider, { type: 'find' }>): Promise<void> => {
 			const empty = { matches: [], total: 0, limited: false };
 			if (engine.searchDiff === undefined) {
@@ -1015,16 +1145,21 @@ export class DiffPanel {
 			}
 		};
 
-		const handleMessage = (message: DiffWebviewToProvider): void => {
-			if (handleSessionMessage(message)) {
-				return;
-			}
-			if (handleMergeProtocol(message)) {
+		const handleRowAction = (message: DiffWebviewToProvider): void => {
+			if (message.type === 'save') {
+				void handleSave(message.side);
 				return;
 			}
 			if (message.type === 'reveal') {
 				void reveal(message.side, message.key);
 			}
+		};
+
+		const handleMessage = (message: DiffWebviewToProvider): void => {
+			if (handleSessionMessage(message) || handleMergeProtocol(message)) {
+				return;
+			}
+			handleRowAction(message);
 		};
 
 		disposables.push(
@@ -1060,10 +1195,10 @@ export class DiffPanel {
 
 		disposables.push(
 			panel.webview.onDidReceiveMessage((raw: unknown) => {
-				if (!diffMessageType(raw)) {
+				if (!isDiffWebviewMessage(raw)) {
 					return;
 				}
-				handleMessage(raw as DiffWebviewToProvider);
+				handleMessage(raw);
 			})
 		);
 

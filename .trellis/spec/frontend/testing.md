@@ -91,15 +91,15 @@ in the task notes rather than implying it was tested.
 
 ## Manual checks happen through the preview harness or the Extension Development Host
 
-The preview is the `webview-preview` skill. The skill owns the runner commands, flags,
-outputs and cleanup ([`SKILL.md`](../../../.agents/skills/webview-preview/SKILL.md)); the
+The preview is the `ux-review` skill's Preview mode. The skill owns the runner commands, flags,
+outputs and cleanup ([`SKILL.md`](../../../.agents/skills/ux-review/SKILL.md)); the
 human state table and limits are in
-[`docs/contributor/WEBVIEW_PREVIEW.md`](../../../docs/contributor/WEBVIEW_PREVIEW.md); the
+[`.agents/skills/ux-review/references/WEBVIEW_PREVIEW.md`](../../../.agents/skills/ux-review/references/WEBVIEW_PREVIEW.md); the
 audit invariants and execution rules are in [`preview-audit.md`](./preview-audit.md). Do
 not restate the command block here. The harness wraps the **production shell**
 (`webviewShell.ts`) and imports the real page entries (`diffMonaco.ts`, `editorMonaco.ts`),
 which auto-mount exactly as in the extension. It seeds states through the host protocol and writes
-`.agents/skills/webview-preview/artifacts/<state>.png` plus `<state>.audit.json`.
+`.agents/skills/ux-review/artifacts/<state>.png` plus `<state>.audit.json`.
 
 When changing scroll-dependent chrome, add a wide/overflow state and a panned state. Do not call a
 mount function after importing a page entry: a second mount binds every toolbar action twice and
@@ -150,8 +150,8 @@ filter, the posted message shape and the close paths. Modal confirmation lives i
 is not simulated by the page test; the host write is covered by the apply test.
 
 Diff tests assert the toolbar both ways: Search, Show all/Show diff, Context, Semantic/Strict,
-Prev/Next, Swap and Collapse/Expand are present in the documented left/divider/center order, and
-Filter/changes checkbox/count summary are absent.
+Prev/Next, Swap and Collapse/Expand are present in the documented left/divider/center order; the
+Filter/changes checkbox is absent and the compact change count is present in the status slot.
 `diffModel` tests cover query-free `diffVisibility`, the five-line context window, hidden-run split rows
 and expand/collapse, collapse-aware flattening, and the `moduleGaps` display option (one shared blank row
 before every visible module after the first, none for a hidden module, hidden-run split rows unchanged);

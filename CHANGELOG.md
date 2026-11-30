@@ -11,10 +11,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Copied rows carry a modified-line marker in the margin in the diff and in the ECUC editor until the file is saved
 - Undoing a copy, or typing over a copied row, clears only that row's marker while other copied rows keep theirs
+- A draft whose node disappeared shows a persistent notice with `Discard draft` and `Reload`, and saving stops instead of resending it
 
 ### Changed
 
 - A merge copy updates only the changed rows, so the comparison keeps its scroll, folds, selection and pane split instead of rebuilding
+- The diff toolbar keeps `Context`, `Semantic`, `Strict`, `Merge` and `Swap sides` labelled down to 1040 px, shows the change count, and draws `Context` disabled and unpressed while `Show all` makes it inert
+- The sidebar toggle reads as quiet chrome instead of a full-strength pressed option
+- The unsaved-changes marker sits after `Collapse` and `Expand`, so it no longer moves them when a draft appears
+
+### Fixed
+
+- `Ctrl+S` in the semantic diff saves the focused modified pane instead of doing nothing
+- Comparing with a deleted first file names the missing file, keeps the selection and opens no empty panel
+- An invalid edit shows one reason beside the field and keeps the toolbar to a compact state instead of repeating it in the status line
+- `Decimal`, `Hex` and `Binary` follow the typed draft, or read `last accepted value` while it cannot be formatted
+- Toolbar labels stay readable in light and high-contrast themes
+- Find reports a numeric `1 of N` count after an engine search instead of `? of N`
+- Engine activation failures appear once, in plain language, with details in the `ARXML Scope` output channel
+- A stale diff side names the side, says it stopped updating and offers `Reload comparison`
+- A merge refusal names the missing module and offers `Reveal module`
+- A gate refusal opens the text editor it promises instead of leaving the document unopened
+- The index tooltip gives each skipped file's reason and names `arxmlScope.index.maxFileSizeMB` with the configured limit
+- `revealMode: replace` closes the ECUC editor tab so one tab remains
 
 ## [0.11.0] - 2026-11-26
 
