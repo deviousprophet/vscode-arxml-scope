@@ -171,18 +171,12 @@ interface InvalidEdit {
 	editId: number;
 }
 let invalidEdits = new Map<string, InvalidEdit>();
-/**
- * The rows a draft was typed against. A re-scan can remove the row; the snapshot
- * keeps the Details surface able to show and explain the blocked draft.
- */
-let draftRows = new Map<string, EcucRow>();
 /** Drafts whose row is gone. Keyed like `invalidEdits`; cleared on discard/recovery. */
 let staleDrafts = new Map<string, StaleDraft>();
 interface StaleDraft {
 	nodeId: string;
 	field: EditField;
 	display: string;
-	row?: EcucRow;
 }
 let saveRequested = false;
 let errorStrip: HTMLElement | null = null;
@@ -849,7 +843,7 @@ function markStaleDraft(nodeId: string, field: EditField, display: string): void
 	if (staleDrafts.has(key)) {
 		return;
 	}
-	staleDrafts.set(key, { nodeId, field, display, row: draftRows.get(nodeId) });
+	staleDrafts.set(key, { nodeId, field, display });
 	saveRequested = false;
 	selectedId = nodeId;
 	subtreeIds = subtreeRowIdsOf(nodeId);
@@ -898,11 +892,8 @@ function renderStaleBanner(): void {
 
 /** Drop every blocked draft and restore the host rows, keeping other drafts. */
 function discardStaleDrafts(): void {
-	const staleNodes = dropAllStaleDrafts();
+	dropAllStaleDrafts();
 	staleDrafts.clear();
-	for (const nodeId of staleNodes) {
-		forgetEmptyDraft(nodeId);
-	}
 	saveRequested = false;
 	clearDeadSelection();
 	subtreeIds = subtreeRowIdsOf(selectedId);
@@ -920,15 +911,9 @@ function dropAllStaleDrafts(): Set<string> {
 	const staleNodes = new Set<string>();
 	for (const [key, stale] of Array.from(staleDrafts)) {
 		staleNodes.add(stale.nodeId);
-		dropDraft(key, stale.nodeId);
+		dropDraft(key);
 	}
 	return staleNodes;
-}
-
-function forgetEmptyDraft(nodeId: string): void {
-	if (!draftForNode(nodeId)) {
-		draftRows.delete(nodeId);
-	}
 }
 
 function clearDeadSelection(): void {
@@ -937,14 +922,11 @@ function clearDeadSelection(): void {
 	}
 }
 
-function dropDraft(key: string, nodeId: string): void {
+function dropDraft(key: string): void {
 	pendingEdits.delete(key);
 	invalidEdits.delete(key);
 	deleteMatching(inflightEdits, (edit) => draftKey(edit.nodeId, edit.field) === key);
 	deleteMatching(renameIntents, (intent) => draftKey(intent.nodeId, 'shortName') === key);
-	if (!draftForNode(nodeId)) {
-		draftRows.delete(nodeId);
-	}
 }
 
 /** Deletes the entries a predicate accepts, over a snapshot so deletion is safe. */
@@ -956,22 +938,6 @@ function deleteMatching<K, T>(edits: Map<K, T>, matches: (edit: T) => boolean): 
 	}
 }
 
-function draftForNode(nodeId: string): boolean {
-	return (
-		hasDraftNode(pendingEdits.values(), nodeId) ||
-		hasDraftNode(inflightEdits.values(), nodeId) ||
-		hasDraftNode(invalidEdits.values(), nodeId)
-	);
-}
-
-function hasDraftNode(edits: Iterable<{ nodeId: string }>, nodeId: string): boolean {
-	for (const edit of edits) {
-		if (edit.nodeId === nodeId) {
-			return true;
-		}
-	}
-	return false;
-}
 
 /**
  * Ask the host for the current rows. The draft is intentionally kept: if the row
@@ -1203,7 +1169,6 @@ function updateFieldDraft(
 	line: number
 ): void {
 	const key = draftKey(nodeId, field);
-	draftRows.set(nodeId, row);
 	staleDrafts.delete(key);
 	const error = localValueError(row, field, raw);
 	const display = displayForRaw(row, field, raw);
@@ -1282,7 +1247,6 @@ function clearPendingEdits(): void {
 	pendingRenameFocus = undefined;
 	localUndoActive = false;
 	staleDrafts.clear();
-	draftRows.clear();
 	renderStaleBanner();
 	updateDirtyStatus();
 	maybeAcknowledgeFlush();

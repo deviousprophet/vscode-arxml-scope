@@ -243,7 +243,7 @@ function pendingValue(active: boolean, pending: boolean): string {
 	return pending && active ? 'true' : 'false';
 }
 
-function setMatchStatusText(semantic: boolean, pending: boolean, summary: string): string {
+function matchStatusText(semantic: boolean, pending: boolean, summary: string): string {
 	if (pending) {
 		return `Switching to ${semantic ? 'Semantic' : 'Strict'}…`;
 	}
@@ -340,7 +340,7 @@ export class DiffToolbar {
 	private writeStatus(): void {
 		const status = document.getElementById('diff-match-status');
 		if (status) {
-			status.textContent = setMatchStatusText(this.semantic, this.pending, this.summary);
+			status.textContent = matchStatusText(this.semantic, this.pending, this.summary);
 		}
 	}
 

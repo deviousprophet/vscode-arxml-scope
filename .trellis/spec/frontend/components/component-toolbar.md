@@ -50,6 +50,7 @@ export class DiffToolbar {
     setViewMode(changesOnly: boolean): void;
     setSwapped(swapped: boolean): void;
     setMatchMode(semantic: boolean, pending?: boolean): void;
+    setChangeSummary(summary: string): void;
     setContext(active: boolean): void;
 }
 ```
@@ -58,7 +59,7 @@ export class DiffToolbar {
 
 - One row; no wrapping. Every Document action and every diff button uses `.tool.diff-tool` with an
   18px icon over a small label.
-- Editor order: dirty status, Collapse, Expand, flexible slot, Sidebar toggle on the right.
+- Editor order: Collapse, Expand, dirty status, flexible slot, Sidebar toggle on the right.
 - Diff order: left `Show all / Show diff`, divider, Context, divider, `Semantic / Strict`, divider,
   Prev, Next, divider, Merge, Swap, divider, Collapse, Expand; status on the right.
 - The Context toggle is disabled while Show all is active.
@@ -67,8 +68,8 @@ export class DiffToolbar {
 
 ## Behaviour
 
-- Editor strip: `#collapse-all`, `#expand-all`, then the flexible slot, then `#toggle-sidebar` on
-  the right. The search field is always the last control in its own bar. `#toggle-sidebar` is
+- Editor strip: `#collapse-all`, `#expand-all`, `#editor-dirty-status`, then the flexible slot, then
+  `#toggle-sidebar` on the right. The search field is always the last control in its own bar. `#toggle-sidebar` is
   stateful (`aria-pressed` true when the sidebar is visible, dynamic `Hide sidebar` / `Show sidebar`
   title, static accessible name `Sidebar`); Collapse and Expand are one-shot actions with no pressed
   state. `setSidebarHidden(hidden)` repaints the toggle after the host flips the page state.
@@ -88,8 +89,10 @@ export class DiffToolbar {
 - `setMatchMode(semantic, pending)` paints both mode buttons, sets `aria-busy` on the target and writes
   `Switching to Semantic/Strict…` into `#diff-match-status` while pending. The pending state is
   cleared by the page when the document or a `matchModeState` acknowledgement arrives.
-- `setContext(active)` paints the standalone Context toggle. There is no summary slot in the diff
-  toolbar.
+- `setChangeSummary(summary)` stores the compact change count; while no mode switch is pending,
+  `#diff-match-status` shows it. `setContext(active)` paints the standalone Context toggle and keeps
+  it unpressed while `Show all` makes it inert. `#diff-match-status` is the only summary slot; there
+  is no count control or filter in the left group.
 - `mount()` is idempotent and binds each present control exactly once. A missing control is skipped.
 
 ## Validation & Error Matrix

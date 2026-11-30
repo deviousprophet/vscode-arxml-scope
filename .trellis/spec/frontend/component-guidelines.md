@@ -335,8 +335,9 @@ produced it.
 - The diff toolbar uses icon-over-label buttons. The left group is **Show all** / **Show diff**, a
   divider, **Context**, a divider, **Semantic** / **Strict**, a divider, **Prev diff** /
   **Next diff**, a divider, **Merge**, a divider, **Collapse** / **Expand**. **Swap sides** is the
-  centered control over the pane divider; the right group is the live mode status. There is no
-  changed/added/removed/renamed count summary and no Search slot: find is Monaco's native widget.
+  centered control over the pane divider; the right group is the live mode status: `Switching to …`
+  while a mode switch is pending, otherwise the compact change count. There is no
+  changed/added/removed/renamed filter and no Search slot: find is Monaco's native widget.
   **Context** is the only standalone toggle: active by default, fixed at 5 unchanged rows above and
   below each change, disabled in Show all. While a mode switch is pending, the toolbar shows
   `aria-busy`, a spinner and a live `Switching to …` status instead of a silent wait. Search is

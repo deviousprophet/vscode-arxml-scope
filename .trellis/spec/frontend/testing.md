@@ -150,8 +150,8 @@ filter, the posted message shape and the close paths. Modal confirmation lives i
 is not simulated by the page test; the host write is covered by the apply test.
 
 Diff tests assert the toolbar both ways: Search, Show all/Show diff, Context, Semantic/Strict,
-Prev/Next, Swap and Collapse/Expand are present in the documented left/divider/center order, and
-Filter/changes checkbox/count summary are absent.
+Prev/Next, Swap and Collapse/Expand are present in the documented left/divider/center order; the
+Filter/changes checkbox is absent and the compact change count is present in the status slot.
 `diffModel` tests cover query-free `diffVisibility`, the five-line context window, hidden-run split rows
 and expand/collapse, collapse-aware flattening, and the `moduleGaps` display option (one shared blank row
 before every visible module after the first, none for a hidden module, hidden-run split rows unchanged);
