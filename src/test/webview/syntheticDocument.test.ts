@@ -397,7 +397,7 @@ suite('synthetic ECUC document', () => {
 		]);
 	});
 
-	test('a container with no definition label starts with its quoted short name', () => {
+	test('a container with no definition label starts with its short name as the node label', () => {
 		const row = noLabelContainerRow();
 		const document = buildSyntheticDocument([moduleRow(), row]);
 		const line = document.lines[2];
@@ -413,13 +413,9 @@ suite('synthetic ECUC document', () => {
 		]);
 		const tokens = tokenizeEcucLine(line.text);
 		assert.deepStrictEqual(tokens, [
-			{ start: 5, length: 10, type: 'string' },
+			{ start: 5, length: 10, type: 'type' },
 			{ start: 16, length: 3, type: 'delimiter' }
 		]);
-		assert.ok(
-			tokens.every((token) => token.type !== 'type'),
-			'the quoted short name is never the definition type'
-		);
 	});
 
 	test('a textual value keeps its quotes outside the editable span', () => {
@@ -822,7 +818,7 @@ suite('synthetic ECUC document', () => {
 		);
 	});
 
-	test('a diff row with no label keeps its quoted short name as a string token', () => {
+	test('a diff row with no label colors its quoted short name as the node label', () => {
 		const rowsModel = [{ ...moduleRow(), subtreeSize: 1 }, noLabelContainerRow()];
 		const document: DiffDocument = {
 			left: { name: 'left.arxml', path: 'left.arxml' },
@@ -841,7 +837,7 @@ suite('synthetic ECUC document', () => {
 		const line = perSide.left.text.split('\n')[2];
 		assert.strictEqual(line, '     "EmptyDef" { }');
 		assert.deepStrictEqual(tokenizeEcucLine(line), [
-			{ start: 5, length: 10, type: 'string' },
+			{ start: 5, length: 10, type: 'type' },
 			{ start: 16, length: 3, type: 'delimiter' }
 		]);
 	});

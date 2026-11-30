@@ -98,10 +98,10 @@ the listed DOM/model state, not a screenshot diff.
   unchanged numbers; the Conditions panel constant name/state use the same colours and the
   state keeps its dashed border. A token falling back to the foreground or a panel colour
   drifting from the shared tokens is a violation.
-- **A short name is never a definition label.** `editor-labels`: the no-label container
-  line reads `"EmptyDef" { }` with the quoted short name in the string colour; the normal
+- **A definition-less container reads as a node.** `editor-labels`: the no-label container
+  line reads `"EmptyDef" { }` with the quoted short name in the type colour; the normal
   container reads `Items "Items"` with the label in the type colour and the short name in
-  the string colour. A no-label first token that is not the string colour, a swapped
+  the string colour. A no-label first token that is not the type colour, a swapped
   label/short-name pair, or an unselected no-label container is a violation.
 - **Dirty typing is visible and coalesced.** `editor-dirty` shows `● Unsaved changes`
   after a multi-character typing run and posts no host edit before `Ctrl+S`. The audit

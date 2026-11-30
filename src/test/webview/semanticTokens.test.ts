@@ -28,6 +28,10 @@ suite('semantic tokens for the synthetic ECUC document', () => {
 		assert.deepStrictEqual(types('        Flag = true'), ['variable', 'operator', 'keyword']);
 		assert.deepStrictEqual(types('        Ref = /Pkg/Items'), ['variable', 'operator', 'function']);
 	});
+	test('a definition-less container colors its short name as the node label', () => {
+		assert.deepStrictEqual(types('"EmptyDefinitionRef"'), ['type']);
+		assert.deepStrictEqual(types('    "NoDefinitionRef" {}'), ['type', 'delimiter']);
+	});
 
 	test('values, comments, headers, braces and meta stay separate', () => {
 		assert.deepStrictEqual(types('        Text = hello "quoted"'), ['variable', 'operator', 'string', 'string']);
@@ -122,10 +126,10 @@ suite('semantic tokens for the synthetic ECUC document', () => {
 
 	test('every synthetic row shape maps to its exact token matrix', () => {
 		// One row per Document/diff shape. A quoted short name with no definition
-		// label is the first token of the no-label container line, so it must be a
-		// string, never the definition `type` colour.
+		// label is the first token of the no-label container line, so it takes the
+		// node label `type` colour.
 		const matrix: [string, ExpectedToken[]][] = [
-			['    "EmptyDef" { }', [[4, 10, 'string'], [15, 3, 'delimiter']]],
+			['    "EmptyDef" { }', [[4, 10, 'type'], [15, 3, 'delimiter']]],
 			['    SharedContainerDef "MissingDefOnRight" { }', [[4, 18, 'type'], [23, 19, 'string'], [43, 3, 'delimiter']]],
 			['module P.Syn "Syn"', [[0, 6, 'keyword'], [7, 5, 'variable'], [13, 5, 'string']]],
 			['        Label = 42', [[8, 5, 'variable'], [14, 1, 'operator'], [16, 2, 'number']]],
@@ -156,7 +160,7 @@ suite('semantic tokens for the synthetic ECUC document', () => {
 			['        Label = ""', [[8, 5, 'variable'], [14, 1, 'operator'], [16, 2, 'string']]],
 			['        Label = "a\\"b"', [[8, 5, 'variable'], [14, 1, 'operator'], [16, 6, 'string']]],
 			['        Label = ', [[8, 5, 'variable'], [14, 1, 'operator']]],
-			['    "" { }', [[4, 2, 'string'], [7, 3, 'delimiter']]],
+			['    "" { }', [[4, 2, 'type'], [7, 3, 'delimiter']]],
 			['    EmptyLabel "" { }', [[4, 10, 'type'], [15, 2, 'string'], [18, 3, 'delimiter']]],
 			['    EmptyLabel "Short" { }', [[4, 10, 'type'], [15, 7, 'string'], [23, 3, 'delimiter']]],
 			['    {', [[4, 1, 'delimiter']]],

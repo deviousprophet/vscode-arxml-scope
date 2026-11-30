@@ -571,7 +571,7 @@ const LABEL_COLORS = {
 	string: 'rgb(206, 145, 120)'
 };
 
-/** `editor-labels`: a no-label container starts with a string, a labelled one keeps type + string. */
+/** `editor-labels`: a no-label container starts with its short name in the type colour, a labelled one keeps type + string. */
 function labelColorViolations(audit: Omit<PreviewAudit, 'violations'>): string[] {
 	const spans = audit.syntax ?? [];
 	return [
@@ -588,7 +588,7 @@ function noLabelColorIssues(short: string | undefined): string[] {
 	if (short === undefined) {
 		return ['the labels preview did not render the no-label container'];
 	}
-	return short === LABEL_COLORS.string ? [] : [`the no-label short name is ${short}, not the string colour`];
+	return short === LABEL_COLORS.type ? [] : [`the no-label short name is ${short}, not the type colour`];
 }
 
 function labelPairColorIssues(label: string | undefined, short: string | undefined): string[] {
