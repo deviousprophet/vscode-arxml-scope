@@ -153,15 +153,23 @@ function shellHtml(panel: vscode.WebviewPanel, context: vscode.ExtensionContext)
 	});
 }
 
+/** One id per extension activation: busts the webview asset cache in dev hosts. */
+const WEBVIEW_BUILD = Date.now().toString(36);
+
 function webviewAsset(
 	panel: vscode.WebviewPanel,
 	context: vscode.ExtensionContext,
 	file: string,
 	fallback: string
 ): string {
-	return typeof panel.webview.asWebviewUri === 'function'
-		? panel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'dist', file)).toString()
-		: fallback;
+	const uri =
+		typeof panel.webview.asWebviewUri === 'function'
+			? panel.webview
+					.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'dist', file))
+					.toString()
+			: fallback;
+	// See `WEBVIEW_BUILD` in ecucEditorProvider: a debug host caches by URL.
+	return `${uri}?v=${WEBVIEW_BUILD}`;
 }
 
 /** True once the panel is disposed or a newer refresh superseded this one. */

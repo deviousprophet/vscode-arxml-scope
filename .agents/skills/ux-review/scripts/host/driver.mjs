@@ -1717,7 +1717,16 @@ async function main() {
 			await page.keyboard.type(String(lineNumber));
 			await page.keyboard.press('Enter');
 			await page.keyboard.press('Escape');
-			await sleep(400);
+			await frame.waitForFunction(
+				(text) =>
+					Array.from(document.querySelectorAll('.view-line')).some(
+						(node) =>
+							(node.textContent ?? '').trim().startsWith('"') &&
+							(node.textContent ?? '').includes(text)
+					),
+				needle,
+				{ timeout: 15000 }
+			);
 			const seen = await frame.evaluate((text) => {
 				const line = Array.from(document.querySelectorAll('.view-line')).find(
 					(node) =>

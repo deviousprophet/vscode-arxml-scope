@@ -76,6 +76,9 @@ interface EditOutcome {
 const EDIT_FIELDS: readonly EditField[] = ['value', 'shortName', 'definitionRef'];
 
 /** The per-panel state one page message may read or update. */
+/** One id per extension activation: busts the webview asset cache in dev hosts. */
+const WEBVIEW_BUILD = Date.now().toString(36);
+
 interface EditorSession {
 	document: vscode.TextDocument;
 	panel: vscode.WebviewPanel;
@@ -198,10 +201,15 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	/** The editor page's static shell plus its bundled script/style URIs. */
 	private html(webview: vscode.Webview): string {
 		const cspSource = webview.cspSource || 'https://webview.test';
-		const asset = (name: string): string =>
-			typeof webview.asWebviewUri === 'function'
-				? webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', name)).toString()
-				: `https://webview.test/${name}`;
+		const asset = (name: string): string => {
+			const uri =
+				typeof webview.asWebviewUri === 'function'
+					? webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', name)).toString()
+					: `https://webview.test/${name}`;
+			// A debug host caches webview assets by URL; without a per-activation stamp a
+			// rebuilt bundle is never fetched and the old script keeps rendering.
+			return `${uri}?v=${WEBVIEW_BUILD}`;
+		};
 		return editorShell({
 			cspSource,
 			scriptUri: asset('editorViewer.js'),

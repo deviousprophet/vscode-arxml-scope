@@ -177,6 +177,10 @@ function containerNamed(model: EcucDocumentModel, name: string) {
 /** The escaped initial row document, parsed exactly as the page does. */
 function initialPayload(html: string): { rows: EcucRow[]; selectedId?: string } {
 	assert.ok(html.includes('editorViewer.js'), 'the page is the bundled entrypoint');
+	assert.ok(
+		/editorViewer\.js\?v=[a-z0-9]+/.test(html),
+		'the script URL carries a build stamp so a debug host fetches the current bundle'
+	);
 	assert.ok(!html.includes('ecuc-rows'), 'the static shell embeds no rows');
 	return { rows: [] };
 }
