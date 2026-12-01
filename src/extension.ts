@@ -61,7 +61,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 		new ConditionValueStore(context.workspaceState),
 		context.extensionUri,
 		indexService,
-		resolvedEngine
+		resolvedEngine,
+		(uri) => indexService.markProjectionStable(uri)
 	);
 	context.subscriptions.push(
 		vscode.window.registerCustomEditorProvider(VIEW_TYPE, ecucProvider, {

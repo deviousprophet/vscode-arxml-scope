@@ -85,4 +85,56 @@ suite('index service rebuild race (extension)', function () {
 			fs.rmSync(uri.fsPath, { force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
+
+	test('a stable save skips exactly one watcher reindex', async () => {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		assert.ok(folder, 'the test host has a workspace folder');
+		const uri = vscode.Uri.joinPath(folder!.uri, `index-stable-${Date.now()}.arxml`);
+		fs.writeFileSync(uri.fsPath, '<AUTOSAR/>');
+		let calls = 0;
+		const service = new IndexService(async (readUri) => {
+			calls++;
+			return fileOf(readUri.toString(), 'STABLE');
+		});
+		const schedule = (target: vscode.Uri): void =>
+			(service as unknown as { schedule(uri: vscode.Uri): void }).schedule(target);
+		const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+		try {
+			await service.reindexFile(uri, false);
+			calls = 0;
+			service.markProjectionStable(uri);
+			schedule(uri);
+			await delay(350);
+			assert.strictEqual(calls, 0, 'the marked save must not re-read the file');
+			schedule(uri);
+			await delay(350);
+			assert.strictEqual(calls, 1, 'the mark is one-shot');
+		} finally {
+			service.dispose();
+			fs.rmSync(uri.fsPath, { force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
+
+	test('an unindexed file ignores the stable mark', async () => {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		assert.ok(folder, 'the test host has a workspace folder');
+		const uri = vscode.Uri.joinPath(folder!.uri, `index-unstable-${Date.now()}.arxml`);
+		fs.writeFileSync(uri.fsPath, '<AUTOSAR/>');
+		let calls = 0;
+		const service = new IndexService(async (readUri) => {
+			calls++;
+			return fileOf(readUri.toString(), 'UNSTABLE');
+		});
+		const schedule = (target: vscode.Uri): void =>
+			(service as unknown as { schedule(uri: vscode.Uri): void }).schedule(target);
+		try {
+			service.markProjectionStable(uri);
+			schedule(uri);
+			await new Promise((resolve) => setTimeout(resolve, 350));
+			assert.strictEqual(calls, 1, 'an unknown file must still be indexed');
+		} finally {
+			service.dispose();
+			fs.rmSync(uri.fsPath, { force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
 });

@@ -20,6 +20,8 @@ import type { ElementResolution, IndexSubscription } from '../core/index/workspa
 import type { DefinitionSource } from './ecucEditorProvider';
 
 const DEBOUNCE_MS = 250;
+/** How long a save may claim its index projection is unchanged; the watcher fire is ~250 ms. */
+const STABLE_SAVE_MS = 2000;
 /** Read chunk; large enough to keep syscall overhead low, small enough to stay responsive. */
 const CHUNK_BYTES = 64 * 1024;
 
@@ -182,6 +184,8 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	private lastIndexedAt?: number;
 	private rebuildPromise?: Promise<void>;
 	private rebuildQueued = false;
+	/** Saves whose edit could not change the index projection; one watcher fire each. */
+	private readonly stableUntil = new Map<string, number>();
 
 	constructor(
 		private readonly reader: (uri: vscode.Uri, maxBytes: number) => Promise<FileIndex | undefined> = readFileIndex
@@ -222,6 +226,14 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	/** The current index, for the editor provider and the extension API. */
 	get workspaceIndex(): WorkspaceIndex {
 		return this.index;
+	}
+
+	/**
+	 * The next watcher change for `uri` cannot alter its index projection (a parameter value
+	 * edit), so skip that one reindex. Unknown or still-building files always reindex.
+	 */
+	markProjectionStable(uri: vscode.Uri): void {
+		this.stableUntil.set(uri.toString(), Date.now() + STABLE_SAVE_MS);
 	}
 
 	/** The raw status bar text (empty while the item is hidden). */
@@ -511,11 +523,24 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		);
 	}
 
+	/** Consumes a live stable-save mark; false means the file still needs a reindex. */
+	private consumeStable(key: string): boolean {
+		const until = this.stableUntil.get(key);
+		if (until === undefined) {
+			return false;
+		}
+		this.stableUntil.delete(key);
+		return !this.building && until >= Date.now() && this.index.file(key) !== undefined;
+	}
+
 	private schedule(uri: vscode.Uri): void {
 		if (!isIndexableUri(uri)) {
 			return;
 		}
 		const key = uri.toString();
+		if (this.consumeStable(key)) {
+			return;
+		}
 		if (this.building) {
 			this.dirtyDuringBuild.add(key);
 		}

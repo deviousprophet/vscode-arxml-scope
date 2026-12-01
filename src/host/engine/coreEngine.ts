@@ -56,6 +56,14 @@ export interface EngineRowPatch {
 	structural: boolean;
 }
 
+/**
+ * True when the patch only changed parameter values. Paths, names, definition refs and
+ * reference targets cannot change, so the file's index projection is untouched.
+ */
+export function isParameterValuePatch(patch: EngineRowPatch | undefined): boolean {
+	return patch !== undefined && !patch.structural && patch.rows.every((row) => row.kind === 'parameter');
+}
+
 /** One compared document: its engine handle plus the pane label. */
 export interface EngineDiffSide {
 	docId: number;
