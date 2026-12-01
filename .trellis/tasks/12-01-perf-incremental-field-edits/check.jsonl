@@ -1,3 +1,0 @@
-{"file": "rust/arxml-core/src/ecuc/node_id.rs", "reason": "Path-derived ids and index entries"}
-{"file": "src/test/extension/editing.test.ts", "reason": "Rename, predicted id and save tests"}
-{"file": "src/test/extension/indexService.test.ts", "reason": "Index reindex and watcher tests"}
