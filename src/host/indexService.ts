@@ -298,13 +298,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		const readGeneration = this.guard.beginRead();
 		let completed = false;
 		try {
-			let file: FileIndex | undefined;
-			try {
-				file = await this.projection?.(uri);
-			} catch {
-				file = undefined;
-			}
-			file ??= await this.reader(uri, settings.maxBytes);
+			const file = await this.readIndex(uri, settings.maxBytes);
 			completed = this.applyReadResult(uri, file, readGeneration, publish);
 		} catch (error) {
 			completed = this.applyReadFailure(uri, error, readGeneration, publish);
@@ -312,6 +306,17 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		if (completed) {
 			this.finishReindex(publish);
 		}
+	}
+
+	/** The open-document projection, else the streamed disk read. */
+	private async readIndex(uri: vscode.Uri, maxBytes: number): Promise<FileIndex | undefined> {
+		let file: FileIndex | undefined;
+		try {
+			file = await this.projection?.(uri);
+		} catch {
+			file = undefined;
+		}
+		return file ?? (await this.reader(uri, maxBytes));
 	}
 
 	/** Not indexable: drop any stale entry and publish only when it existed. */
@@ -551,6 +556,11 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		if (this.building) {
 			this.dirtyDuringBuild.add(key);
 		}
+		this.scheduleReindex(uri, key);
+	}
+
+	/** Debounces one watcher change into a single reindex. */
+	private scheduleReindex(uri: vscode.Uri, key: string): void {
 		const existing = this.pending.get(key);
 		if (existing !== undefined) {
 			clearTimeout(existing);
