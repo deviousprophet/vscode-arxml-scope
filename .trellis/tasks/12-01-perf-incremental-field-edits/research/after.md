@@ -1,29 +1,40 @@
-# Incremental field edits: measured
+# Incremental field edits and index projection: measured
 
-Sample: `H:\workspace\sample\arxml\all-cases.arxml`, 20,977,156 chars, engine `12-01 21:43`.
+Sample: `H:\workspace\sample\arxml\all-cases.arxml`, 20,977,156 chars. Engine built
+2026-12-01. Each field measured on a fresh document; offsets read from that document.
 
-Method: compiled engine client, one edit per field, offsets mirrored in the harness.
-
-| Field | Before | After | Patch |
+| Field / request | Before | After | Patch |
 |---|---|---|---|
-| value | ~35 ms | 34.7 ms | non-structural, 1 row |
-| definition ref | 1.95–2.0 s | 651.9 ms | non-structural, 1 row |
-| short name | 1.95–2.0 s | 644.5 ms | non-structural, 1 row |
+| value | ~35 ms | **39 ms** | non-structural, 1 row |
+| definition ref | 1.95–2.0 s | **308 ms** | non-structural, 1 row |
+| short name (`Container_0` → `Container_0123`) | 1.95–2.0 s | **1,031 ms** | non-structural, 64 rows |
+| workspace index after a save | 1.8 s re-read + parse | **0.9–1.3 s projection**, no file read | 74,430 elements, 3,422 references, ~20 MiB |
 
-What changed:
+## What changed
 
-- `apply_field_edit` classifies a change inside a short-name, definition-ref or reference-target
-  range, updates the model in place, and rebuilds the id index and rows **from the model** instead
-  of scanning XML.
-- `apply_value_edit` remains the fast path for parameter values.
-- `diff_rows` now marks a patch structural only when the row count changes, so a same-length rename
-  replaces the row in place.
-- Rust tests cover a short-name edit (new ids for the node and descendant), a definition-ref edit
-  (label and ref update, id stable), and a non-field change (full path, no row patch).
+- `field_target` classifies a change inside a short-name, definition-ref or reference-target range.
+- `apply_field_edit` updates the model in place, rebuilds the index/rows from the model, and diffs;
+  no XML scan.
+- A definition-ref edit updates one row and rebuilds only the id index.
+- `apply_value_edit` remains the value fast path (35–39 ms).
+- `diff_rows` is structural only when the row count changes.
+- `doc.index` returns a `FileIndex`-shaped projection from the open model. `EngineSupervisor`
+  exposes it by URI, and `IndexService` prefers it over reading the file, with a disk fallback.
 
-Remaining: ~645 ms is `build_node_index` + `build_rows` and the sort, not parsing. The index
-watcher still re-parses the file after the save until the `doc.index` projection lands, so the
-end-to-end save is not yet at the <300 ms target.
+## Honest limits
 
-Out of scope here: add/delete/move structural commands still re-scan; the projection removes their
-second parse.
+- The <300 ms target is met for **value edits**, nearly met for **definition refs** (308 ms), and
+  **not met for short names** (1,031 ms). The remaining cost is the global `build_rows` + sort and
+  the id-index rebuild, not XML parsing.
+- A module/root rename is the worst case: every row id changes, so the patch is the whole row store
+  and the field edit takes seconds. A container rename is ~1 s.
+- The projection omits `contentHash`, `uuid` and `lineStarts`; the index treats them as unknown.
+  Split-copy identity and content hashes may be less precise until a later projection version.
+- Add/delete/move structural commands still re-scan; their second parse is removed by the
+  projection, not by an incremental structure edit.
+
+## Next optimization (not in this task)
+
+Update only the renamed subtree's rows and ids and re-sort the affected parent instead of rebuilding
+the whole row store. That should bring a container rename near the definition-ref number without
+changing the projection contract.

@@ -7,6 +7,7 @@ pub mod edit;
 pub mod model;
 pub mod node_id;
 pub mod order;
+pub mod projection;
 pub mod rows;
 pub mod scanner;
 pub mod syscond;
@@ -15,6 +16,7 @@ pub mod validate;
 
 pub use model::{EcucDocumentModel, Range, SortMode};
 pub use node_id::{build_node_index, NodeIndex};
+pub use projection::project as project_index;
 pub use rows::{build_rows, Row, RowOptions};
 pub use scanner::scan_ecuc_values;
 pub use text::SourceText;
@@ -196,6 +198,24 @@ impl Document {
         let node_range = self.index.get(&node_id)?.range;
         if !set_field_in(&mut self.model.modules, node_range, field, &value, delta) {
             return None;
+        }
+        if field == FieldKind::DefinitionRef {
+            // A definition edit never moves rows. A parameter/reference id carries the
+            // definition tail, so rebuild the id index; containers keep their path id.
+            self.index = build_node_index(&self.model);
+            let new_id = self.index.id_of(node_range)?.to_string();
+            let position = self.rows.iter().position(|row| row.id == node_id)?;
+            let row = &mut self.rows[position];
+            row.id = new_id;
+            row.label = model::last_short_name(&value).to_string();
+            row.definition_ref = value.clone();
+            let row = row.clone();
+            return Some(Patch {
+                at: position,
+                remove: 1,
+                rows: vec![row],
+                structural: false,
+            });
         }
         let previous = std::mem::take(&mut self.rows);
         self.index = build_node_index(&self.model);

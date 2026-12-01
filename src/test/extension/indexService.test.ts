@@ -137,4 +137,48 @@ suite('index service rebuild race (extension)', function () {
 			fs.rmSync(uri.fsPath, { force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
+
+	test('an open-document projection wins over the disk reader', async () => {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		assert.ok(folder, 'the test host has a workspace folder');
+		const uri = vscode.Uri.joinPath(folder!.uri, `index-projection-${Date.now()}.arxml`);
+		fs.writeFileSync(uri.fsPath, '<AUTOSAR/>');
+		let reads = 0;
+		const service = new IndexService(
+			async (readUri) => {
+				reads++;
+				return fileOf(readUri.toString(), 'DISK');
+			},
+			async (projectedUri) => fileOf(projectedUri.toString(), 'PROJECTED')
+		);
+		try {
+			await service.reindexFile(uri, false);
+			assert.strictEqual(reads, 0, 'the projection is preferred');
+			assert.ok(service.workspaceIndex.element('/Race/PROJECTED'));
+			assert.strictEqual(service.workspaceIndex.element('/Race/DISK'), undefined);
+		} finally {
+			service.dispose();
+			fs.rmSync(uri.fsPath, { force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
+
+	test('a projection failure falls back to the disk reader', async () => {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		assert.ok(folder, 'the test host has a workspace folder');
+		const uri = vscode.Uri.joinPath(folder!.uri, `index-projection-fail-${Date.now()}.arxml`);
+		fs.writeFileSync(uri.fsPath, '<AUTOSAR/>');
+		const service = new IndexService(
+			async (readUri) => fileOf(readUri.toString(), 'DISK'),
+			async () => {
+				throw new Error('engine gone');
+			}
+		);
+		try {
+			await service.reindexFile(uri, false);
+			assert.ok(service.workspaceIndex.element('/Race/DISK'));
+		} finally {
+			service.dispose();
+			fs.rmSync(uri.fsPath, { force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
 });

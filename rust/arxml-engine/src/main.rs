@@ -18,7 +18,7 @@ use arxml_core::diff::patch::{patch_between, AppliedEdit, PatchOutcome, PatchSid
 use arxml_core::diff::{
     build_diff_document, DiffDocument, DiffHeader, DiffOptions, DiffSide, FileLabel,
 };
-use arxml_core::ecuc::{edit, Document, RowOptions};
+use arxml_core::ecuc::{edit, project_index, Document, RowOptions};
 use arxml_core::search::{plan_replace, search_diff, search_rows, ReplaceRequest, SearchOptions};
 use serde_json::{json, Value};
 
@@ -225,6 +225,7 @@ impl Engine {
                     .map_err(|error| error.to_string())
             }
             "doc.rows" => self.rows(id, &mut out, header),
+            "doc.index" => self.index(id, &mut out, header),
             "doc.plan" => self.plan(id, &mut out, header),
             "doc.update" => self.update(id, &mut out, header),
             "doc.resync" => self.resync(id, &mut out, header, body),
@@ -441,6 +442,18 @@ impl Engine {
             seq += chunk.len();
         }
         Ok(())
+    }
+
+    fn index(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {
+        let document_id = doc_id(header)?;
+        let file = header
+            .get("file")
+            .and_then(Value::as_str)
+            .ok_or("file is required")?;
+        let document = self.documents.get(&document_id).ok_or("unknown document")?;
+        let projection = project_index(document.model(), file);
+        let body = serde_json::to_vec(&projection).map_err(|error| error.to_string())?;
+        write_frame(out, &json!({"id": id, "ok": true}), &body).map_err(|error| error.to_string())
     }
 
     fn plan(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {

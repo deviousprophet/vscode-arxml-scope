@@ -188,7 +188,8 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	private readonly stableUntil = new Map<string, number>();
 
 	constructor(
-		private readonly reader: (uri: vscode.Uri, maxBytes: number) => Promise<FileIndex | undefined> = readFileIndex
+		private readonly reader: (uri: vscode.Uri, maxBytes: number) => Promise<FileIndex | undefined> = readFileIndex,
+		private readonly projection?: (uri: vscode.Uri) => Promise<FileIndex | undefined>
 	) {
 		this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
 		this.status.command = 'vscode-arxml-scope.cycleCrossFileRules';
@@ -297,7 +298,13 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		const readGeneration = this.guard.beginRead();
 		let completed = false;
 		try {
-			const file = await this.reader(uri, settings.maxBytes);
+			let file: FileIndex | undefined;
+			try {
+				file = await this.projection?.(uri);
+			} catch {
+				file = undefined;
+			}
+			file ??= await this.reader(uri, settings.maxBytes);
 			completed = this.applyReadResult(uri, file, readGeneration, publish);
 		} catch (error) {
 			completed = this.applyReadFailure(uri, error, readGeneration, publish);

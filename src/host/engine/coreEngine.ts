@@ -18,6 +18,7 @@ import type {
 	ReplaceResult
 } from '../../core/searchModel';
 import type { EcucRow } from '../../core/ecuc/renderRows';
+import type { FileIndex } from '../../core/index/indexModel';
 import { EXPECTED_PROTOCOL, EngineError, type EngineClient } from './engineClient';
 import type { EngineHealth, EngineStateListener } from './engineHealth';
 
@@ -128,6 +129,10 @@ export interface CoreEngine {
 	planEdit(docId: number, request: EngineEditRequest): Promise<EngineEditPlan>;
 	/** Applies text changes; `patch` is absent when the answer was not a row patch. */
 	updateDocument(docId: number, edits: readonly EngineTextChange[]): Promise<EngineRowPatch | undefined>;
+	/** The workspace-index projection for an open document, built without re-reading XML. */
+	indexProjection?(docId: number, file: string): Promise<FileIndex>;
+	/** The projection for an open document selected by its URI. */
+	projectionFor?(uri: string): Promise<FileIndex | undefined>;
 	/** The whole diff document: row chunks assembled, headers and summary from the last frame. */
 	computeDiff(
 		left: EngineDiffSide,
@@ -271,6 +276,10 @@ export function createEngine(client: EngineClient, version: string): CoreEngine 
 				return undefined;
 			}
 			return parseJson<EngineRowPatch>(updated);
+		},
+		indexProjection: async (docId, file) => {
+			const projected = await client.request('doc.index', { docId, file });
+			return parseJson<FileIndex>(projected);
 		},
 		computeDiff: async (left, right, options = {}) => {
 			const chunks = await client.requestStream('diff.compute', { left, right, options }, undefined, 60_000);

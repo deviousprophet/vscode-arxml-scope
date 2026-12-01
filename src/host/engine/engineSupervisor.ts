@@ -12,6 +12,7 @@
 import { readFile } from 'node:fs/promises';
 
 import type { DiffDocument } from '../../core/diff/diffModel';
+import type { FileIndex } from '../../core/index/indexModel';
 import { EngineError, EXPECTED_PROTOCOL, type EngineClient, type EngineSpawner } from './engineClient';
 import {
 	createEngine,
@@ -249,8 +250,26 @@ export class EngineSupervisor implements CoreEngine {
 		});
 	}
 
-	public async searchDocument(docId: number, query: string, options: FindOptions): Promise<FindResult> {
-		return this.withDocument(docId, (_document, engine, processId) => {
+	public async projectionFor(uri: string): Promise<FileIndex | undefined> {
+		for (const [docId, document] of this.documents) {
+			if (document.uri !== uri) {
+				continue;
+			}
+			try {
+				return await this.withDocument(docId, (_live, engine, processId) => {
+					if (engine.indexProjection === undefined) {
+						throw new EngineError('the engine has no index projection', 'unsupported');
+					}
+					return engine.indexProjection(processId, uri);
+				});
+			} catch {
+				return undefined;
+			}
+		}
+		return undefined;
+	}
+
+	public async searchDocument(docId: number, query: string, options: FindOptions): Promise<FindResult> {		return this.withDocument(docId, (_document, engine, processId) => {
 			if (engine.searchDocument === undefined) {
 				throw new EngineError('the engine does not search documents', 'unsupported');
 			}
