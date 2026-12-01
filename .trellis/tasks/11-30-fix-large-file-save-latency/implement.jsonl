@@ -1,3 +1,0 @@
-{"file": "src/host/indexService.ts", "reason": "Watcher, debounce and reindex policy to change"}
-{"file": "src/host/ecucEditorProvider.ts", "reason": "Session edit classification and will-save flush"}
-{"file": "rust/arxml-engine/src/main.rs", "reason": "doc.open, doc.update and doc.rows timing baseline"}
