@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The diff toolbar keeps `Context`, `Semantic`, `Strict`, `Merge` and `Swap sides` labelled down to 1040 px, shows the change count, and draws `Context` disabled and unpressed while `Show all` makes it inert
 - The sidebar toggle reads as quiet chrome instead of a full-strength pressed option
 - The unsaved-changes marker sits after `Collapse` and `Expand`, so it no longer moves them when a draft appears
+- Editing a short name or definition ref in a large ARXML updates only the affected node instead of re-parsing the whole document
+- Saving a large ARXML no longer re-reads and re-parses the file for the workspace index; the index follows the open document
 
 ### Fixed
 
@@ -34,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A gate refusal opens the text editor it promises instead of leaving the document unopened
 - The index tooltip gives each skipped file's reason and names `arxmlScope.index.maxFileSizeMB` with the configured limit
 - `revealMode: replace` closes the ECUC editor tab so one tab remains
+- Renaming a container updates its descendants' ids and paths, so nested rows no longer keep stale identities
 
 ## [0.11.0] - 2026-11-26
 

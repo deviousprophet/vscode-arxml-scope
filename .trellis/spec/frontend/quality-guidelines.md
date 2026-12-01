@@ -123,10 +123,12 @@ that is not obvious from the code.
   description, Definition file. Do not warn about a missing definition or fall back to a guessed type.
 - **The workspace index is memory-only.** `IndexService` rebuilds it on activation and owns the
   `**/*.arxml` watcher; the core `WorkspaceIndex` has no file or `vscode` access. A file is read through
-  a stream, upserted as one `FileIndex`, and never copied into another file's entry. The status bar is
-  hidden at zero files when the window has a workspace folder; a folder that exists but has no indexed
-  `.arxml` still shows the mode so `cross-file checks off (no project)` is visible. Do not show
-  `0 files indexed`.
+  a stream, upserted as one `FileIndex`, and never copied into another file's entry. A save from the
+  ECUC editor that changed only parameter values marks the file's projection stable, so the watcher's
+  one reindex is skipped; a structural, reference, unknown or still-building file always reindexes.
+  The status bar is hidden at zero files when the window has a workspace folder; a folder that exists
+  but has no indexed `.arxml` still shows the mode so `cross-file checks off (no project)` is visible.
+  Do not show `0 files indexed`.
 - **Dark and light editor surfaces are both supported.** The Monaco token palette has fixed dark,
   light and high-contrast rules; chrome always follows the `--vscode-*` variables. Do not add a
   third palette or a light-only branch outside `src/webview/monaco/setup.ts`. High-contrast/forced-colors

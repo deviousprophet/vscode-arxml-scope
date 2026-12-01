@@ -31,6 +31,7 @@ import {
 } from './ecucStructureEdit';
 import type { StructureEditRecord } from './ecucStructureEdit';
 import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineRowPatch } from './engine/coreEngine';
+import { isParameterValuePatch } from './engine/coreEngine';
 import { followReference, nodeIdForRange, revealRangeInTextEditor } from './navigation';
 import { watchBoot } from './bootWatchdog';
 import type { BootWatchdog } from './bootWatchdog';
@@ -91,6 +92,8 @@ interface EditorSession {
 	engineOpening?: Promise<void>;
 	/** True when the engine moved the text but the TypeScript model has not caught up. */
 	state: { stale: boolean };
+	/** True when the last applied change cannot alter the file's index projection. Starts false. */
+	indexStable: boolean;
 	/** True when the page mounted and is listening. */
 	ready: boolean;
 	/** Serializes host writes for this document so acknowledgements cannot race. */
@@ -181,18 +184,22 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	private readonly definitionSource?: DefinitionSource;
 	/** The Rust engine process; absent in unit tests, which drive the TypeScript path. */
 	private readonly engine?: CoreEngine;
+	/** Told when a save cannot alter the index projection; absent in unit tests. */
+	private readonly noteStableSave?: (uri: vscode.Uri) => void;
 
 	constructor(
 		conditionStore?: ConditionValueStore,
 		extensionUri?: vscode.Uri,
 		definitionSource?: DefinitionSource,
-		engine?: CoreEngine
+		engine?: CoreEngine,
+		noteStableSave?: (uri: vscode.Uri) => void
 	) {
 		this.conditionStore = conditionStore;
 		this.conditionEntries = storedConditionEntries(conditionStore);
 		this.extensionUri = resolvedExtensionUri(extensionUri);
 		this.definitionSource = definitionSource;
 		this.engine = engine;
+		this.noteStableSave = noteStableSave;
 	}
 
 	/** The editor page's static shell plus its bundled script/style URIs. */
@@ -308,6 +315,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			key,
 			boot,
 			state,
+			indexStable: false,
 			ready: false,
 			editChain: Promise.resolve(),
 			flushes: new Map(),
@@ -354,7 +362,13 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 				if (event.document.uri.toString() !== key) {
 					return;
 				}
-				event.waitUntil(this.flushBeforeSave(session));
+				event.waitUntil(
+					this.flushBeforeSave(session).then(() => {
+						if (session.indexStable) {
+							this.noteStableSave?.(session.document.uri);
+						}
+					})
+				);
 			})
 		);
 
@@ -1354,6 +1368,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		changes: readonly vscode.TextDocumentContentChangeEvent[]
 	): Promise<void> {
 		const patch = await this.patchFor(session, changes);
+		session.indexStable = isParameterValuePatch(patch);
 		if (patch === undefined || patch.structural) {
 			session.rescan();
 			return;

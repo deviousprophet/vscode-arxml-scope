@@ -7,6 +7,7 @@ pub mod edit;
 pub mod model;
 pub mod node_id;
 pub mod order;
+pub mod projection;
 pub mod rows;
 pub mod scanner;
 pub mod syscond;
@@ -15,9 +16,19 @@ pub mod validate;
 
 pub use model::{EcucDocumentModel, Range, SortMode};
 pub use node_id::{build_node_index, NodeIndex};
+pub use projection::project as project_index;
 pub use rows::{build_rows, Row, RowOptions};
 pub use scanner::scan_ecuc_values;
 pub use text::SourceText;
+
+/// One editable field that can be applied without a full re-parse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FieldKind {
+    ShortName,
+    DefinitionRef,
+    /// A reference's target path (`VALUE-REF` / `TARGET-REF`).
+    Target,
+}
 
 /// One open document: the retained text, its model, the id index and the last rows.
 pub struct Document {
@@ -114,6 +125,9 @@ impl Document {
             if let Some(patch) = self.apply_value_edit(change.0, change.1, &change.2) {
                 return patch;
             }
+            if let Some(patch) = self.apply_field_edit(change.0, change.1, &change.2) {
+                return patch;
+            }
         }
         let mut text = self.text.as_str().to_string();
         for (start, end, new_text) in changes {
@@ -161,6 +175,187 @@ impl Document {
             rows: vec![self.rows[position].clone()],
             structural: false,
         })
+    }
+
+    /// Applies a short-name, definition-ref or reference-target edit without re-parsing XML.
+    fn apply_field_edit(&mut self, start: usize, end: usize, new_text: &str) -> Option<Patch> {
+        let (node_id, field, field_range) = self.field_target(start, end)?;
+        let delta = text::utf16_len(new_text) as i32 - (end - start) as i32;
+        let start_byte = self.text.byte_at_utf16(start);
+        let end_byte = self.text.byte_at_utf16(end);
+        let mut text = String::with_capacity(self.text.as_str().len() + new_text.len());
+        text.push_str(&self.text.as_str()[..start_byte]);
+        text.push_str(new_text);
+        text.push_str(&self.text.as_str()[end_byte..]);
+        self.text = SourceText::new(text);
+        self.model.shift(end as u32, delta);
+        self.index.shift(end as u32, delta);
+        let field_end =
+            (field_range.end as i64 + delta as i64).max(field_range.start as i64) as usize;
+        let value = text::decode_xml(self.text.slice_utf16(field_range.start as usize, field_end))
+            .trim()
+            .to_string();
+        let node_range = self.index.get(&node_id)?.range;
+        if !set_field_in(&mut self.model.modules, node_range, field, &value, delta) {
+            return None;
+        }
+        if field == FieldKind::DefinitionRef {
+            // A definition edit never moves rows. A parameter/reference id carries the
+            // definition tail, so rebuild the id index; containers keep their path id.
+            self.index = build_node_index(&self.model);
+            let new_id = self.index.id_of(node_range)?.to_string();
+            let position = self.rows.iter().position(|row| row.id == node_id)?;
+            let row = &mut self.rows[position];
+            row.id = new_id;
+            row.label = model::last_short_name(&value).to_string();
+            row.definition_ref = value.clone();
+            let row = row.clone();
+            return Some(Patch {
+                at: position,
+                remove: 1,
+                rows: vec![row],
+                structural: false,
+            });
+        }
+        if field == FieldKind::ShortName {
+            if let Some(patch) = self.apply_short_name_edit(&node_id, node_range, &value) {
+                return Some(patch);
+            }
+        }
+        let previous = std::mem::take(&mut self.rows);
+        self.index = build_node_index(&self.model);
+        self.rows = build_rows(&self.model, &self.options);
+        Some(diff_rows(&previous, &self.rows))
+    }
+
+    /// Applies a SHORT-NAME edit to the id index and the rows in place.
+    ///
+    /// A rename changes only the node's `identity` in the `(definitionRef, identity)`
+    /// sort key, so rows keep their order unless a sibling shares the definition ref;
+    /// a shared short name would move the sibling id ordinals, and a missing path or
+    /// an inconsistent row block leaves nothing safe to patch. All of those return
+    /// `None` so the caller takes the full rebuild.
+    fn apply_short_name_edit(
+        &mut self,
+        node_id: &str,
+        node_range: Range,
+        new_name: &str,
+    ) -> Option<Patch> {
+        let entry = self.index.get(node_id)?;
+        let kind = entry.kind;
+        let old_path = entry.path.clone()?;
+        let old_name = old_path.rsplit('/').next()?;
+        if old_name == new_name {
+            return Some(Patch {
+                at: self.rows.len(),
+                remove: 0,
+                rows: Vec::new(),
+                structural: false,
+            });
+        }
+        // A sibling with the old name would shift its ordinal when this one leaves the
+        // group; the rename target itself is 0 only while its name stays unique.
+        let ordinal = node_id.rsplit_once('#')?.1.parse::<u32>().ok()?;
+        if ordinal != 0 || rename_is_unsafe(&self.model, node_range, kind, old_name, new_name) {
+            return None;
+        }
+        let new_path = format!("{}/{new_name}", &old_path[..old_path.rfind('/')?]);
+        let new_id = match kind {
+            node_id::NodeKind::Module => {
+                let definition_ref = self
+                    .model
+                    .modules
+                    .iter()
+                    .find(|module| module.range == node_range)?
+                    .definition_ref
+                    .clone();
+                format!("module:{definition_ref}|{new_name}#{ordinal}")
+            }
+            node_id::NodeKind::Container => {
+                format!("container:{}#{ordinal}", new_path.strip_prefix('/')?)
+            }
+            _ => return None,
+        };
+        let expected_kind = match kind {
+            node_id::NodeKind::Module => "module",
+            node_id::NodeKind::Container => "container",
+            _ => return None,
+        };
+        let prefix = format!("container:{}", old_path.strip_prefix('/')?);
+        let new_prefix = format!("container:{}", new_path.strip_prefix('/')?);
+
+        let position = self.rows.iter().position(|row| row.id == node_id)?;
+        let block_end = position + 1 + self.rows[position].subtree_size as usize;
+        if block_end > self.rows.len() || self.rows[position].kind != expected_kind {
+            return None;
+        }
+        let block = &self.rows[position..block_end];
+        for row in block {
+            // The node's own parent sits outside the subtree and keeps its id.
+            let id_ok = row.id == node_id || row.id.starts_with(&prefix);
+            let parent_ok = row.id == node_id
+                || row
+                    .parent_id
+                    .as_deref()
+                    .is_none_or(|parent| parent == node_id || parent.starts_with(&prefix));
+            if !id_ok || !parent_ok {
+                return None;
+            }
+        }
+
+        if !self
+            .index
+            .rename_subtree(node_id, Some(&old_path), &new_id, Some(&new_path))
+        {
+            return None;
+        }
+        for row in &mut self.rows[position..block_end] {
+            if row.id == node_id {
+                row.id = new_id.clone();
+            } else if let Some(rest) = row.id.strip_prefix(&prefix) {
+                row.id = format!("{new_prefix}{rest}");
+            }
+            if let Some(parent) = row.parent_id.take() {
+                row.parent_id = Some(if parent == node_id {
+                    new_id.clone()
+                } else if let Some(rest) = parent.strip_prefix(&prefix) {
+                    format!("{new_prefix}{rest}")
+                } else {
+                    parent
+                });
+            }
+        }
+        rows::refresh_short_name(&mut self.rows[position], new_name);
+        Some(Patch {
+            at: position,
+            remove: block_end - position,
+            rows: self.rows[position..block_end].to_vec(),
+            structural: false,
+        })
+    }
+
+    /// The node and field range for a change inside a short name, definition ref or target.
+    fn field_target(&self, start: usize, end: usize) -> Option<(String, FieldKind, Range)> {
+        let covered = |range: &Option<Range>| match range {
+            Some(range) => start >= range.start as usize && end <= range.end as usize,
+            None => false,
+        };
+        for module in &self.model.modules {
+            if let Some(found) = match_field(
+                &[
+                    (FieldKind::ShortName, module.short_name_range),
+                    (FieldKind::DefinitionRef, module.definition_ref_range),
+                ],
+                &covered,
+                self.index.id_of(module.range),
+            ) {
+                return Some(found);
+            }
+            if let Some(found) = find_field(&module.containers, &covered, &self.index) {
+                return Some(found);
+            }
+        }
+        None
     }
 
     /// The value range, node id, DEST and numeric flag for a change inside a value text.
@@ -228,7 +423,7 @@ fn diff_rows(previous: &[Row], next: &[Row]) -> Patch {
         at: prefix,
         remove,
         rows: inserted,
-        structural: true,
+        structural: previous.len() != next.len(),
     }
 }
 
@@ -240,6 +435,256 @@ fn same_identity(left: &Row, right: &Row) -> bool {
         && left.subtree_size == right.subtree_size
         && left.has_children == right.has_children
         && left.disabled == right.disabled
+}
+
+fn match_field(
+    candidates: &[(FieldKind, Option<Range>)],
+    covered: &impl Fn(&Option<Range>) -> bool,
+    id: Option<&str>,
+) -> Option<(String, FieldKind, Range)> {
+    for (field, range) in candidates {
+        if covered(range) {
+            return Some((id?.to_string(), *field, (*range)?));
+        }
+    }
+    None
+}
+
+fn find_field(
+    containers: &[model::ContainerNode],
+    covered: &impl Fn(&Option<Range>) -> bool,
+    index: &NodeIndex,
+) -> Option<(String, FieldKind, Range)> {
+    for container in containers {
+        if let Some(found) = match_field(
+            &[
+                (FieldKind::ShortName, container.short_name_range),
+                (FieldKind::DefinitionRef, container.definition_ref_range),
+            ],
+            covered,
+            index.id_of(container.range),
+        ) {
+            return Some(found);
+        }
+        for parameter in &container.parameters {
+            if let Some(found) = match_field(
+                &[(FieldKind::DefinitionRef, parameter.definition_ref_range)],
+                covered,
+                index.id_of(parameter.range),
+            ) {
+                return Some(found);
+            }
+        }
+        for reference in &container.references {
+            if let Some(found) = match_field(
+                &[
+                    (FieldKind::DefinitionRef, reference.definition_ref_range),
+                    (FieldKind::Target, reference.target_range),
+                ],
+                covered,
+                index.id_of(reference.range),
+            ) {
+                return Some(found);
+            }
+        }
+        if let Some(found) = find_field(&container.containers, covered, index) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// True when a SHORT-NAME rename could move a sibling id ordinal or the sort order:
+/// a sibling shares the old or new name, or the definition ref that anchors the
+/// `(definitionRef, identity)` sort key. `true` is the safe answer for a node the
+/// model cannot place.
+fn rename_is_unsafe(
+    model: &EcucDocumentModel,
+    node_range: Range,
+    kind: node_id::NodeKind,
+    old_name: &str,
+    new_name: &str,
+) -> bool {
+    if kind == node_id::NodeKind::Module {
+        let Some(target) = model
+            .modules
+            .iter()
+            .find(|module| module.range == node_range)
+        else {
+            return true;
+        };
+        return model.modules.iter().any(|module| {
+            module.range != node_range
+                && (module.short_name == old_name
+                    || module.short_name == new_name
+                    || module.definition_ref == target.definition_ref)
+        });
+    }
+    model
+        .modules
+        .iter()
+        .find_map(|module| {
+            containers_rename_is_unsafe(&module.containers, node_range, old_name, new_name)
+        })
+        .unwrap_or(true)
+}
+
+fn containers_rename_is_unsafe(
+    containers: &[model::ContainerNode],
+    node_range: Range,
+    old_name: &str,
+    new_name: &str,
+) -> Option<bool> {
+    if let Some(target) = containers
+        .iter()
+        .find(|container| container.range == node_range)
+    {
+        return Some(containers.iter().any(|sibling| {
+            sibling.range != node_range
+                && (sibling.short_name == old_name
+                    || sibling.short_name == new_name
+                    || sibling.definition_ref == target.definition_ref)
+        }));
+    }
+    containers.iter().find_map(|container| {
+        containers_rename_is_unsafe(&container.containers, node_range, old_name, new_name)
+    })
+}
+
+fn set_field_in(
+    modules: &mut [model::ModuleNode],
+    node_range: Range,
+    field: FieldKind,
+    value: &str,
+    delta: i32,
+) -> bool {
+    for module in modules.iter_mut() {
+        if module.range == node_range {
+            let depth = rename_depth(&module.containers);
+            apply_field(
+                &mut module.short_name,
+                &mut module.short_name_range,
+                &mut module.definition_ref,
+                &mut module.definition_ref_range,
+                field,
+                value,
+                delta,
+            );
+            if field == FieldKind::ShortName {
+                if let Some(depth) = depth {
+                    rename_descendant_paths(&mut module.containers, depth, value);
+                }
+            }
+            return true;
+        }
+        if set_field_in_containers(&mut module.containers, node_range, field, value, delta) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The `container_path` index holding the module's own short name, taken from its
+/// first container: a top-level container's path is the package chain plus the module.
+fn rename_depth(containers: &[model::ContainerNode]) -> Option<usize> {
+    let first = containers.first()?;
+    (!first.container_path.is_empty()).then(|| first.container_path.len() - 1)
+}
+
+/// Moves the renamed ancestor's segment in every descendant's container path, so an
+/// id rebuilt from the model matches the ids the rename patched in place.
+fn rename_descendant_paths(containers: &mut [model::ContainerNode], depth: usize, new_name: &str) {
+    for container in containers.iter_mut() {
+        if let Some(segment) = container.container_path.get_mut(depth) {
+            *segment = new_name.to_string();
+        }
+        rename_descendant_paths(&mut container.containers, depth, new_name);
+    }
+}
+
+fn set_field_in_containers(
+    containers: &mut [model::ContainerNode],
+    node_range: Range,
+    field: FieldKind,
+    value: &str,
+    delta: i32,
+) -> bool {
+    for container in containers.iter_mut() {
+        if container.range == node_range {
+            let depth = container.container_path.len();
+            apply_field(
+                &mut container.short_name,
+                &mut container.short_name_range,
+                &mut container.definition_ref,
+                &mut container.definition_ref_range,
+                field,
+                value,
+                delta,
+            );
+            if field == FieldKind::ShortName {
+                rename_descendant_paths(&mut container.containers, depth, value);
+            }
+            return true;
+        }
+        for parameter in container.parameters.iter_mut() {
+            if parameter.range == node_range {
+                parameter.definition_ref = value.to_string();
+                parameter.name = model::last_short_name(value).to_string();
+                extend_range(&mut parameter.definition_ref_range, delta);
+                return true;
+            }
+        }
+        for reference in container.references.iter_mut() {
+            if reference.range == node_range {
+                match field {
+                    FieldKind::DefinitionRef => {
+                        reference.definition_ref = value.to_string();
+                        reference.name = model::last_short_name(value).to_string();
+                        extend_range(&mut reference.definition_ref_range, delta);
+                    }
+                    FieldKind::Target => {
+                        reference.target_raw_path = Some(value.to_string());
+                        reference.target_path = Some(model::structify(value));
+                        extend_range(&mut reference.target_range, delta);
+                    }
+                    FieldKind::ShortName => {}
+                }
+                return true;
+            }
+        }
+        if set_field_in_containers(&mut container.containers, node_range, field, value, delta) {
+            return true;
+        }
+    }
+    false
+}
+
+fn apply_field(
+    short_name: &mut String,
+    short_name_range: &mut Option<Range>,
+    definition_ref: &mut String,
+    definition_ref_range: &mut Option<Range>,
+    field: FieldKind,
+    value: &str,
+    delta: i32,
+) {
+    match field {
+        FieldKind::ShortName => {
+            *short_name = value.to_string();
+            extend_range(short_name_range, delta);
+        }
+        FieldKind::DefinitionRef => {
+            *definition_ref = value.to_string();
+            extend_range(definition_ref_range, delta);
+        }
+        FieldKind::Target => {}
+    }
+}
+
+fn extend_range(range: &mut Option<Range>, delta: i32) {
+    if let Some(range) = range.as_mut() {
+        range.end = (range.end as i64 + delta as i64).max(range.start as i64) as u32;
+    }
 }
 
 fn find_value(
@@ -477,9 +922,259 @@ mod tests {
     }
 
     #[test]
-    fn a_change_outside_a_value_takes_the_full_path() {
+    fn a_change_outside_a_field_takes_the_full_path_without_a_row_patch() {
         let mut document = Document::new(DOC.to_string());
         let patch = document.apply_change(0, 0, " ");
-        assert!(patch.structural, "a structural edit reports itself");
+        assert!(patch.rows.is_empty(), "no row changed");
+        assert!(document.text().as_str().starts_with(' '));
+    }
+
+    #[test]
+    fn applies_a_short_name_edit_without_reparsing() {
+        let mut document = Document::new(DOC.to_string());
+        let at = document
+            .text()
+            .as_str()
+            .find("<SHORT-NAME>Cont</SHORT-NAME>")
+            .expect("container short name")
+            + "<SHORT-NAME>".len();
+        let patch = document.apply_change(at, at + 4, "ContX");
+        assert!(!patch.structural, "a rename does not move rows");
+        assert_eq!(document.rows().len(), 3);
+        assert_eq!(document.rows()[1].id, "container:Pkg/Mod/ContX#0");
+        assert_eq!(document.rows()[2].id, "container:Pkg/Mod/ContX#0/param:P#0");
+        assert!(document.index().get("container:Pkg/Mod/Cont#0").is_none());
+        assert!(document
+            .text()
+            .as_str()
+            .contains("<SHORT-NAME>ContX</SHORT-NAME>"));
+    }
+
+    #[test]
+    fn applies_a_definition_ref_edit_without_reparsing() {
+        let mut document = Document::new(DOC.to_string());
+        let marker = "<DEFINITION-REF DEST=\"ECUC-PARAM-CONF-CONTAINER-DEF\">";
+        let at = document
+            .text()
+            .as_str()
+            .find(marker)
+            .expect("container definition ref")
+            + marker.len();
+        let length = "/Pkg/Mod/Cont".len();
+        let patch = document.apply_change(at, at + length, "/Pkg/Mod/Other");
+        assert!(!patch.structural, "a definition edit does not move rows");
+        assert_eq!(document.rows()[1].id, "container:Pkg/Mod/Cont#0");
+        assert_eq!(document.rows()[1].label, "Other");
+        assert_eq!(document.rows()[1].definition_ref, "/Pkg/Mod/Other");
+    }
+
+    const RENAME_DOC: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<AUTOSAR xmlns="http://autosar.org/schema/r4.0">
+  <AR-PACKAGES>
+    <AR-PACKAGE>
+      <SHORT-NAME>Pkg</SHORT-NAME>
+      <ELEMENTS>
+        <ECUC-MODULE-CONFIGURATION-VALUES>
+          <SHORT-NAME>Mod</SHORT-NAME>
+          <DEFINITION-REF DEST="ECUC-MODULE-DEF">/Pkg/Mod</DEFINITION-REF>
+          <CONTAINERS>
+            <ECUC-CONTAINER-VALUE>
+              <SHORT-NAME>Alpha</SHORT-NAME>
+              <DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Pkg/Mod/Alpha</DEFINITION-REF>
+              <SUB-CONTAINERS>
+                <ECUC-CONTAINER-VALUE>
+                  <SHORT-NAME>Inner</SHORT-NAME>
+                  <DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Pkg/Mod/Alpha/Inner</DEFINITION-REF>
+                  <PARAMETER-VALUES>
+                    <ECUC-NUMERICAL-PARAM-VALUE>
+                      <DEFINITION-REF DEST="ECUC-INTEGER-PARAM-DEF">/Pkg/Mod/Alpha/Inner/P</DEFINITION-REF>
+                      <VALUE>1</VALUE>
+                    </ECUC-NUMERICAL-PARAM-VALUE>
+                  </PARAMETER-VALUES>
+                </ECUC-CONTAINER-VALUE>
+              </SUB-CONTAINERS>
+              <PARAMETER-VALUES>
+                <ECUC-TEXTUAL-PARAM-VALUE>
+                  <DEFINITION-REF DEST="ECUC-STRING-PARAM-DEF">/Pkg/Mod/Alpha/Q</DEFINITION-REF>
+                  <VALUE>text</VALUE>
+                </ECUC-TEXTUAL-PARAM-VALUE>
+              </PARAMETER-VALUES>
+              <REFERENCE-VALUES>
+                <ECUC-REFERENCE-VALUE>
+                  <DEFINITION-REF DEST="ECUC-REFERENCE-DEF">/Pkg/Mod/Alpha/R</DEFINITION-REF>
+                  <VALUE-REF DEST="ECUC-CONTAINER-VALUE">/Pkg/Mod/Alpha/Inner</VALUE-REF>
+                </ECUC-REFERENCE-VALUE>
+              </REFERENCE-VALUES>
+            </ECUC-CONTAINER-VALUE>
+            <ECUC-CONTAINER-VALUE>
+              <SHORT-NAME>Beta</SHORT-NAME>
+              <DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Pkg/Mod/Beta</DEFINITION-REF>
+            </ECUC-CONTAINER-VALUE>
+          </CONTAINERS>
+        </ECUC-MODULE-CONFIGURATION-VALUES>
+      </ELEMENTS>
+    </AR-PACKAGE>
+  </AR-PACKAGES>
+</AUTOSAR>"#;
+
+    /// A rename must leave the rows byte-for-byte equal to a rebuild from the model.
+    fn assert_matches_rebuild(document: &Document) {
+        let rebuilt = build_rows(&document.model, &document.options);
+        assert_eq!(
+            serde_json::to_value(document.rows()).unwrap(),
+            serde_json::to_value(&rebuilt).unwrap(),
+        );
+    }
+
+    fn rename(document: &mut Document, old: &str, new: &str) -> Patch {
+        let marker = format!("<SHORT-NAME>{old}</SHORT-NAME>");
+        let at = document.text().as_str().find(&marker).expect("short name") + "<SHORT-NAME>".len();
+        document.apply_change(at, at + old.len(), new)
+    }
+
+    #[test]
+    fn a_container_rename_updates_only_its_subtree_and_matches_a_rebuild() {
+        let mut document = Document::new(RENAME_DOC.to_string());
+        let subtree = document.rows()[1].subtree_size as usize + 1;
+        let patch = rename(&mut document, "Alpha", "Renamed");
+        assert!(!patch.structural, "a rename does not move rows");
+        assert_eq!(patch.rows.len(), subtree);
+        assert_eq!(patch.remove, subtree);
+
+        assert_eq!(document.rows()[1].id, "container:Pkg/Mod/Renamed#0");
+        assert_eq!(document.rows()[1].short_name.as_deref(), Some("Renamed"));
+        assert_eq!(document.rows()[1].meta[0].text, "\"Renamed\"");
+        assert_eq!(document.rows()[1].haystack, "alpha renamed \"renamed\"");
+        assert!(document
+            .rows()
+            .iter()
+            .any(|row| row.id == "container:Pkg/Mod/Renamed/Inner#0"));
+        assert!(document
+            .rows()
+            .iter()
+            .any(|row| row.id == "container:Pkg/Mod/Renamed#0/param:Q#0"));
+        // The untouched sibling keeps its id and order.
+        assert!(document
+            .rows()
+            .iter()
+            .any(|row| row.id == "container:Pkg/Mod/Beta#0"));
+        assert_matches_rebuild(&document);
+    }
+
+    #[test]
+    fn a_module_rename_updates_its_containers_and_matches_a_rebuild() {
+        let mut document = Document::new(RENAME_DOC.to_string());
+        let patch = rename(&mut document, "Mod", "Module2");
+        assert!(!patch.structural, "a module rename does not move rows");
+        assert_eq!(document.rows()[0].id, "module:/Pkg/Mod|Module2#0");
+        assert_eq!(document.rows()[1].id, "container:Pkg/Module2/Alpha#0");
+        assert!(document
+            .rows()
+            .iter()
+            .any(|row| row.id == "container:Pkg/Module2/Alpha/Inner#0"));
+        assert!(document.rows()[1].parent_id.as_deref() == Some("module:/Pkg/Mod|Module2#0"));
+        assert_matches_rebuild(&document);
+    }
+
+    #[test]
+    fn a_no_op_short_name_edit_produces_an_empty_patch() {
+        let mut document = Document::new(RENAME_DOC.to_string());
+        let patch = rename(&mut document, "Alpha", "Alpha");
+        assert!(!patch.structural);
+        assert_eq!(patch.remove, 0);
+        assert!(patch.rows.is_empty());
+        assert_matches_rebuild(&document);
+    }
+
+    #[test]
+    fn a_duplicate_sibling_short_name_takes_the_full_path() {
+        const DUP: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<AUTOSAR xmlns="http://autosar.org/schema/r4.0">
+  <AR-PACKAGES>
+    <AR-PACKAGE>
+      <SHORT-NAME>Pkg</SHORT-NAME>
+      <ELEMENTS>
+        <ECUC-MODULE-CONFIGURATION-VALUES>
+          <SHORT-NAME>Mod</SHORT-NAME>
+          <DEFINITION-REF DEST="ECUC-MODULE-DEF">/Pkg/Mod</DEFINITION-REF>
+          <CONTAINERS>
+            <ECUC-CONTAINER-VALUE>
+              <SHORT-NAME>Dup</SHORT-NAME>
+              <DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Pkg/Mod/A</DEFINITION-REF>
+            </ECUC-CONTAINER-VALUE>
+            <ECUC-CONTAINER-VALUE>
+              <SHORT-NAME>Dup</SHORT-NAME>
+              <DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Pkg/Mod/B</DEFINITION-REF>
+            </ECUC-CONTAINER-VALUE>
+          </CONTAINERS>
+        </ECUC-MODULE-CONFIGURATION-VALUES>
+      </ELEMENTS>
+    </AR-PACKAGE>
+  </AR-PACKAGES>
+</AUTOSAR>"#;
+        let mut document = Document::new(DUP.to_string());
+        let marker = "<SHORT-NAME>Dup</SHORT-NAME>";
+        let at = document
+            .text()
+            .as_str()
+            .rfind(marker)
+            .expect("second duplicate")
+            + "<SHORT-NAME>".len();
+        let patch = document.apply_change(at, at + 3, "Dup2");
+        assert!(!patch.structural);
+        // The survivor keeps ordinal 0; the renamed one starts a fresh group.
+        assert!(document
+            .rows()
+            .iter()
+            .any(|row| row.id == "container:Pkg/Mod/Dup#0"));
+        assert!(document
+            .rows()
+            .iter()
+            .any(|row| row.id == "container:Pkg/Mod/Dup2#0"));
+        assert_matches_rebuild(&document);
+    }
+
+    #[test]
+    fn a_sibling_definition_ref_tie_takes_the_full_path() {
+        const TIE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<AUTOSAR xmlns="http://autosar.org/schema/r4.0">
+  <AR-PACKAGES>
+    <AR-PACKAGE>
+      <SHORT-NAME>Pkg</SHORT-NAME>
+      <ELEMENTS>
+        <ECUC-MODULE-CONFIGURATION-VALUES>
+          <SHORT-NAME>Mod</SHORT-NAME>
+          <DEFINITION-REF DEST="ECUC-MODULE-DEF">/Pkg/Mod</DEFINITION-REF>
+          <CONTAINERS>
+            <ECUC-CONTAINER-VALUE>
+              <SHORT-NAME>Aaa</SHORT-NAME>
+              <DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Pkg/Mod/Tie</DEFINITION-REF>
+            </ECUC-CONTAINER-VALUE>
+            <ECUC-CONTAINER-VALUE>
+              <SHORT-NAME>Zzz</SHORT-NAME>
+              <DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Pkg/Mod/Tie</DEFINITION-REF>
+            </ECUC-CONTAINER-VALUE>
+          </CONTAINERS>
+        </ECUC-MODULE-CONFIGURATION-VALUES>
+      </ELEMENTS>
+    </AR-PACKAGE>
+  </AR-PACKAGES>
+</AUTOSAR>"#;
+        let mut document = Document::new(TIE.to_string());
+        // Both share the definition ref, so identity decides: the rename moves Aaa
+        // behind Zzz, which only the rebuild knows.
+        let patch = rename(&mut document, "Aaa", "Zzzz");
+        assert!(!patch.structural);
+        let kinds: Vec<&str> = document
+            .rows()
+            .iter()
+            .filter(|row| row.kind == "container")
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(
+            kinds,
+            vec!["container:Pkg/Mod/Zzz#0", "container:Pkg/Mod/Zzzz#0"]
+        );
+        assert_matches_rebuild(&document);
     }
 }

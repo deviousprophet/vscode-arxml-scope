@@ -20,6 +20,8 @@ import type { ElementResolution, IndexSubscription } from '../core/index/workspa
 import type { DefinitionSource } from './ecucEditorProvider';
 
 const DEBOUNCE_MS = 250;
+/** How long a save may claim its index projection is unchanged; the watcher fire is ~250 ms. */
+const STABLE_SAVE_MS = 2000;
 /** Read chunk; large enough to keep syscall overhead low, small enough to stay responsive. */
 const CHUNK_BYTES = 64 * 1024;
 
@@ -182,9 +184,12 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	private lastIndexedAt?: number;
 	private rebuildPromise?: Promise<void>;
 	private rebuildQueued = false;
+	/** Saves whose edit could not change the index projection; one watcher fire each. */
+	private readonly stableUntil = new Map<string, number>();
 
 	constructor(
-		private readonly reader: (uri: vscode.Uri, maxBytes: number) => Promise<FileIndex | undefined> = readFileIndex
+		private readonly reader: (uri: vscode.Uri, maxBytes: number) => Promise<FileIndex | undefined> = readFileIndex,
+		private readonly projection?: (uri: vscode.Uri) => Promise<FileIndex | undefined>
 	) {
 		this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
 		this.status.command = 'vscode-arxml-scope.cycleCrossFileRules';
@@ -222,6 +227,14 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	/** The current index, for the editor provider and the extension API. */
 	get workspaceIndex(): WorkspaceIndex {
 		return this.index;
+	}
+
+	/**
+	 * The next watcher change for `uri` cannot alter its index projection (a parameter value
+	 * edit), so skip that one reindex. Unknown or still-building files always reindex.
+	 */
+	markProjectionStable(uri: vscode.Uri): void {
+		this.stableUntil.set(uri.toString(), Date.now() + STABLE_SAVE_MS);
 	}
 
 	/** The raw status bar text (empty while the item is hidden). */
@@ -285,7 +298,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		const readGeneration = this.guard.beginRead();
 		let completed = false;
 		try {
-			const file = await this.reader(uri, settings.maxBytes);
+			const file = await this.readIndex(uri, settings.maxBytes);
 			completed = this.applyReadResult(uri, file, readGeneration, publish);
 		} catch (error) {
 			completed = this.applyReadFailure(uri, error, readGeneration, publish);
@@ -293,6 +306,17 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		if (completed) {
 			this.finishReindex(publish);
 		}
+	}
+
+	/** The open-document projection, else the streamed disk read. */
+	private async readIndex(uri: vscode.Uri, maxBytes: number): Promise<FileIndex | undefined> {
+		let file: FileIndex | undefined;
+		try {
+			file = await this.projection?.(uri);
+		} catch {
+			file = undefined;
+		}
+		return file ?? (await this.reader(uri, maxBytes));
 	}
 
 	/** Not indexable: drop any stale entry and publish only when it existed. */
@@ -511,14 +535,32 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		);
 	}
 
+	/** Consumes a live stable-save mark; false means the file still needs a reindex. */
+	private consumeStable(key: string): boolean {
+		const until = this.stableUntil.get(key);
+		if (until === undefined) {
+			return false;
+		}
+		this.stableUntil.delete(key);
+		return !this.building && until >= Date.now() && this.index.file(key) !== undefined;
+	}
+
 	private schedule(uri: vscode.Uri): void {
 		if (!isIndexableUri(uri)) {
 			return;
 		}
 		const key = uri.toString();
+		if (this.consumeStable(key)) {
+			return;
+		}
 		if (this.building) {
 			this.dirtyDuringBuild.add(key);
 		}
+		this.scheduleReindex(uri, key);
+	}
+
+	/** Debounces one watcher change into a single reindex. */
+	private scheduleReindex(uri: vscode.Uri, key: string): void {
 		const existing = this.pending.get(key);
 		if (existing !== undefined) {
 			clearTimeout(existing);
