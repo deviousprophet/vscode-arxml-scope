@@ -662,6 +662,16 @@ pub fn refresh_value_row(row: &mut Row, definition_dest: Option<&str>, numeric: 
     row.haystack = haystack(&row.label, None, Some(value), &row.meta);
 }
 
+/// Rewrites the short-name-derived fields of a module or container row after an
+/// in-place SHORT-NAME edit, using the same helpers `build_rows` used.
+pub fn refresh_short_name(row: &mut Row, new_name: &str) {
+    row.short_name = Some(new_name.to_string());
+    if let Some(part) = row.meta.iter_mut().find(|part| part.cls == "short") {
+        *part = short_part(new_name);
+    }
+    row.haystack = haystack(&row.label, Some(new_name), None, &row.meta);
+}
+
 fn parameter_type(definition_dest: Option<&str>, value_kind: &str) -> String {
     if let Some(dest) = definition_dest {
         if let Some((_, mapped)) = PARAMETER_TYPES.iter().find(|(name, _)| *name == dest) {

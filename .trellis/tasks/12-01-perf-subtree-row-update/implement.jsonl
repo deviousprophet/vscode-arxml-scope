@@ -1,0 +1,4 @@
+{"file": "rust/arxml-core/src/ecuc/node_id.rs", "reason": "NodeIndex maps and prefix re-key"}
+{"file": "rust/arxml-core/src/ecuc/rows.rs", "reason": "Row fields, meta, haystack and BuildContext"}
+{"file": "rust/arxml-core/src/ecuc/mod.rs", "reason": "apply_field_edit short-name branch"}
+{"file": "rust/arxml-core/src/ecuc/order.rs", "reason": "Sort key and duplicate checks"}

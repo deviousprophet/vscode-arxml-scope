@@ -9,7 +9,7 @@
 //! The id is looked up by a node's range: ranges are unique per element, so the
 //! row builder can ask "what is this node called" without carrying references.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::model::{ContainerNode, EcucDocumentModel, Range};
 
@@ -95,6 +95,87 @@ impl NodeIndex {
             self.by_range
                 .insert((entry.range.start, entry.range.end), entry.id.clone());
         }
+    }
+
+    /// Re-keys one renamed node and every descendant in place.
+    ///
+    /// The subtree is selected by range containment, so a sibling whose id happens to
+    /// share a string prefix is never touched. `old_path`/`new_path` are the node's
+    /// hierarchical paths; every id of the subtree — the node itself included — is
+    /// prefixed with `container:<path without the leading slash>`, and the node's own
+    /// id is replaced by `new_id` verbatim (it also carries the changed short name for
+    /// a module). Paths are moved to the new prefix as well.
+    ///
+    /// Changes nothing and returns `false` when the node, its path, or a consistent
+    /// subtree prefix is missing, or when a new id would take another node's id.
+    pub fn rename_subtree(
+        &mut self,
+        old_id: &str,
+        old_path: Option<&str>,
+        new_id: &str,
+        new_path: Option<&str>,
+    ) -> bool {
+        let (Some(root), Some(old_path), Some(new_path)) =
+            (self.by_id.get(old_id), old_path, new_path)
+        else {
+            return false;
+        };
+        let range = root.range;
+        let old_prefix = format!("container:{}", old_path.trim_start_matches('/'));
+        let new_prefix = format!("container:{}", new_path.trim_start_matches('/'));
+
+        let mut renames: Vec<(String, String)> = Vec::new();
+        for entry in self.by_id.values() {
+            if entry.range.start < range.start || entry.range.end > range.end {
+                continue;
+            }
+            let next_id = if entry.id == old_id {
+                new_id.to_string()
+            } else if let Some(rest) = entry.id.strip_prefix(&old_prefix) {
+                format!("{new_prefix}{rest}")
+            } else {
+                return false;
+            };
+            renames.push((entry.id.clone(), next_id));
+        }
+
+        // A new id must not collide with a node outside the renamed subtree.
+        let renamed: HashSet<&str> = renames.iter().map(|(old, _)| old.as_str()).collect();
+        for (_, next_id) in &renames {
+            if self.by_id.contains_key(next_id) && !renamed.contains(next_id.as_str()) {
+                return false;
+            }
+        }
+
+        let new_name = new_path.rsplit('/').next().unwrap_or_default();
+        for (old, next_id) in &renames {
+            let Some(mut entry) = self.by_id.remove(old) else {
+                return false;
+            };
+            if let Some(path) = entry.path.as_mut() {
+                if let Some(rest) = path.strip_prefix(old_path) {
+                    *path = format!("{new_path}{rest}");
+                }
+            }
+            if old == old_id {
+                entry.label = new_name.to_string();
+            }
+            entry.id = next_id.clone();
+            self.by_range
+                .insert((entry.range.start, entry.range.end), next_id.clone());
+            self.by_id.insert(next_id.clone(), entry);
+        }
+
+        let mapping: HashMap<&str, &str> = renames
+            .iter()
+            .map(|(old, next)| (old.as_str(), next.as_str()))
+            .collect();
+        for id in &mut self.sorted {
+            if let Some(next) = mapping.get(id.as_str()) {
+                *id = (*next).to_string();
+            }
+        }
+        true
     }
 
     fn finish(&mut self) {
@@ -197,5 +278,157 @@ fn visit_container(
     }
     for child in &container.containers {
         visit_container(index, ordinals, add, child);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ecuc::scanner::scan_ecuc_values;
+
+    const DOC: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<AUTOSAR xmlns="http://autosar.org/schema/r4.0">
+  <AR-PACKAGES>
+    <AR-PACKAGE>
+      <SHORT-NAME>Pkg</SHORT-NAME>
+      <ELEMENTS>
+        <ECUC-MODULE-CONFIGURATION-VALUES>
+          <SHORT-NAME>Mod</SHORT-NAME>
+          <DEFINITION-REF DEST="ECUC-MODULE-DEF">/Pkg/Mod</DEFINITION-REF>
+          <CONTAINERS>
+            <ECUC-CONTAINER-VALUE>
+              <SHORT-NAME>Alpha</SHORT-NAME>
+              <DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Pkg/Mod/Alpha</DEFINITION-REF>
+              <SUB-CONTAINERS>
+                <ECUC-CONTAINER-VALUE>
+                  <SHORT-NAME>Inner</SHORT-NAME>
+                  <DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Pkg/Mod/Alpha/Inner</DEFINITION-REF>
+                  <PARAMETER-VALUES>
+                    <ECUC-NUMERICAL-PARAM-VALUE>
+                      <DEFINITION-REF DEST="ECUC-INTEGER-PARAM-DEF">/Pkg/Mod/Alpha/Inner/P</DEFINITION-REF>
+                      <VALUE>1</VALUE>
+                    </ECUC-NUMERICAL-PARAM-VALUE>
+                  </PARAMETER-VALUES>
+                </ECUC-CONTAINER-VALUE>
+              </SUB-CONTAINERS>
+              <PARAMETER-VALUES>
+                <ECUC-TEXTUAL-PARAM-VALUE>
+                  <DEFINITION-REF DEST="ECUC-STRING-PARAM-DEF">/Pkg/Mod/Alpha/Q</DEFINITION-REF>
+                  <VALUE>text</VALUE>
+                </ECUC-TEXTUAL-PARAM-VALUE>
+              </PARAMETER-VALUES>
+            </ECUC-CONTAINER-VALUE>
+            <ECUC-CONTAINER-VALUE>
+              <SHORT-NAME>Beta</SHORT-NAME>
+              <DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Pkg/Mod/Beta</DEFINITION-REF>
+            </ECUC-CONTAINER-VALUE>
+          </CONTAINERS>
+        </ECUC-MODULE-CONFIGURATION-VALUES>
+      </ELEMENTS>
+    </AR-PACKAGE>
+  </AR-PACKAGES>
+</AUTOSAR>"#;
+
+    #[test]
+    fn rekeys_a_container_and_its_children_in_place() {
+        let model = scan_ecuc_values(DOC.to_string());
+        let mut index = build_node_index(&model);
+        assert!(index.rename_subtree(
+            "container:Pkg/Mod/Alpha#0",
+            Some("/Pkg/Mod/Alpha"),
+            "container:Pkg/Mod/Renamed#0",
+            Some("/Pkg/Mod/Renamed"),
+        ));
+
+        assert!(index.get("container:Pkg/Mod/Alpha#0").is_none());
+        assert_eq!(
+            index.get("container:Pkg/Mod/Renamed#0").unwrap().kind,
+            NodeKind::Container
+        );
+        assert_eq!(
+            index
+                .get("container:Pkg/Mod/Renamed#0/param:Q#0")
+                .unwrap()
+                .kind,
+            NodeKind::Parameter
+        );
+        assert_eq!(
+            index.get("container:Pkg/Mod/Renamed/Inner#0").unwrap().kind,
+            NodeKind::Container
+        );
+        assert_eq!(
+            index
+                .get("container:Pkg/Mod/Renamed/Inner#0/param:P#0")
+                .unwrap()
+                .kind,
+            NodeKind::Parameter
+        );
+        // A sibling whose id shares the string prefix is untouched.
+        assert!(index.get("container:Pkg/Mod/Beta#0").is_some());
+
+        let range = index.get("container:Pkg/Mod/Renamed#0").unwrap().range;
+        assert_eq!(index.id_of(range), Some("container:Pkg/Mod/Renamed#0"));
+        assert!(index
+            .sorted()
+            .any(|entry| entry.id == "container:Pkg/Mod/Renamed/Inner#0"));
+        assert_eq!(
+            index
+                .get("container:Pkg/Mod/Renamed/Inner#0")
+                .unwrap()
+                .path
+                .as_deref(),
+            Some("/Pkg/Mod/Renamed/Inner")
+        );
+    }
+
+    #[test]
+    fn rekeys_every_container_of_a_renamed_module() {
+        let model = scan_ecuc_values(DOC.to_string());
+        let mut index = build_node_index(&model);
+        assert!(index.rename_subtree(
+            "module:/Pkg/Mod|Mod#0",
+            Some("/Pkg/Mod"),
+            "module:/Pkg/Mod|Module2#0",
+            Some("/Pkg/Module2"),
+        ));
+
+        assert!(index.get("module:/Pkg/Mod|Mod#0").is_none());
+        let module = index.get("module:/Pkg/Mod|Module2#0").unwrap();
+        assert_eq!(module.label, "Module2");
+        assert_eq!(module.kind, NodeKind::Module);
+        assert!(index.get("container:Pkg/Module2/Alpha#0").is_some());
+        assert!(index
+            .get("container:Pkg/Module2/Alpha#0/param:Q#0")
+            .is_some());
+        assert!(index.get("container:Pkg/Module2/Alpha/Inner#0").is_some());
+        assert!(index.get("container:Pkg/Mod/Alpha#0").is_none());
+    }
+
+    #[test]
+    fn a_no_op_rename_keeps_the_ids() {
+        let model = scan_ecuc_values(DOC.to_string());
+        let mut index = build_node_index(&model);
+        assert!(index.rename_subtree(
+            "container:Pkg/Mod/Alpha#0",
+            Some("/Pkg/Mod/Alpha"),
+            "container:Pkg/Mod/Alpha#0",
+            Some("/Pkg/Mod/Alpha"),
+        ));
+        assert!(index.get("container:Pkg/Mod/Alpha#0").is_some());
+        assert!(index.get("container:Pkg/Mod/Alpha/Inner#0").is_some());
+        assert_eq!(index.sorted().count(), 6);
+    }
+
+    #[test]
+    fn a_missing_path_refuses_the_rename() {
+        let model = scan_ecuc_values(DOC.to_string());
+        let mut index = build_node_index(&model);
+        assert!(!index.rename_subtree(
+            "container:Pkg/Mod/Alpha#0",
+            None,
+            "container:Pkg/Mod/Renamed#0",
+            Some("/Pkg/Mod/Renamed"),
+        ));
+        assert!(index.get("container:Pkg/Mod/Alpha#0").is_some());
     }
 }
