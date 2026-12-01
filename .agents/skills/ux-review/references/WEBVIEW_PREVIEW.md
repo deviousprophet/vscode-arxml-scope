@@ -37,6 +37,12 @@ The first capture starts a private preview server on a free port. Stop a manuall
 started `previewWebview.mjs` before relying on a fixed port; a stale server keeps serving
 its old bundle.
 
+The host driver has an opt-in real-file colour check:
+`UX_SAMPLE_FILE=<path> UX_HOST_ONLY=real-colors node .agents/skills/ux-review/scripts/host/run.mjs`.
+It opens the file in the ECUC editor, jumps to the sample's definition-less container rows and
+asserts the rendered token colour is the node label colour. The seeded preview proves the source,
+not the bundle a running window loaded; this check closes that gap.
+
 ## States
 
 `STATES` in `.agents/skills/ux-review/preview/previewData.ts` is the executable

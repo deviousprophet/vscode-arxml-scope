@@ -419,10 +419,9 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		this.pending.delete(key);
 	}
 
-	/** Keep the webview tab title in step with the TextDocument's dirty flag. */
+	/** The tab title is the file name; VS Code paints the dirty dot for the text document. */
 	private updateTitle(session: EditorSession): void {
-		const base = path.basename(session.document.uri.fsPath);
-		const title = `${base}${session.document.isDirty ? ' •' : ''}`;
+		const title = path.basename(session.document.uri.fsPath);
 		if (session.panel.title !== title) {
 			session.panel.title = title;
 		}

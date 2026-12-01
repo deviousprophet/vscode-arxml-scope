@@ -7,7 +7,7 @@
  * state) goes through the in-host bridge on 127.0.0.1; the user-facing steps
  * stay in the page.
  */
-import { copyFileSync, existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1695,6 +1695,64 @@ async function main() {
 		record.screenshots.push(...(await shot('deep-first-gate')));
 	});
 
+	await scenario('real-colors', async ({ check, record }) => {
+		const sample = process.env.UX_SAMPLE_FILE;
+		if (!sample || !existsSync(sample)) {
+			check('UX_SAMPLE_FILE points at a real file', false, sample ?? 'unset');
+			return;
+		}
+		await reset();
+		await ensureChatClosed();
+		await openEditorOnly(sample);
+		const frame = await findFrameWith('#toggle-sidebar');
+		await frame.waitForSelector('.monaco-editor', { state: 'attached', timeout: 30000 });
+		const want = 'rgb(78, 201, 176)';
+		for (const [needle, lineNumber] of [
+			['EmptyDefinitionRef', 14],
+			['NoDefinitionRef', 22]
+		]) {
+			await frame.locator('.monaco-editor').click();
+			await page.keyboard.press('Control+Home');
+			await page.keyboard.press('Control+g');
+			await page.keyboard.type(String(lineNumber));
+			await page.keyboard.press('Enter');
+			await page.keyboard.press('Escape');
+			await sleep(400);
+			const seen = await frame.evaluate((text) => {
+				const line = Array.from(document.querySelectorAll('.view-line')).find(
+					(node) =>
+						(node.textContent ?? '').trim().startsWith('"') && (node.textContent ?? '').includes(text)
+				);
+				if (!line) {
+					return null;
+				}
+				const spans = Array.from(line.querySelectorAll('span')).filter((span) =>
+					(span.className ?? '').startsWith('mtk')
+				);
+				const token = spans.find((span) => (span.textContent ?? '').includes(text)) ?? spans[0];
+				return {
+					line: line.textContent,
+					color: token ? getComputedStyle(token).color : null,
+					className: token ? token.className : null
+				};
+			}, needle);
+			record.observations[needle] = seen;
+			check(
+				`${needle} renders in the node label colour`,
+				seen?.color === want,
+				seen?.color ?? 'not rendered'
+			);
+		}
+		const packageJson = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+		const bundle = path.join(repoRoot, 'dist', 'editorViewer.js');
+		record.observations.build = {
+			root: repoRoot,
+			version: packageJson.version,
+			editorViewerMtime: existsSync(bundle) ? statSync(bundle).mtime.toISOString() : null
+		};
+		record.screenshots.push(...(await shot('deep-real-colors', frame)));
+	});
+
 	report.finishedAt = new Date().toISOString();
 	persist();
 	console.log(JSON.stringify({ _type: 'ux-driver', scenarios: report.scenarios.map((item) => ({ id: item.id, ok: item.ok })), errors: report.errors.length }));
@@ -1704,6 +1762,10 @@ try {
 	await main();
 } catch (error) {
 	noteError('driver', error);
+	writeFileSync(
+		path.join(OUT, 'driver-error.txt'),
+		`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`
+	);
 	persist();
 	console.error(`driver failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
 	process.exitCode = 1;

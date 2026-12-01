@@ -498,13 +498,16 @@ suite('editor value editing (AC1–AC9)', () => {
 			await waitFor('the dirty notification', () =>
 				stub.messages.some((message) => message.type === 'dirty' && message.dirty === true)
 			);
-			assert.ok(stub.panel.title.includes('•'), 'the panel title shows the dirty marker');
+			assert.ok(
+				!stub.panel.title.includes('•'),
+				'the tab keeps one dirty indicator; the native dot owns it while dirty'
+			);
 
 			await document.save();
 			await waitFor('the clean notification', () =>
 				stub.messages.some((message) => message.type === 'dirty' && message.dirty === false)
 			);
-			assert.ok(!stub.panel.title.includes('•'), 'save removes the dirty marker');
+			assert.ok(!stub.panel.title.includes('•'), 'save keeps the title free of a second marker');
 		});
 	});
 
@@ -1650,7 +1653,7 @@ suite('plan coverage: EDIT through the engine', () => {
 				await vscode.commands.executeCommand('undo');
 				await waitFor('one undo to restore the bytes', () => document.getText() === original);
 				await waitFor('the undo row patch', () => patchCount() >= 2);
-				assert.ok(!stub.panel.title.includes('•'), 'undo back to the saved text clears the title marker');
+				assert.ok(!stub.panel.title.includes('•'), 'undo keeps the title free of a second marker');
 				await stub.send({ type: 'ready' });
 				assert.strictEqual(lastRows(stub).find((row) => row.label === 'Count')?.value, '7');
 				assert.deepStrictEqual(lastRows(stub), expectedRows(original), 'the rows follow the undo');
@@ -1658,7 +1661,10 @@ suite('plan coverage: EDIT through the engine', () => {
 				await vscode.commands.executeCommand('redo');
 				await waitFor('one redo to re-apply the edit', () => document.getText() === edited);
 				await waitFor('the redo row patch', () => patchCount() >= 3);
-				assert.ok(stub.panel.title.includes('•'), 'redo away from the saved text restores the title marker');
+				assert.ok(
+					!stub.panel.title.includes('•'),
+					'redo keeps the native dot as the only dirty indicator'
+				);
 				await stub.send({ type: 'ready' });
 				assert.strictEqual(lastRows(stub).find((row) => row.label === 'Count')?.value, '42');
 				assert.deepStrictEqual(lastRows(stub), expectedRows(edited), 'the rows follow the redo');
