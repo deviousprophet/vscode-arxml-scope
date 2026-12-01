@@ -11,6 +11,7 @@
  * visible with an error banner instead of silently showing stale ranges.
  */
 import { randomBytes } from 'crypto';
+import { statSync } from 'fs';
 import * as vscode from 'vscode';
 import type { MissingAncestor } from '../core/copy/copyTypes';
 import { copiedRowKeys } from '../core/copy/copyDirty';
@@ -153,23 +154,25 @@ function shellHtml(panel: vscode.WebviewPanel, context: vscode.ExtensionContext)
 	});
 }
 
-/** One id per extension activation: busts the webview asset cache in dev hosts. */
-const WEBVIEW_BUILD = Date.now().toString(36);
-
 function webviewAsset(
 	panel: vscode.WebviewPanel,
 	context: vscode.ExtensionContext,
 	file: string,
 	fallback: string
 ): string {
+	const asset = vscode.Uri.joinPath(context.extensionUri, 'dist', file);
 	const uri =
 		typeof panel.webview.asWebviewUri === 'function'
-			? panel.webview
-					.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'dist', file))
-					.toString()
+			? panel.webview.asWebviewUri(asset).toString()
 			: fallback;
-	// See `WEBVIEW_BUILD` in ecucEditorProvider: a debug host caches by URL.
-	return `${uri}?v=${WEBVIEW_BUILD}`;
+	// See `asset` in ecucEditorProvider: a debug host caches webview assets by URL.
+	let stamp = '0';
+	try {
+		stamp = statSync(asset.fsPath).mtimeMs.toString(36);
+	} catch {
+		// Keep the fallback stamp; the asset load failure is reported by the page.
+	}
+	return `${uri}?v=${stamp}`;
 }
 
 /** True once the panel is disposed or a newer refresh superseded this one. */

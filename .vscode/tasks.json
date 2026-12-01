@@ -4,6 +4,13 @@
 	"version": "2.0.0",
 	"tasks": [
 		{
+			"label": "build:debug",
+			"type": "npm",
+			"script": "build:debug",
+			"group": "build",
+			"problemMatcher": []
+		},
+		{
             "label": "watch",
             "dependsOn": [
                 "npm: watch:tsc",

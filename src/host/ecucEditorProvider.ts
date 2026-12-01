@@ -10,6 +10,7 @@
  * through `WorkspaceEdit` onto that document, so it participates in that history
  */
 import { randomBytes } from 'crypto';
+import { statSync } from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { isArxmlPath, isEcucValues } from '../core/ecuc/detect';
@@ -76,9 +77,6 @@ interface EditOutcome {
 const EDIT_FIELDS: readonly EditField[] = ['value', 'shortName', 'definitionRef'];
 
 /** The per-panel state one page message may read or update. */
-/** One id per extension activation: busts the webview asset cache in dev hosts. */
-const WEBVIEW_BUILD = Date.now().toString(36);
-
 interface EditorSession {
 	document: vscode.TextDocument;
 	panel: vscode.WebviewPanel;
@@ -202,13 +200,20 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	private html(webview: vscode.Webview): string {
 		const cspSource = webview.cspSource || 'https://webview.test';
 		const asset = (name: string): string => {
+			const file = vscode.Uri.joinPath(this.extensionUri, 'dist', name);
 			const uri =
 				typeof webview.asWebviewUri === 'function'
-					? webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', name)).toString()
+					? webview.asWebviewUri(file).toString()
 					: `https://webview.test/${name}`;
-			// A debug host caches webview assets by URL; without a per-activation stamp a
-			// rebuilt bundle is never fetched and the old script keeps rendering.
-			return `${uri}?v=${WEBVIEW_BUILD}`;
+			// A debug host caches webview assets by URL. Stamp the URL with the file's
+			// mtime: a rebuilt bundle gets a new URL, a stale file keeps its old one.
+			let stamp = '0';
+			try {
+				stamp = statSync(file.fsPath).mtimeMs.toString(36);
+			} catch {
+				// Leave the stable fallback; the page reports the failed load itself.
+			}
+			return `${uri}?v=${stamp}`;
 		};
 		return editorShell({
 			cspSource,
