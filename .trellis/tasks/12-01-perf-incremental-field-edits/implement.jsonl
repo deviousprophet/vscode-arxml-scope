@@ -1,0 +1,4 @@
+{"file": "rust/arxml-core/src/ecuc/mod.rs", "reason": "Update dispatch, value_target, Patch and NodeIndex"}
+{"file": "rust/arxml-engine/src/main.rs", "reason": "doc.update and the new doc.index request"}
+{"file": "src/host/engine/engineSupervisor.ts", "reason": "Open-document lookup and projection"}
+{"file": "src/host/indexService.ts", "reason": "Reindex source for open documents"}

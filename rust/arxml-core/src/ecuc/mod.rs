@@ -19,6 +19,15 @@ pub use rows::{build_rows, Row, RowOptions};
 pub use scanner::scan_ecuc_values;
 pub use text::SourceText;
 
+/// One editable field that can be applied without a full re-parse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FieldKind {
+    ShortName,
+    DefinitionRef,
+    /// A reference's target path (`VALUE-REF` / `TARGET-REF`).
+    Target,
+}
+
 /// One open document: the retained text, its model, the id index and the last rows.
 pub struct Document {
     text: SourceText,
@@ -114,6 +123,9 @@ impl Document {
             if let Some(patch) = self.apply_value_edit(change.0, change.1, &change.2) {
                 return patch;
             }
+            if let Some(patch) = self.apply_field_edit(change.0, change.1, &change.2) {
+                return patch;
+            }
         }
         let mut text = self.text.as_str().to_string();
         for (start, end, new_text) in changes {
@@ -161,6 +173,58 @@ impl Document {
             rows: vec![self.rows[position].clone()],
             structural: false,
         })
+    }
+
+    /// Applies a short-name, definition-ref or reference-target edit without re-parsing XML.
+    fn apply_field_edit(&mut self, start: usize, end: usize, new_text: &str) -> Option<Patch> {
+        let (node_id, field, field_range) = self.field_target(start, end)?;
+        let delta = text::utf16_len(new_text) as i32 - (end - start) as i32;
+        let start_byte = self.text.byte_at_utf16(start);
+        let end_byte = self.text.byte_at_utf16(end);
+        let mut text = String::with_capacity(self.text.as_str().len() + new_text.len());
+        text.push_str(&self.text.as_str()[..start_byte]);
+        text.push_str(new_text);
+        text.push_str(&self.text.as_str()[end_byte..]);
+        self.text = SourceText::new(text);
+        self.model.shift(end as u32, delta);
+        self.index.shift(end as u32, delta);
+        let field_end =
+            (field_range.end as i64 + delta as i64).max(field_range.start as i64) as usize;
+        let value = text::decode_xml(self.text.slice_utf16(field_range.start as usize, field_end))
+            .trim()
+            .to_string();
+        let node_range = self.index.get(&node_id)?.range;
+        if !set_field_in(&mut self.model.modules, node_range, field, &value, delta) {
+            return None;
+        }
+        let previous = std::mem::take(&mut self.rows);
+        self.index = build_node_index(&self.model);
+        self.rows = build_rows(&self.model, &self.options);
+        Some(diff_rows(&previous, &self.rows))
+    }
+
+    /// The node and field range for a change inside a short name, definition ref or target.
+    fn field_target(&self, start: usize, end: usize) -> Option<(String, FieldKind, Range)> {
+        let covered = |range: &Option<Range>| match range {
+            Some(range) => start >= range.start as usize && end <= range.end as usize,
+            None => false,
+        };
+        for module in &self.model.modules {
+            if let Some(found) = match_field(
+                &[
+                    (FieldKind::ShortName, module.short_name_range),
+                    (FieldKind::DefinitionRef, module.definition_ref_range),
+                ],
+                &covered,
+                self.index.id_of(module.range),
+            ) {
+                return Some(found);
+            }
+            if let Some(found) = find_field(&module.containers, &covered, &self.index) {
+                return Some(found);
+            }
+        }
+        None
     }
 
     /// The value range, node id, DEST and numeric flag for a change inside a value text.
@@ -228,7 +292,7 @@ fn diff_rows(previous: &[Row], next: &[Row]) -> Patch {
         at: prefix,
         remove,
         rows: inserted,
-        structural: true,
+        structural: previous.len() != next.len(),
     }
 }
 
@@ -240,6 +304,171 @@ fn same_identity(left: &Row, right: &Row) -> bool {
         && left.subtree_size == right.subtree_size
         && left.has_children == right.has_children
         && left.disabled == right.disabled
+}
+
+fn match_field(
+    candidates: &[(FieldKind, Option<Range>)],
+    covered: &impl Fn(&Option<Range>) -> bool,
+    id: Option<&str>,
+) -> Option<(String, FieldKind, Range)> {
+    for (field, range) in candidates {
+        if covered(range) {
+            return Some((id?.to_string(), *field, (*range)?));
+        }
+    }
+    None
+}
+
+fn find_field(
+    containers: &[model::ContainerNode],
+    covered: &impl Fn(&Option<Range>) -> bool,
+    index: &NodeIndex,
+) -> Option<(String, FieldKind, Range)> {
+    for container in containers {
+        if let Some(found) = match_field(
+            &[
+                (FieldKind::ShortName, container.short_name_range),
+                (FieldKind::DefinitionRef, container.definition_ref_range),
+            ],
+            covered,
+            index.id_of(container.range),
+        ) {
+            return Some(found);
+        }
+        for parameter in &container.parameters {
+            if let Some(found) = match_field(
+                &[(FieldKind::DefinitionRef, parameter.definition_ref_range)],
+                covered,
+                index.id_of(parameter.range),
+            ) {
+                return Some(found);
+            }
+        }
+        for reference in &container.references {
+            if let Some(found) = match_field(
+                &[
+                    (FieldKind::DefinitionRef, reference.definition_ref_range),
+                    (FieldKind::Target, reference.target_range),
+                ],
+                covered,
+                index.id_of(reference.range),
+            ) {
+                return Some(found);
+            }
+        }
+        if let Some(found) = find_field(&container.containers, covered, index) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn set_field_in(
+    modules: &mut [model::ModuleNode],
+    node_range: Range,
+    field: FieldKind,
+    value: &str,
+    delta: i32,
+) -> bool {
+    for module in modules.iter_mut() {
+        if module.range == node_range {
+            apply_field(
+                &mut module.short_name,
+                &mut module.short_name_range,
+                &mut module.definition_ref,
+                &mut module.definition_ref_range,
+                field,
+                value,
+                delta,
+            );
+            return true;
+        }
+        if set_field_in_containers(&mut module.containers, node_range, field, value, delta) {
+            return true;
+        }
+    }
+    false
+}
+
+fn set_field_in_containers(
+    containers: &mut [model::ContainerNode],
+    node_range: Range,
+    field: FieldKind,
+    value: &str,
+    delta: i32,
+) -> bool {
+    for container in containers.iter_mut() {
+        if container.range == node_range {
+            apply_field(
+                &mut container.short_name,
+                &mut container.short_name_range,
+                &mut container.definition_ref,
+                &mut container.definition_ref_range,
+                field,
+                value,
+                delta,
+            );
+            return true;
+        }
+        for parameter in container.parameters.iter_mut() {
+            if parameter.range == node_range {
+                parameter.definition_ref = value.to_string();
+                parameter.name = model::last_short_name(value).to_string();
+                extend_range(&mut parameter.definition_ref_range, delta);
+                return true;
+            }
+        }
+        for reference in container.references.iter_mut() {
+            if reference.range == node_range {
+                match field {
+                    FieldKind::DefinitionRef => {
+                        reference.definition_ref = value.to_string();
+                        reference.name = model::last_short_name(value).to_string();
+                        extend_range(&mut reference.definition_ref_range, delta);
+                    }
+                    FieldKind::Target => {
+                        reference.target_raw_path = Some(value.to_string());
+                        reference.target_path = Some(model::structify(value));
+                        extend_range(&mut reference.target_range, delta);
+                    }
+                    FieldKind::ShortName => {}
+                }
+                return true;
+            }
+        }
+        if set_field_in_containers(&mut container.containers, node_range, field, value, delta) {
+            return true;
+        }
+    }
+    false
+}
+
+fn apply_field(
+    short_name: &mut String,
+    short_name_range: &mut Option<Range>,
+    definition_ref: &mut String,
+    definition_ref_range: &mut Option<Range>,
+    field: FieldKind,
+    value: &str,
+    delta: i32,
+) {
+    match field {
+        FieldKind::ShortName => {
+            *short_name = value.to_string();
+            extend_range(short_name_range, delta);
+        }
+        FieldKind::DefinitionRef => {
+            *definition_ref = value.to_string();
+            extend_range(definition_ref_range, delta);
+        }
+        FieldKind::Target => {}
+    }
+}
+
+fn extend_range(range: &mut Option<Range>, delta: i32) {
+    if let Some(range) = range.as_mut() {
+        range.end = (range.end as i64 + delta as i64).max(range.start as i64) as u32;
+    }
 }
 
 fn find_value(
@@ -477,9 +706,49 @@ mod tests {
     }
 
     #[test]
-    fn a_change_outside_a_value_takes_the_full_path() {
+    fn a_change_outside_a_field_takes_the_full_path_without_a_row_patch() {
         let mut document = Document::new(DOC.to_string());
         let patch = document.apply_change(0, 0, " ");
-        assert!(patch.structural, "a structural edit reports itself");
+        assert!(patch.rows.is_empty(), "no row changed");
+        assert!(document.text().as_str().starts_with(' '));
+    }
+
+    #[test]
+    fn applies_a_short_name_edit_without_reparsing() {
+        let mut document = Document::new(DOC.to_string());
+        let at = document
+            .text()
+            .as_str()
+            .find("<SHORT-NAME>Cont</SHORT-NAME>")
+            .expect("container short name")
+            + "<SHORT-NAME>".len();
+        let patch = document.apply_change(at, at + 4, "ContX");
+        assert!(!patch.structural, "a rename does not move rows");
+        assert_eq!(document.rows().len(), 3);
+        assert_eq!(document.rows()[1].id, "container:Pkg/Mod/ContX#0");
+        assert_eq!(document.rows()[2].id, "container:Pkg/Mod/ContX#0/param:P#0");
+        assert!(document.index().get("container:Pkg/Mod/Cont#0").is_none());
+        assert!(document
+            .text()
+            .as_str()
+            .contains("<SHORT-NAME>ContX</SHORT-NAME>"));
+    }
+
+    #[test]
+    fn applies_a_definition_ref_edit_without_reparsing() {
+        let mut document = Document::new(DOC.to_string());
+        let marker = "<DEFINITION-REF DEST=\"ECUC-PARAM-CONF-CONTAINER-DEF\">";
+        let at = document
+            .text()
+            .as_str()
+            .find(marker)
+            .expect("container definition ref")
+            + marker.len();
+        let length = "/Pkg/Mod/Cont".len();
+        let patch = document.apply_change(at, at + length, "/Pkg/Mod/Other");
+        assert!(!patch.structural, "a definition edit does not move rows");
+        assert_eq!(document.rows()[1].id, "container:Pkg/Mod/Cont#0");
+        assert_eq!(document.rows()[1].label, "Other");
+        assert_eq!(document.rows()[1].definition_ref, "/Pkg/Mod/Other");
     }
 }
