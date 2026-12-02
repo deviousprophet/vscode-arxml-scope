@@ -83,16 +83,16 @@ suite('ECUC validation (core)', () => {
 		assert.ok(diagnostics.some((diagnostic) => diagnostic.rule === 'destMismatch'));
 	});
 
-	test('duplicate SHORT-NAME across files', () => {
+	test('identical copies across files are silent', () => {
 		const index = workspace(CLEAN);
 		index.upsert(buildFileIndex('file:///duplicate.arxml', CLEAN));
 		const diagnostics = validateWorkspace(index, DEFAULT_SEVERITIES);
-		const duplicates = diagnostics.filter(
-			(diagnostic) => diagnostic.rule === 'duplicateShortName' && diagnostic.message.includes('/Synthetic/SampleModule/Main')
+		assert.deepStrictEqual(
+			diagnostics.filter(
+				(diagnostic) => diagnostic.rule === 'duplicateShortName' && diagnostic.message.includes('/Synthetic/SampleModule/Main')
+			),
+			[]
 		);
-		assert.strictEqual(duplicates.length, 1);
-		assert.strictEqual(duplicates[0].severity, 'information');
-		assert.ok((duplicates[0].related?.length ?? 0) >= 1);
 	});
 
 	test('non-ECUC and parameter-value DESTs are not judged', () => {
@@ -182,6 +182,24 @@ suite('ECUC validation (core)', () => {
 			`<ECUC-CONTAINER-VALUE><SHORT-NAME>Main</SHORT-NAME><DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Synthetic/SampleModuleDef/Main</DEFINITION-REF></ECUC-CONTAINER-VALUE></CONTAINERS>`
 		);
 		assert.ok(rules(workspace(two)).includes('multiplicity'));
+	});
+
+	test('a 0..1 parameter under two different parents is not a multiplicity violation', () => {
+		const definitions = `<AUTOSAR><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS><ECUC-MODULE-DEF><SHORT-NAME>MDef</SHORT-NAME></ECUC-MODULE-DEF><ECUC-PARAM-CONF-CONTAINER-DEF><SHORT-NAME>A</SHORT-NAME></ECUC-PARAM-CONF-CONTAINER-DEF><ECUC-PARAM-CONF-CONTAINER-DEF><SHORT-NAME>B</SHORT-NAME></ECUC-PARAM-CONF-CONTAINER-DEF><ECUC-INTEGER-PARAM-DEF><SHORT-NAME>P</SHORT-NAME><LOWER-MULTIPLICITY>0</LOWER-MULTIPLICITY><UPPER-MULTIPLICITY>1</UPPER-MULTIPLICITY></ECUC-INTEGER-PARAM-DEF></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`;
+		const parameter = (value: string): string =>
+			`<ECUC-NUMERICAL-PARAM-VALUE><DEFINITION-REF DEST="ECUC-INTEGER-PARAM-DEF">/P/P</DEFINITION-REF><VALUE>${value}</VALUE></ECUC-NUMERICAL-PARAM-VALUE>`;
+		const values = `<AUTOSAR><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS><ECUC-MODULE-CONFIGURATION-VALUES><SHORT-NAME>M</SHORT-NAME><DEFINITION-REF DEST="ECUC-MODULE-DEF">/P/MDef</DEFINITION-REF><CONTAINERS><ECUC-CONTAINER-VALUE><SHORT-NAME>A</SHORT-NAME><DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/P/A</DEFINITION-REF><PARAMETER-VALUES>${parameter('1')}</PARAMETER-VALUES></ECUC-CONTAINER-VALUE><ECUC-CONTAINER-VALUE><SHORT-NAME>B</SHORT-NAME><DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/P/B</DEFINITION-REF><PARAMETER-VALUES>${parameter('2')}</PARAMETER-VALUES></ECUC-CONTAINER-VALUE></CONTAINERS></ECUC-MODULE-CONFIGURATION-VALUES></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`;
+		assert.ok(!rules(workspace(values, definitions)).includes('multiplicity'));
+	});
+
+	test('the same child short name under different grandparents is not a multiplicity violation', () => {
+		const definitions = `<AUTOSAR><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS><ECUC-MODULE-DEF><SHORT-NAME>MDef</SHORT-NAME></ECUC-MODULE-DEF><ECUC-PARAM-CONF-CONTAINER-DEF><SHORT-NAME>C</SHORT-NAME></ECUC-PARAM-CONF-CONTAINER-DEF><ECUC-INTEGER-PARAM-DEF><SHORT-NAME>P</SHORT-NAME><LOWER-MULTIPLICITY>0</LOWER-MULTIPLICITY><UPPER-MULTIPLICITY>1</UPPER-MULTIPLICITY></ECUC-INTEGER-PARAM-DEF></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`;
+		const parameter = (value: string): string =>
+			`<ECUC-NUMERICAL-PARAM-VALUE><DEFINITION-REF DEST="ECUC-INTEGER-PARAM-DEF">/P/P</DEFINITION-REF><VALUE>${value}</VALUE></ECUC-NUMERICAL-PARAM-VALUE>`;
+		const child = (value: string): string =>
+			`<ECUC-CONTAINER-VALUE><SHORT-NAME>C</SHORT-NAME><DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/P/C</DEFINITION-REF><PARAMETER-VALUES>${parameter(value)}</PARAMETER-VALUES></ECUC-CONTAINER-VALUE>`;
+		const values = `<AUTOSAR><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS><ECUC-MODULE-CONFIGURATION-VALUES><SHORT-NAME>M</SHORT-NAME><DEFINITION-REF DEST="ECUC-MODULE-DEF">/P/MDef</DEFINITION-REF><CONTAINERS><ECUC-CONTAINER-VALUE><SHORT-NAME>A</SHORT-NAME><DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/P/C</DEFINITION-REF><SUB-CONTAINERS>${child('1')}</SUB-CONTAINERS></ECUC-CONTAINER-VALUE><ECUC-CONTAINER-VALUE><SHORT-NAME>B</SHORT-NAME><DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/P/C</DEFINITION-REF><SUB-CONTAINERS>${child('2')}</SUB-CONTAINERS></ECUC-CONTAINER-VALUE></CONTAINERS></ECUC-MODULE-CONFIGURATION-VALUES></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`;
+		assert.ok(!rules(workspace(values, definitions)).includes('multiplicity'));
 	});
 
 	test('missing definition', () => {
@@ -463,29 +481,34 @@ suite('ECUC validation (core)', () => {
 		);
 	});
 
-	test('a duplicate message counts files and the override beats an off rule', () => {
+	test('a same-file duplicate is reported and conflicting copies are errors', () => {
 		const sameFile = CLEAN.replace(
 			'</CONTAINERS>',
 			'<ECUC-CONTAINER-VALUE><SHORT-NAME>Main</SHORT-NAME><DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Synthetic/SampleModuleDef/Main</DEFINITION-REF></ECUC-CONTAINER-VALUE></CONTAINERS>'
 		);
-		const duplicates = (index: WorkspaceIndex): string[] =>
-			validateWorkspace(index, DEFAULT_SEVERITIES)
+		const messages = (index: WorkspaceIndex, severities = DEFAULT_SEVERITIES): string[] =>
+			validateWorkspace(index, severities)
 				.filter((diagnostic) => diagnostic.rule === 'duplicateShortName' && diagnostic.message.includes('/Synthetic/SampleModule/Main'))
 				.map((diagnostic) => diagnostic.message);
-		assert.deepStrictEqual(duplicates(workspace(sameFile)), [
+		assert.deepStrictEqual(messages(workspace(sameFile)), [
 			'SHORT-NAME "Main" is declared 2 times for /Synthetic/SampleModule/Main (1 file).',
 		]);
 
-		const cross = workspace(CLEAN);
-		cross.upsert(buildFileIndex('file:///duplicate.arxml', CLEAN));
-		assert.deepStrictEqual(duplicates(cross), [
-			'SHORT-NAME "Main" is declared 2 times for /Synthetic/SampleModule/Main (2 files).',
+		const changed = workspace(CLEAN);
+		changed.upsert(buildFileIndex('file:///changed.arxml', CLEAN.replace('<VALUE>42</VALUE>', '<VALUE>43</VALUE>')));
+		const conflicts = validateWorkspace(changed, DEFAULT_SEVERITIES).filter(
+			(diagnostic) => diagnostic.rule === 'duplicateShortName' && diagnostic.message.includes('/Synthetic/SampleModule/Main')
+		);
+		assert.deepStrictEqual(conflicts.map((diagnostic) => diagnostic.message), [
+			'SHORT-NAME "Main" for /Synthetic/SampleModule/Main has conflicting copies in 2 files.',
 		]);
+		assert.strictEqual(conflicts[0].severity, 'error');
+		assert.ok((conflicts[0].related?.length ?? 0) >= 1);
 
-		const off = validateWorkspace(cross, { ...DEFAULT_SEVERITIES, duplicateShortName: 'off' });
-		assert.ok(
-			off.some((diagnostic) => diagnostic.rule === 'duplicateShortName' && diagnostic.severity === 'information'),
-			'the cross-file information override applies even when the rule is off'
+		assert.deepStrictEqual(
+			messages(changed, { ...DEFAULT_SEVERITIES, duplicateShortName: 'off' }),
+			[],
+			'turning the rule off suppresses the conflict'
 		);
 	});
 

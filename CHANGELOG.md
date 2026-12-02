@@ -5,6 +5,13 @@ All notable changes to the ARXML Scope extension will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Multiplicity no longer counts one definition under different parent containers, and duplicate index declarations of one instance count once
+- Identical cross-file ECUC copies no longer produce duplicate diagnostics, while conflicting copies are reported once as an error
+
 ## [0.13.0] - 2026-12-02
 
 ### Added

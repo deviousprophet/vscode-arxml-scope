@@ -141,9 +141,11 @@ starts a fresh one.
 - Broken references are reported only for `DEST`s the index models with a path
   (`ECUC-MODULE-CONFIGURATION-VALUES`, `ECUC-CONTAINER-VALUE`); parameter-value and non-ECUC `DEST`s
   are not judged.
-- A duplicate AR path produces one diagnostic with related locations. Cross-file duplicates are
-  `information` by default; same-file duplicates use the configured severity.
-- Multiplicity counts within one file and one owning parent, never across generated copies.
+- Identical cross-file copies are silent. A same-path copy with different content is a
+  `duplicateShortName` error with related locations; same-file duplicates use the configured
+  severity.
+- Multiplicity counts occurrences under one parent instance. The same definition under different
+  parents is not a violation, and a duplicate index declaration of one instance counts once.
 - `ECUC-ADD-INFO-PARAM-DEF` children and required children with a `DEFAULT-VALUE` are not missing.
 - An empty `<VALUE>` means “use the default”; Boolean `0`/`1` and float `INF`/`-INF`/`NaN` are valid.
 - Missing definitions are grouped at the highest missing ancestor (or the missing module definition)

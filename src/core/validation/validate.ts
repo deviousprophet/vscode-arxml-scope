@@ -60,7 +60,7 @@ export function* validateWorkspaceSlices(
 	const crossFile = includesCrossFileRules(crossFileRules, definitions.length);
 
 	yield* reportBrokenReferences(context, references, crossFile);
-	yield* reportDuplicatePaths(context, elementsByPath, crossFile);
+	yield* reportDuplicatePaths(context, elementsByPath, elements, referencesBySource, crossFile);
 	yield* reportValueProblems(context, elements);
 	const multiplicityGroups = new Map<string, MultiplicityGroup>();
 	const multiplicityCounter = { count: 0 };
@@ -257,63 +257,218 @@ function referenceReason(reason: FailedReferenceResolution['reason']): string {
 }
 
 /** Duplicate SHORT-NAME / AR path: one diagnostic, with the other declarations attached. */
+interface DuplicateContext {
+	elementsByPath: ReadonlyMap<string, readonly IndexElement[]>;
+	parametersBySource: ReadonlyMap<string, readonly IndexElement[]>;
+	referencesBySource: ReadonlyMap<string, readonly IndexReference[]>;
+}
+
+/** Duplicate SHORT-NAME / AR path: one diagnostic, with the other declarations attached. */
 function* reportDuplicatePaths(
 	context: ValidationContext,
 	elementsByPath: ReadonlyMap<string, readonly IndexElement[]>,
+	elements: readonly IndexElement[],
+	referencesBySource: ReadonlyMap<string, readonly IndexReference[]>,
 	crossFile: boolean
 ): Generator<void, void> {
+	const duplicateContext = duplicateContextFor(elementsByPath, elements, referencesBySource);
 	let count = 0;
 	for (const [path, group] of elementsByPath) {
 		count++;
 		yield* yieldOnCount(count, YIELD_SCAN);
-		reportDuplicatePath(context, path, group, crossFile);
+		reportDuplicatePath(context, path, group, crossFile, duplicateContext);
 	}
+}
+
+function duplicateContextFor(
+	elementsByPath: ReadonlyMap<string, readonly IndexElement[]>,
+	elements: readonly IndexElement[],
+	referencesBySource: ReadonlyMap<string, readonly IndexReference[]>
+): DuplicateContext {
+	const parametersBySource = new Map<string, IndexElement[]>();
+	for (const element of elements) {
+		addParameter(parametersBySource, element);
+	}
+	return { elementsByPath, parametersBySource, referencesBySource };
+}
+
+function addParameter(parametersBySource: Map<string, IndexElement[]>, element: IndexElement): void {
+	if (element.kind !== 'parameter' || element.sourcePath === undefined) {
+		return;
+	}
+	const group = parametersBySource.get(element.sourcePath) ?? [];
+	group.push(element);
+	parametersBySource.set(element.sourcePath, group);
 }
 
 function reportDuplicatePath(
 	context: ValidationContext,
 	path: string,
 	group: readonly IndexElement[],
-	crossFile: boolean
+	crossFile: boolean,
+	duplicateContext: DuplicateContext
 ): void {
 	const sorted = sortedElements(group);
-	if (hidesDuplicate(sorted, crossFile)) {
+	const kind = duplicateKind(path, sorted, crossFile, duplicateContext);
+	if (kind === 'hidden') {
 		return;
 	}
-	addDuplicateDiagnostic(context, path, sorted);
+	addDuplicateDiagnostic(context, path, sorted, kind === 'conflict');
 }
 
-/** True when the group is not a reportable duplicate. */
-function hidesDuplicate(sorted: readonly IndexElement[], crossFile: boolean): boolean {
-	if (sorted.length < 2) {
+type DuplicateKind = 'hidden' | 'declaration' | 'conflict';
+
+/** Classify one same-path group: silent copy, real duplicate, or conflicting copy. */
+function duplicateKind(
+	path: string,
+	sorted: readonly IndexElement[],
+	crossFile: boolean,
+	duplicateContext: DuplicateContext
+): DuplicateKind {
+	if (sorted.length < 2 || isVariantAlternative(sorted)) {
+		return 'hidden';
+	}
+	if (countFiles(sorted) <= 1) {
+		return 'declaration';
+	}
+	return copyKind(path, sorted, crossFile, duplicateContext);
+}
+
+function copyKind(
+	path: string,
+	sorted: readonly IndexElement[],
+	crossFile: boolean,
+	duplicateContext: DuplicateContext
+): DuplicateKind {
+	if (!sameDefinition(sorted)) {
+		return 'conflict';
+	}
+	if (sameContent(sorted) || !crossFile) {
+		return 'hidden';
+	}
+	return conflictKind(path, sorted, duplicateContext);
+}
+
+function conflictKind(
+	path: string,
+	sorted: readonly IndexElement[],
+	duplicateContext: DuplicateContext
+): DuplicateKind {
+	if (!hasConflictingCopy(path, sorted, duplicateContext)) {
+		return 'hidden';
+	}
+	return hasConflictingChild(path, sorted, duplicateContext) ? 'hidden' : 'conflict';
+}
+
+function sameDefinition(sorted: readonly IndexElement[]): boolean {
+	return new Set(sorted.map((element) => element.definitionRef)).size <= 1;
+}
+
+function sameContent(sorted: readonly IndexElement[]): boolean {
+	return new Set(sorted.map((element) => element.contentHash)).size <= 1;
+}
+
+/** A child conflict is reported at the deepest path, not again on its ancestors. */
+function hasConflictingChild(
+	path: string,
+	sorted: readonly IndexElement[],
+	duplicateContext: DuplicateContext
+): boolean {
+	return sharedChildConflict(path, new Set(sorted.map((element) => element.file)), duplicateContext);
+}
+
+/** True when a shared descendant carries different content in two copies. */
+function hasConflictingCopy(
+	path: string,
+	sorted: readonly IndexElement[],
+	duplicateContext: DuplicateContext
+): boolean {
+	const files = new Set(sorted.map((element) => element.file));
+	if (
+		differingEntries(duplicateContext.parametersBySource, path, files, parameterKey, parameterValue) ||
+		differingEntries(duplicateContext.referencesBySource, path, files, referenceKey, referenceValue)
+	) {
 		return true;
 	}
-	return hidesCrossFileCopy(sorted, crossFile) || isMergedSplitCopy(sorted) || isVariantAlternative(sorted);
+	return sharedChildConflict(path, files, duplicateContext);
 }
 
-/** A cross-file group is hidden unless cross-file rules are on. */
-function hidesCrossFileCopy(sorted: readonly IndexElement[], crossFile: boolean): boolean {
-	return countFiles(sorted) > 1 && !crossFile;
+function sharedChildConflict(
+	path: string,
+	files: ReadonlySet<string>,
+	duplicateContext: DuplicateContext
+): boolean {
+	return childPaths(path, duplicateContext.elementsByPath).some((child) => {
+		const group = duplicateContext.elementsByPath.get(child);
+		if (group === undefined || sharedByFiles(group, files) < 2) {
+			return false;
+		}
+		return hasConflictingCopy(child, group, duplicateContext);
+	});
 }
 
-/**
- * AUTOSAR split files repeat one container per file with different children;
- * the copies are one merged element, not duplicates.
- */
-function isMergedSplitCopy(sorted: readonly IndexElement[]): boolean {
-	const first = sorted[0];
-	const sameIdentity = sorted.every(
-		(element) => element.kind === first.kind && element.definitionRef === first.definitionRef
-	);
-	return sameIdentity && countFiles(sorted) > 1 && !hasIdenticalCopy(sorted);
+function differingEntries<T>(
+	map: ReadonlyMap<string, readonly T[]>,
+	sourcePath: string,
+	files: ReadonlySet<string>,
+	keyOf: (item: T) => string,
+	valueOf: (item: T) => string
+): boolean {
+	const group = map.get(sourcePath);
+	return group !== undefined && differingValues(group, files, keyOf, valueOf);
 }
 
-/** True when two declarations share a normalized subtree hash. */
-function hasIdenticalCopy(sorted: readonly IndexElement[]): boolean {
-	const hashes = new Set(sorted.map((element) => element.contentHash));
-	return hashes.size < sorted.length;
+function parameterKey(element: IndexElement): string {
+	return `${element.definitionRef}\u0000${element.shortName ?? ''}`;
 }
 
+function parameterValue(element: IndexElement): string {
+	return element.value ?? '';
+}
+
+function referenceKey(reference: IndexReference): string {
+	return `${reference.definitionRef ?? ''}\u0000${reference.shortName ?? ''}`;
+}
+
+function referenceValue(reference: IndexReference): string {
+	return `${reference.targetRawPath ?? ''}\u0000${reference.targetDest ?? ''}`;
+}
+
+function differingValues<T>(
+	group: readonly T[],
+	files: ReadonlySet<string>,
+	keyOf: (item: T) => string,
+	valueOf: (item: T) => string
+): boolean {
+	const seen = new Map<string, Set<string>>();
+	for (const item of group) {
+		const file = (item as { file?: string }).file;
+		if (!inFiles(file, files)) {
+			continue;
+		}
+		addValue(seen, keyOf(item), valueOf(item));
+	}
+	return [...seen.values()].some((values) => values.size > 1);
+}
+
+function inFiles(file: string | undefined, files: ReadonlySet<string>): boolean {
+	return file !== undefined && files.has(file);
+}
+
+function addValue(seen: Map<string, Set<string>>, key: string, value: string): void {
+	const values = seen.get(key) ?? new Set<string>();
+	values.add(value);
+	seen.set(key, values);
+}
+
+function childPaths(path: string, elementsByPath: ReadonlyMap<string, readonly IndexElement[]>): string[] {
+	const prefix = `${path}/`;
+	return [...elementsByPath.keys()].filter((candidate) => candidate.startsWith(prefix));
+}
+
+function sharedByFiles(group: readonly IndexElement[], files: ReadonlySet<string>): number {
+	return new Set(group.filter((element) => files.has(element.file)).map((element) => element.file)).size;
+}
 /** Identical copies that are mutually exclusive variants are alternatives. */
 function isVariantAlternative(sorted: readonly IndexElement[]): boolean {
 	const guards = new Set(sorted.map((element) => element.syscond ?? ''));
@@ -328,24 +483,48 @@ function sortedElements(group: readonly IndexElement[]): IndexElement[] {
 	return [...group].sort((left, right) => left.file.localeCompare(right.file) || left.range.start - right.range.start);
 }
 
-function addDuplicateDiagnostic(context: ValidationContext, path: string, sorted: readonly IndexElement[]): void {
+function addDuplicateDiagnostic(
+	context: ValidationContext,
+	path: string,
+	sorted: readonly IndexElement[],
+	conflict: boolean
+): void {
 	const first = sorted[0];
-	const name = first.shortName ?? path;
-	const fileCount = countFiles(sorted);
-	const related: DiagnosticRelated[] = sorted.slice(1).map((element) => ({
-		file: element.file,
-		range: element.range,
-		message: 'Also declared here.',
-	}));
 	addDiagnostic(
 		context,
 		'duplicateShortName',
 		first.file,
 		first.range,
-		`SHORT-NAME "${name}" is declared ${sorted.length} times for ${path} (${fileCount} file${fileCount === 1 ? '' : 's'}).`,
-		fileCount > 1 ? 'information' : undefined,
-		related
+		duplicateMessage(first, path, sorted, conflict),
+		duplicateSeverity(sorted, conflict),
+		duplicateRelated(sorted, conflict)
 	);
+}
+
+function duplicateMessage(
+	first: IndexElement,
+	path: string,
+	sorted: readonly IndexElement[],
+	conflict: boolean
+): string {
+	const name = first.shortName ?? path;
+	if (conflict) {
+		return `SHORT-NAME "${name}" for ${path} has conflicting copies in ${countFiles(sorted)} files.`;
+	}
+	const fileCount = countFiles(sorted);
+	return `SHORT-NAME "${name}" is declared ${sorted.length} times for ${path} (${fileCount} file${fileCount === 1 ? '' : 's'}).`;
+}
+
+function duplicateSeverity(sorted: readonly IndexElement[], conflict: boolean): 'information' | undefined {
+	return !conflict && countFiles(sorted) > 1 ? 'information' : undefined;
+}
+
+function duplicateRelated(sorted: readonly IndexElement[], conflict: boolean): DiagnosticRelated[] {
+	return sorted.slice(1).map((element) => ({
+		file: element.file,
+		range: element.range,
+		message: conflict ? 'Conflicting copy here.' : 'Also declared here.'
+	}));
 }
 
 /** Value ranges, type forms and string lengths. */
@@ -442,9 +621,33 @@ function addMultiplicityElement(groups: Map<string, MultiplicityGroup>, element:
 	if (entry === undefined) {
 		return;
 	}
-	const group = groups.get(entry.key) ?? { definitionRef: entry.definitionRef, elements: [], references: [] };
-	group.elements.push(element);
-	groups.set(entry.key, group);
+	const group = multiplicityGroup(groups, entry.key, entry.definitionRef);
+	if (!group.elements.some((candidate) => sameDeclaration(candidate, element))) {
+		group.elements.push(element);
+	}
+}
+
+function multiplicityGroup(
+	groups: Map<string, MultiplicityGroup>,
+	key: string,
+	definitionRef: string
+): MultiplicityGroup {
+	const existing = groups.get(key);
+	if (existing !== undefined) {
+		return existing;
+	}
+	const group: MultiplicityGroup = { definitionRef, elements: [], references: [] };
+	groups.set(key, group);
+	return group;
+}
+
+function sameDeclaration(left: IndexElement, right: IndexElement): boolean {
+	return (
+		left.file === right.file &&
+		left.range.start === right.range.start &&
+		left.kind === right.kind &&
+		left.definitionRef === right.definitionRef
+	);
 }
 
 function addMultiplicityReference(groups: Map<string, MultiplicityGroup>, reference: IndexReference): void {
@@ -452,9 +655,19 @@ function addMultiplicityReference(groups: Map<string, MultiplicityGroup>, refere
 		return;
 	}
 	const key = `reference|${reference.file}|${reference.sourcePath}|${reference.definitionRef}`;
-	const group = groups.get(key) ?? { definitionRef: reference.definitionRef, elements: [], references: [] };
-	group.references.push(reference);
-	groups.set(key, group);
+	const group = multiplicityGroup(groups, key, reference.definitionRef);
+	if (!group.references.some((candidate) => sameReference(candidate, reference))) {
+		group.references.push(reference);
+	}
+}
+
+function sameReference(left: IndexReference, right: IndexReference): boolean {
+	return (
+		left.file === right.file &&
+		left.range.start === right.range.start &&
+		left.sourcePath === right.sourcePath &&
+		left.definitionRef === right.definitionRef
+	);
 }
 
 function* groupMultiplicityElements(
