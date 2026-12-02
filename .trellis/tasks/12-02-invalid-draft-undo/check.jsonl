@@ -1,3 +1,0 @@
-{"file":".trellis/spec/frontend/editor-lifecycle.md","reason":"Verify invalid drafts never reach the host and undo remains local"}
-{"file":".trellis/spec/frontend/monaco.md","reason":"Verify model undo/redo and preview behavior"}
-{"file":".trellis/spec/frontend/testing.md","reason":"Verify the gate tests and full gates"}
