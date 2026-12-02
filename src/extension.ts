@@ -59,12 +59,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 	// opened `.arxml` in the text editor: the view is reachable only
 	// through the command, the menu entry, or *Open With…*.
 	// Condition values are per-workspace state, never a file beside the ARXML.
+	const bootLog = vscode.window.createOutputChannel('ARXML Scope Editor');
+	context.subscriptions.push(bootLog);
 	const ecucProvider = new EcucEditorProvider(
 		new ConditionValueStore(context.workspaceState),
 		context.extensionUri,
 		indexService,
 		resolvedEngine,
-		(uri) => indexService.markProjectionStable(uri)
+		(uri) => indexService.markProjectionStable(uri),
+		(line) => bootLog.appendLine(line)
 	);
 	context.subscriptions.push(
 		vscode.window.registerCustomEditorProvider(VIEW_TYPE, ecucProvider, {

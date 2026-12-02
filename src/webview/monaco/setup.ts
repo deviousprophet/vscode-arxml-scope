@@ -37,6 +37,8 @@ export function setModelFolding(
 	foldingByModel.set(model, ranges);
 }
 
+import { loadWorkerSource } from './workerSource';
+
 function readMeta(name: string): string | undefined {
 	const meta = document.querySelector(`meta[name="${name}"]`);
 	const value = meta?.getAttribute('content');
@@ -44,17 +46,8 @@ function readMeta(name: string): string | undefined {
 }
 
 async function fetchWorkerUrl(workerUri: string): Promise<string | undefined> {
-	try {
-		const response = await fetch(workerUri);
-		if (!response.ok) {
-			return undefined;
-		}
-		const source = await response.text();
-		return workerBlobUrl(source);
-	} catch {
-		// Reported below; the editor can still render, but the diff worker is gone.
-		return undefined;
-	}
+	const source = await loadWorkerSource(workerUri);
+	return source === undefined ? undefined : workerBlobUrl(source);
 }
 
 function workerBlobUrl(source: string): string {

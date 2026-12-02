@@ -22,6 +22,12 @@ manifest priority is `option`, so it never claims an `.arxml` file by default.
 The page can be reloaded (for example after a webview crash) and asks the host for the current rows and
 condition values again. It does not rely on the first HTML payload carrying model data.
 
+Startup is staged. A short script timeout catches a page whose script never ran and offers **Reload
+Editor** plus the webview developer-tools hint. Once the script reports in, a longer ready timeout
+covers Monaco mounting and offers **Reload Editor** instead of the failure message. Boot timings are
+written to the **ARXML Scope Editor** output channel, and a stalled Monaco worker asset falls back to a
+no-op worker so it cannot block the editor.
+
 ## The Document surface
 
 The left side is a single **Document** view; there is no Tree/Document toggle. The Document is a Monaco

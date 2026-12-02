@@ -35,3 +35,61 @@ export function watchBoot(onSilent: () => void, timeoutMs: number): BootWatchdog
 	};
 	return { settle: stop, dispose: stop };
 }
+
+
+export interface BootPhases {
+	/** The script started executing; switch from the script timeout to the ready timeout. */
+	scriptStarted(): void;
+	/** The editor is ready; settle both phases. */
+	ready(): void;
+	/** The panel went away. */
+	dispose(): void;
+}
+
+/**
+ * Two-phase boot: the script timeout catches a page that never ran; the ready
+ * timeout catches a script that started but never finished mounting the editor.
+ */
+export function watchBootPhases(
+	onSilent: { script: () => void; ready: () => void },
+	scriptTimeoutMs: number,
+	readyTimeoutMs: number
+): BootPhases {
+	let done = false;
+	let readyTimer: ReturnType<typeof setTimeout> | undefined;
+	let scriptTimer: ReturnType<typeof setTimeout> | undefined;
+	const finish = (callback: () => void): void => {
+		if (done) {
+			return;
+		}
+		done = true;
+		if (scriptTimer !== undefined) {
+			clearTimeout(scriptTimer);
+			scriptTimer = undefined;
+		}
+		if (readyTimer !== undefined) {
+			clearTimeout(readyTimer);
+			readyTimer = undefined;
+		}
+		callback();
+	};
+	scriptTimer = setTimeout(() => finish(onSilent.script), scriptTimeoutMs);
+	return {
+		scriptStarted(): void {
+			if (done) {
+				return;
+			}
+			clearTimeout(scriptTimer);
+			if (readyTimer !== undefined) {
+				clearTimeout(readyTimer);
+			}
+			readyTimer = setTimeout(() => finish(onSilent.ready), readyTimeoutMs);
+		},
+		ready(): void {
+			finish(() => undefined);
+		},
+		dispose(): void {
+			finish(() => undefined);
+		}
+	};
+}
