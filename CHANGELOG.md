@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving a collapsed module or container no longer expands it
 - Typing on read-only ECUC text keeps the cursor in place instead of moving it into a nearby value or short name
 
+### Security
+
+- Updated the development toolchain's `minimatch` to a patched release, closing a denial-of-service advisory for long wildcard patterns
+
 ## [0.12.0] - 2026-12-02
 
 ### Added
