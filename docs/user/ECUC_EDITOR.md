@@ -239,7 +239,8 @@ Each accepted edit is exactly one `WorkspaceEdit` on the real text document, so 
 Undo and redo of edits made in this editor update the visible value immediately while the document
 catches up; one `Ctrl+Z` still equals one document edit. Changes made outside the editor (external
 files, diff copies, other panels) use the document history and may show the host result after a
-short pause. Saving waits for any queued undo/redo to reach the document first.
+short pause. Saving waits for any queued undo/redo to reach the document first. Invalid local text is
+undone and redone locally before it ever reaches the document.
 
 The editor validates the value against the Rust engine's retained model, which also returns the exact
 span to replace, so the host does not re-scan to find or to apply the region. After the write the engine
