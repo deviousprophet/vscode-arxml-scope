@@ -1,4 +1,0 @@
-{"file":".trellis/spec/frontend/editor-lifecycle.md","reason":"Verify write-through, save barrier and single dirty-owner contract"}
-{"file":".trellis/spec/frontend/components/component-toolbar.md","reason":"Verify only blocked rows render a status chip"}
-{"file":".trellis/spec/frontend/monaco.md","reason":"Verify caret anchors, selection gate and programmatic write behavior"}
-{"file":".trellis/spec/frontend/testing.md","reason":"Verify dirty/disk/caret assertions and the full gate set"}
