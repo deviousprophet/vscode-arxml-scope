@@ -95,6 +95,113 @@ suite('DetailsEditor component', () => {
 		}
 	});
 
+	test('an indexed enumeration gets a literal select', () => {
+		const dom = installMarkup('<body></body>');
+		try {
+			const data = {
+				type: 'Enumeration',
+				definition: {
+					kind: 'ECUC-ENUMERATION-PARAM-DEF',
+					type: 'Enumeration',
+					literals: ['FAST', 'SLOW']
+				}
+			};
+			const container = detailsValueInput(row({ parameterType: 'Enumeration', value: 'FAST' }), data);
+			const select = container.querySelector('select')!;
+			assert.ok(select, 'an indexed enum uses a select');
+			assert.strictEqual(select.getAttribute('data-value-mode'), 'enum');
+			assert.deepStrictEqual(
+				Array.from(select.options).map((option: any) => option.value),
+				['', 'FAST', 'SLOW']
+			);
+			assert.strictEqual(select.value, 'FAST');
+		} finally {
+			dom.restore();
+		}
+	});
+
+	test('an enum keeps an unknown value and an empty value visible', () => {
+		const dom = installMarkup('<body></body>');
+		try {
+			const data = {
+				type: 'Enumeration',
+				definition: {
+					kind: 'ECUC-ENUMERATION-PARAM-DEF',
+					type: 'Enumeration',
+					literals: ['FAST', 'SLOW']
+				}
+			};
+			const unknown = detailsValueInput(row({ parameterType: 'Enumeration', value: 'TURBO' }), data);
+			const unknownSelect = unknown.querySelector('select')!;
+			assert.strictEqual(unknownSelect.value, 'TURBO');
+			assert.strictEqual(
+				Array.from(unknownSelect.options).find((option: any) => option.value === 'TURBO')?.textContent,
+				'TURBO (not in definition)'
+			);
+			const empty = detailsValueInput(row({ parameterType: 'Enumeration', value: '' }), data);
+			assert.strictEqual(empty.querySelector('select')!.value, '');
+			const draft = detailsValueInput(row({ parameterType: 'Enumeration', value: 'FAST' }), data, 'TURBO');
+			assert.strictEqual(draft.querySelector('select')!.value, 'TURBO');
+		} finally {
+			dom.restore();
+		}
+	});
+
+	test('an unresolved or literal-less enumeration keeps the text input', () => {
+		const dom = installMarkup('<body></body>');
+		try {
+			const unresolved = detailsValueInput(row({ parameterType: 'Enumeration', value: 'FAST' }), {
+				type: 'Enumeration'
+			});
+			assert.ok(unresolved.querySelector('input'), 'no indexed definition -> text input');
+			const literalLess = detailsValueInput(row({ parameterType: 'Enumeration', value: 'FAST' }), {
+				type: 'Enumeration',
+				definition: { kind: 'ECUC-ENUMERATION-PARAM-DEF', type: 'Enumeration', literals: [] }
+			});
+			assert.ok(literalLess.querySelector('input'), 'no literals -> text input');
+		} finally {
+			dom.restore();
+		}
+	});
+
+	test('choosing an enum option previews the literal', () => {
+		const dom = installMarkup('<body></body>');
+		try {
+			const previews: any[] = [];
+			setDetailsEditorHost(host({ previewEdit: (message: any) => previews.push(message) }));
+			const container = detailsValueInput(row({ parameterType: 'Enumeration', value: 'FAST' }), {
+				type: 'Enumeration',
+				definition: { kind: 'ECUC-ENUMERATION-PARAM-DEF', type: 'Enumeration', literals: ['FAST', 'SLOW'] }
+			});
+			const select = container.querySelector('select')!;
+			select.value = 'SLOW';
+			select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+			assert.deepStrictEqual(previews, [{ type: 'edit', nodeId: 'p1', value: 'SLOW' }]);
+		} finally {
+			dom.restore();
+		}
+	});
+
+	test('syncDetailsField adds an unknown enum option instead of dropping the value', () => {
+		const dom = installMarkup('<body></body>');
+		try {
+			setDetailsEditorHost(host());
+			const container = detailsValueInput(row({ parameterType: 'Enumeration', value: 'FAST' }), {
+				type: 'Enumeration',
+				definition: { kind: 'ECUC-ENUMERATION-PARAM-DEF', type: 'Enumeration', literals: ['FAST', 'SLOW'] }
+			});
+			const select = container.querySelector('select')!;
+			syncDetailsField('p1', 'value', 'TURBO');
+			assert.strictEqual(select.value, 'TURBO');
+			assert.strictEqual(
+				Array.from(select.options).find((option: any) => option.value === 'TURBO')?.textContent,
+				'TURBO (not in definition)'
+			);
+		} finally {
+			dom.restore();
+		}
+	});
+
 	test('Enter leaves the live draft and Escape restores the original text', () => {
 		const dom = installMarkup('<body></body>');
 		try {

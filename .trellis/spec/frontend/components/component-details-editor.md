@@ -62,7 +62,9 @@ export function handleDetailsEditorMessage(message: EditorProviderToWebview): vo
   previous/next value immediately while the document history catches up.
 - Integer/Float insertion guards only reject characters; the shared grammar still validates on the
   `Ctrl+S` flush.
-- Boolean parameters use a `select` with `true`/`false`; other types use a text input with an
+- Boolean parameters use a `select` with `true`/`false`; an indexed enumeration uses a `select`
+  with an empty option, its literals and a `<value> (not in definition)` option for an unknown
+  value. Other types, and enums without an indexed definition or literals, use a text input with an
   appropriate `inputMode`.
 - No inline document editor: the Document surface stays read-only.
 

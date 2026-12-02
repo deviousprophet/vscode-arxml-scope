@@ -1,0 +1,3 @@
+{"file":".trellis/spec/frontend/components/component-details-editor.md","reason":"Verify the select, unknown option, empty option and text fallback"}
+{"file":".trellis/spec/frontend/editor-lifecycle.md","reason":"Verify the select change still previews through the shared draft"}
+{"file":".trellis/spec/frontend/testing.md","reason":"Verify focused coverage and the full gate set"}
