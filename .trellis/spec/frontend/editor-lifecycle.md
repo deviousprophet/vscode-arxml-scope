@@ -18,7 +18,7 @@ and keeps a line -> row -> field-span map; the Monaco model is not a second sour
 The editor's Monaco model always has one trailing newline: sticky scroll converts a folding
 end to `end + 1`, so without it a scope ending on the last row is considered invalid and the
 whole sticky model is dropped. The aligned diff models keep their exact synthetic text because
-the diff editor's sticky scroll is disabled. Accepted field edits still become one host `WorkspaceEdit`, but they are written only when the user presses `Ctrl+S`; typing, deletion and Escape stay in the page's shared draft. With a local draft or an active local undo, Ctrl+Z/Ctrl+Shift+Z undo/redo Monaco's local stack (redo can restore a draft that an undo returned to the host value); otherwise they are routed to the host document. The diff page serializes the aligned
+the diff editor's sticky scroll is disabled. Accepted field edits still become one host `WorkspaceEdit`, written after a short idle pause. Editor-originated edits keep a local journal so Ctrl+Z/Ctrl+Shift+Z preview the previous/next value immediately and queue one host undo/redo; the document remains the document-wide authority, pushes replace the preview, external changes clear the journal, and save/flush waits for the queue to drain. A draft still inside the idle window is undone locally before it reaches the host. The diff page serializes the aligned
 `DiffDocument` rows into two equal-length documents and lets Monaco's diff editor render them.
 The webview CSP additionally allows `style-src 'unsafe-inline'`, `worker-src blob:`, `font-src` and
 `connect-src` for the fetched worker; no remote code is loaded.

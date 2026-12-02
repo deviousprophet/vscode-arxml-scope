@@ -548,7 +548,12 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 
 	private handleSessionAction(message: EditorWebviewToProvider, session: EditorSession): boolean {
 		if (isHistoryCommand(message.type)) {
-			void vscode.commands.executeCommand(message.type);
+			// Undo/redo must not overtake a write-through edit that is still draining.
+			session.editChain = session.editChain
+				.then(async () => {
+					await vscode.commands.executeCommand(message.type);
+				})
+				.catch(() => undefined);
 			return true;
 		}
 		if (message.type === 'reload') {

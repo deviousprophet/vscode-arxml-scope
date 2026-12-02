@@ -44,6 +44,7 @@ import {
 import { patchModelText } from './monaco/modelText';
 import { fieldTextFromWholeLine } from '../core/ecuc/lineEdit';
 import { localValueError } from '../core/ecuc/valueValidation';
+import { createEditorHistory, historyRowId, type EditorHistoryEntry } from './editorHistory';
 import { createEcucEditor, defineEcucTheme, ensureMonacoEnvironment, monaco, setModelFolding } from './monaco/setup';
 import { installFindBridge, startFindController, type MonacoFindMatch } from './monaco/findBridge';
 import { EditorToolbar, type DirtyBlock } from './components/toolbar/toolbar';
@@ -140,12 +141,27 @@ interface QueuedEdit {
 	value: string;
 	/** The text the synthetic field span holds: the value, newlines escaped. */
 	display: string;
+	/** The accepted raw value this edit started from, used by the local journal. */
+	before?: string;
 }
 let pendingEdits = new Map<string, QueuedEdit>();
 let inflightEdits = new Map<number, QueuedEdit>();
 /** Delay before a valid keystroke is written to the host document. */
 const WRITE_THROUGH_DELAY_MS = 120;
 let writeThroughTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Editor-originated prefix of the document history; the document stays authoritative. */
+const editorHistory = createEditorHistory();
+/** Expected content pushes from our own edits/history steps, oldest first. */
+let expectedPushes: Array<'edit' | 'history'> = [];
+/** Values previewed by an optimistic undo/redo until the host result lands. */
+let optimisticValues = new Map<string, string>();
+/** A host undo/redo command is draining; only one runs at a time. */
+let hostStepInFlight = false;
+let hostStepQueue: Array<'undo' | 'redo'> = [];
+let hostStepTimer: ReturnType<typeof setTimeout> | undefined;
+/** Edit ids the user undid while they were still in flight; undo them after the ack. */
+const undoWhenSettled = new Set<number>();
 /**
  * Short-name writes whose new path id the row store has not shown yet. The
  * host may answer `editResult` before its re-scan, so this outlives the
@@ -842,7 +858,7 @@ function maybeRequestSave(): void {
 }
 
 function hasBlockingLocalEdits(): boolean {
-	return invalidEdits.size > 0 || localEditPending();
+	return invalidEdits.size > 0 || localEditPending() || pendingHistoryWork();
 }
 
 function requestSave(): void {
@@ -1303,13 +1319,27 @@ function queueValidDraft(
 		updateErrorState();
 		return;
 	}
-	queueEdit({ nodeId, field, value: raw, display: spanText });
+	const before = draftBaseValue(key, row, field);
+	optimisticValues.delete(key);
+	queueEdit({ nodeId, field, value: raw, display: spanText, before });
 	updateErrorState();
 }
 
-/** The text a Details control shows: invalid draft first, then the newest local raw value. */
+function draftBaseValue(key: string, row: EcucRow, field: EditField): string {
+	return optimisticValues.get(key) ?? acceptedOrLocal(key, row, field);
+}
+
+function acceptedOrLocal(key: string, row: EcucRow, field: EditField): string {
+	return newestLocalEdit(key)?.value ?? acceptedFieldValue(row, field) ?? '';
+}
+
+/** The text a Details control shows: optimistic value, invalid draft, then the newest raw value. */
 function localValueFor(nodeId: string, field: EditField): string | undefined {
 	const key = draftKey(nodeId, field);
+	const optimistic = optimisticValues.get(key);
+	if (optimistic !== undefined) {
+		return optimistic;
+	}
 	const invalid = invalidEdits.get(key);
 	if (invalid !== undefined) {
 		return invalid.display;
@@ -1328,7 +1358,7 @@ function maybeAcknowledgeFlush(): void {
 }
 
 function flushBlocked(): boolean {
-	return pendingEdits.size > 0 || inflightEdits.size > 0 || flushRequests.size === 0;
+	return pendingEdits.size > 0 || inflightEdits.size > 0 || pendingHistoryWork() || flushRequests.size === 0;
 }
 
 function clearPendingEdits(): void {
@@ -1427,6 +1457,7 @@ function sendPendingEdit(key: string, edit: QueuedEdit): void {
 		renameIntents.set(edit.editId, { editId: edit.editId, nodeId: edit.nodeId, shortName: edit.value });
 	}
 	hostAcks = true;
+	expectedPushes.push('edit');
 	postToHost({
 		type: 'edit',
 		editId: edit.editId,
@@ -1447,17 +1478,25 @@ function levelOfRow(nodeId: string): number | undefined {
 	return rowById.get(nodeId)?.level;
 }
 
-function queueEdit(edit: { nodeId: string; field?: EditField; value: string; display: string }): void {
+function queueEdit(edit: {
+	nodeId: string;
+	field?: EditField;
+	value: string;
+	display: string;
+	before?: string;
+}): void {
 	// The local buffer is authoritative for the keystroke. A newer keystroke
 	// replaces it; a short idle pause writes the valid draft to the host so the
 	// TextDocument is the only dirty owner. Ctrl+S flushes without waiting.
+	undoWhenSettled.clear();
 	const next: QueuedEdit = {
 		type: 'edit',
 		editId: (editSequence += 1),
 		nodeId: edit.nodeId,
 		field: edit.field,
 		value: edit.value,
-		display: edit.display
+		display: edit.display,
+		before: edit.before
 	};
 	pendingEdits.set(draftKey(next.nodeId, next.field), next);
 	scheduleWriteThrough();
@@ -1481,6 +1520,225 @@ function flushScheduledWriteThrough(): void {
 		writeThroughTimer = undefined;
 	}
 	flushEdits();
+}
+
+function newestInflightEdit(): QueuedEdit | undefined {
+	let newest: QueuedEdit | undefined;
+	for (const edit of inflightEdits.values()) {
+		if (newest === undefined || edit.editId > newest.editId) {
+			newest = edit;
+		}
+	}
+	return newest;
+}
+
+function entryFromEdit(edit: QueuedEdit): EditorHistoryEntry | undefined {
+	if (edit.before === undefined || edit.before === edit.value) {
+		return undefined;
+	}
+	return { nodeId: edit.nodeId, field: edit.field ?? 'value', before: edit.before, after: edit.value };
+}
+
+function recordHistoryEntry(message: EditorMessage<'editResult'>, edit: QueuedEdit): void {
+	const entry = entryFromEdit(edit);
+	if (entry === undefined) {
+		undoWhenSettled.delete(edit.editId);
+		return;
+	}
+	entry.nextNodeId = message.nextNodeId;
+	editorHistory.push(entry);
+	if (undoWhenSettled.delete(edit.editId)) {
+		editorHistory.undo();
+		enqueueHostStep('undo');
+	}
+}
+
+function historyResolveId(id: string): string | undefined {
+	const mapped = resolvedRenames.get(id) ?? id;
+	return rowById.has(mapped) ? mapped : undefined;
+}
+
+/**
+ * Repaint one row with a journal value without queueing a host edit. The document
+ * remains authoritative; the push that follows replaces this preview.
+ */
+function previewHistoryValue(entry: EditorHistoryEntry, value: string, direction: 'undo' | 'redo'): boolean {
+	const target = historyPreviewTarget(entry, direction);
+	if (target === undefined || hasConflictingDraft(target.rowId, entry.field)) {
+		return false;
+	}
+	const { row, rowId, line } = target;
+	const display = displayForRaw(row, entry.field, value);
+	const spanText = spanTextForRaw(row, entry.field, value);
+	replaceSyntheticLine(line, row, entry.field, value, display);
+	syncDetailsField(rowId, entry.field, spanText, undefined);
+	optimisticValues.set(draftKey(rowId, entry.field), value);
+	updatePreviewFormats(entry, row, rowId, value);
+	updateErrorState();
+	updateDirtyStatus();
+	return true;
+}
+
+function updatePreviewFormats(entry: EditorHistoryEntry, row: EcucRow, rowId: string, value: string): void {
+	if (entry.field !== 'value' || selectedId !== rowId) {
+		return;
+	}
+	inspectorRows.updateValueFormats({ ...row, value });
+}
+
+function historyPreviewTarget(
+	entry: EditorHistoryEntry,
+	direction: 'undo' | 'redo'
+): { row: EcucRow; rowId: string; line: number } | undefined {
+	const rowId = historyRowId(entry, direction, historyResolveId);
+	if (rowId === undefined) {
+		return undefined;
+	}
+	const row = rowById.get(rowId);
+	const line = documentModel.rowLine.get(rowId);
+	if (row === undefined || line === undefined) {
+		return undefined;
+	}
+	return { row, rowId, line };
+}
+
+function hasConflictingDraft(rowId: string, field: EditField): boolean {
+	const key = draftKey(rowId, field);
+	return pendingEdits.has(key) || invalidEdits.has(key);
+}
+
+function undoHistory(): boolean {
+	if (pendingEdits.size > 0) {
+		return localUndo();
+	}
+	const inflight = undoInflightEdit();
+	if (inflight !== undefined) {
+		return inflight;
+	}
+	return undoJournalEntry();
+}
+
+function undoInflightEdit(): boolean | undefined {
+	const inflight = newestInflightEdit();
+	if (inflight === undefined) {
+		return undefined;
+	}
+	const entry = entryFromEdit(inflight);
+	if (entry === undefined || !previewHistoryValue(entry, entry.before, 'undo')) {
+		return false;
+	}
+	undoWhenSettled.add(inflight.editId);
+	return true;
+}
+
+function undoJournalEntry(): boolean {
+	const entry = editorHistory.undo();
+	if (entry === undefined) {
+		return false;
+	}
+	if (!previewHistoryValue(entry, entry.before, 'undo')) {
+		editorHistory.redo();
+		return false;
+	}
+	enqueueHostStep('undo');
+	return true;
+}
+
+function redoHistory(): boolean {
+	if (localUndoActive) {
+		return localRedo();
+	}
+	if (undoWhenSettled.size > 0) {
+		return false;
+	}
+	return redoJournalEntry();
+}
+
+function redoJournalEntry(): boolean {
+	const entry = editorHistory.redo();
+	if (entry === undefined) {
+		return false;
+	}
+	if (!previewHistoryValue(entry, entry.after, 'redo')) {
+		editorHistory.undo();
+		return false;
+	}
+	enqueueHostStep('redo');
+	return true;
+}
+
+function pendingHistoryWork(): boolean {
+	return hostStepInFlight || hostStepQueue.length > 0;
+}
+
+function enqueueHostStep(kind: 'undo' | 'redo'): void {
+	hostStepQueue.push(kind);
+	pumpHostSteps();
+	maybeRequestSave();
+}
+
+function pumpHostSteps(): void {
+	if (hostStepInFlight) {
+		return;
+	}
+	const kind = hostStepQueue.shift();
+	if (kind === undefined) {
+		return;
+	}
+	hostStepInFlight = true;
+	expectedPushes.push('history');
+	postToHost({ type: kind });
+	armHostStepWatchdog();
+}
+
+function armHostStepWatchdog(): void {
+	if (hostStepTimer !== undefined) {
+		clearTimeout(hostStepTimer);
+	}
+	hostStepTimer = setTimeout(hostStepTimedOut, 2000);
+}
+
+function hostStepTimedOut(): void {
+	hostStepTimer = undefined;
+	hostStepInFlight = false;
+	hostStepQueue.length = 0;
+	editorHistory.clear();
+	optimisticValues.clear();
+	postToHost({ type: 'reload' });
+	maybeRequestSave();
+	maybeAcknowledgeFlush();
+}
+
+function finishHostStep(): void {
+	if (!hostStepInFlight) {
+		return;
+	}
+	hostStepInFlight = false;
+	if (hostStepTimer !== undefined) {
+		clearTimeout(hostStepTimer);
+		hostStepTimer = undefined;
+	}
+	pumpHostSteps();
+	maybeRequestSave();
+	maybeAcknowledgeFlush();
+}
+
+function validateHistory(entry: EditorHistoryEntry | undefined): void {
+	if (entry === undefined || localEditPending()) {
+		return;
+	}
+	if (!historyMatchesHost(entry, historyRowFor(entry))) {
+		editorHistory.clear();
+	}
+}
+
+function historyMatchesHost(entry: EditorHistoryEntry, row: EcucRow | undefined): boolean {
+	return row !== undefined && acceptedFieldValue(row, entry.field) === entry.after;
+}
+
+function historyRowFor(entry: EditorHistoryEntry): EcucRow | undefined {
+	const rowId = historyRowId(entry, 'undo', historyResolveId);
+	return rowId === undefined ? undefined : rowById.get(rowId);
 }
 
 function hasNewerLocalEdit(edit: QueuedEdit): boolean {
@@ -1578,8 +1836,14 @@ function recordEditOutcome(
 	if (message.ok) {
 		localUndoActive = false;
 		clearSettledInvalid(edit);
+		recordHistoryEntry(message, edit);
 		return;
 	}
+	const expected = expectedPushes.indexOf('edit');
+	if (expected >= 0) {
+		expectedPushes.splice(expected, 1);
+	}
+	undoWhenSettled.delete(edit.editId);
 	if (!superseded) {
 		recordRefusal(message, edit);
 	}
@@ -2699,19 +2963,19 @@ function installShortcuts(): void {
 		return;
 	}
 	editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyZ, function () {
-		if (localUndo()) {
+		if (undoHistory()) {
 			return;
 		}
 		postToHost({ type: 'undo' });
 	});
 	editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyZ, function () {
-		if (localRedo()) {
+		if (redoHistory()) {
 			return;
 		}
 		postToHost({ type: 'redo' });
 	});
 	editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyY, function () {
-		if (localRedo()) {
+		if (redoHistory()) {
 			return;
 		}
 		postToHost({ type: 'redo' });
@@ -2745,7 +3009,7 @@ function registerEditorActions(): void {
 		id: 'undo',
 		label: 'Undo',
 		run: function () {
-			if (localUndo()) {
+			if (undoHistory()) {
 				return;
 			}
 			postToHost({ type: 'undo' });
@@ -2755,7 +3019,7 @@ function registerEditorActions(): void {
 		id: 'redo',
 		label: 'Redo',
 		run: function () {
-			if (localRedo()) {
+			if (redoHistory()) {
 				return;
 			}
 			postToHost({ type: 'redo' });
@@ -2909,21 +3173,52 @@ function acceptRevision(revision: unknown): boolean {
 	return true;
 }
 
+function beginAuthoritativePush(): 'edit' | 'history' | undefined {
+	const expected = expectedPushes.shift();
+	if (expected === undefined) {
+		editorHistory.clear();
+	}
+	return expected;
+}
+
+function isIntermediateEdit(expected: 'edit' | 'history' | undefined): boolean {
+	return expected === 'edit' && hostStepInFlight;
+}
+
+function endAuthoritativePush(expected: 'edit' | 'history' | undefined): void {
+	if (expected === 'history') {
+		finishHostStep();
+	}
+}
+
 function handleDocumentMessage(message: EditorMessage<'document'>): void {
 	if (!acceptRevision(message.document.revision)) {
 		return;
 	}
+	const expected = beginAuthoritativePush();
+	optimisticValues.clear();
 	applySettings(message.document.settings);
 	applyRows(message.document.rows, message.document.header, message.document.selectedId);
+	validateHistory(editorHistory.entries[editorHistory.cursor - 1]);
 	updateErrorState();
+	endAuthoritativePush(expected);
 }
 
 function handleDocumentPatchMessage(message: EditorMessage<'documentPatch'>): void {
 	if (!acceptRevision(message.revision)) {
 		return;
 	}
+	const expected = beginAuthoritativePush();
+	if (isIntermediateEdit(expected)) {
+		// The user undid this edit while it was in flight; the queued history step
+		// will paint the final rows, so skip the intermediate value to avoid a flicker.
+		return;
+	}
+	optimisticValues.clear();
 	applyPatch(message.patch, message.header, message.selectedId);
+	validateHistory(editorHistory.entries[editorHistory.cursor - 1]);
 	updateErrorState();
+	endAuthoritativePush(expected);
 }
 
 function handleDirtyMessage(message: EditorMessage<'dirty'>): void {

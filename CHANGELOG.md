@@ -15,11 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - ECUC editor edits reach the open document as you type, making VS Code's own dirty dot the only unsaved-changes indicator
 - Only values and short names accept typing; the rest of the document is read-only and explains why on a blocked keystroke
+- Undo and redo of edits made in the ECUC editor update the value immediately while the document catches up
 
 ### Fixed
 
 - Saving a collapsed module or container no longer expands it
 - Typing on read-only ECUC text keeps the cursor in place instead of moving it into a nearby value or short name
+- Saving waits for queued undo and redo steps, so the file matches the final visible state
 
 ### Security
 

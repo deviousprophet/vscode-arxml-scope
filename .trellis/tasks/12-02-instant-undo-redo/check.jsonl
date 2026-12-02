@@ -1,0 +1,4 @@
+{"file":".trellis/spec/frontend/editor-lifecycle.md","reason":"Verify one document-wide history, save barrier and no duplicate dirty state"}
+{"file":".trellis/spec/frontend/monaco.md","reason":"Verify one-line previews and cursor/fold stability"}
+{"file":".trellis/spec/frontend/components/component-details-editor.md","reason":"Verify Details edits undo through the same journal"}
+{"file":".trellis/spec/frontend/testing.md","reason":"Verify the timing, rapid-press and save-barrier proof"}

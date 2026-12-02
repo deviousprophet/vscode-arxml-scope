@@ -86,11 +86,15 @@ Monaco owns text selection, scrolling, folding, find, sticky scroll, minimap and
   whole-line change that cannot be recovered restores the model line.
 - A paste containing a newline is stored as one escaped line; the raw multi-line insertion
   never reaches the model.
-- Ctrl+S is the only save. Typing, deletion and Escape stay local; the host writes after a
-  short idle pause and the save flushes pending edits.
-- With a local draft or an active local undo, Ctrl+Z/Ctrl+Shift+Z undo/redo Monaco's local
-  stack; otherwise the page posts `undo`/`redo` to the host document. Redo can restore a
-  draft that an undo returned to the host value.
+- Ctrl+S is the only save. A valid edit is written to the host after a short idle pause;
+  the save flushes the idle window first.
+- Editor-originated edits also keep a small local journal (`src/webview/editorHistory.ts`).
+  Ctrl+Z/Ctrl+Shift+Z preview the previous/next value in one synthetic line immediately and
+  queue one host undo/redo. The `TextDocument` stays the document-wide authority: pushes
+  replace the preview, external changes clear the journal, and host results win. Only one
+  history command is in flight; save/flush waits for the queue to drain.
+- With a local draft still inside the write-through window, Ctrl+Z/Ctrl+Shift+Z use Monaco's
+  local stack so the draft is undone before it ever reaches the host.
 - The editor page keeps the model's caret/selection across model rebuilds by row id, not
   by line number.
 - Document rebuilds write the narrowest whole-line edit (`src/webview/monaco/modelText.ts`);

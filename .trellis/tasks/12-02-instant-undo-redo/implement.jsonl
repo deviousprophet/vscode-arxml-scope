@@ -1,0 +1,4 @@
+{"file":".trellis/spec/frontend/editor-lifecycle.md","reason":"Edit, save, dirty and undo/redo message lifecycle the fix must preserve"}
+{"file":".trellis/spec/frontend/monaco.md","reason":"Synthetic model writes, cursor/fold anchors and local undo behavior"}
+{"file":".trellis/spec/frontend/components/component-details-editor.md","reason":"Details edits share the same draft/history path"}
+{"file":".trellis/spec/frontend/testing.md","reason":"Focused proof, preview and integration-test expectations"}

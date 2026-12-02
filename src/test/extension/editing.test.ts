@@ -742,6 +742,23 @@ suite('editor value editing (AC1–AC9)', () => {
 		});
 	});
 
+	test('EDIT-09: an undo queued behind a pending edit waits for that edit', async () => {
+		await withEditingFixture('numeric.arxml', async (_uri, document) => {
+			const original = document.getText();
+			const { stub } = open(document);
+			await vscode.window.showTextDocument(document);
+
+			await stub.send({ type: 'edit', nodeId: parameterId(original, 'Count'), value: '42' });
+			// No wait: the undo must queue behind the edit on the host chain, not race it.
+			await stub.send({ type: 'undo' });
+
+			await waitFor('the edit followed by its undo', () => document.getText() === original);
+			await waitFor('the original row', () => lastRows(stub).some((row) => row.value === '7'));
+			assert.ok(!lastRows(stub).some((row) => row.value === '42'), 'the edit is really undone');
+			assert.deepStrictEqual(lastRows(stub), expectedRows(document.getText()), 'after the queued undo');
+		});
+	});
+
 	test('AC9: no file is created and the committed fixtures are never written', async () => {
 		const fixturesBefore = fs.readdirSync(fixturesDir).sort();
 		const committedBefore = new Map(
