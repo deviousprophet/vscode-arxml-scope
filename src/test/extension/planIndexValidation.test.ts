@@ -90,8 +90,9 @@ function missingDefinitionsXml(): string {
 const DUPLICATE_XML = moduleXml(
 	'Plan',
 	'Dup',
-	'<CONTAINERS><ECUC-CONTAINER-VALUE><SHORT-NAME>C</SHORT-NAME></ECUC-CONTAINER-VALUE></CONTAINERS>'
+	'<CONTAINERS><ECUC-CONTAINER-VALUE><SHORT-NAME>C</SHORT-NAME><PARAMETER-VALUES><ECUC-NUMERICAL-PARAM-VALUE><DEFINITION-REF DEST="ECUC-INTEGER-PARAM-DEF">/Plan/Dup/C/N</DEFINITION-REF><VALUE>1</VALUE></ECUC-NUMERICAL-PARAM-VALUE></PARAMETER-VALUES></ECUC-CONTAINER-VALUE></CONTAINERS>'
 );
+const DUPLICATE_CONFLICT_XML = DUPLICATE_XML.replace('<VALUE>1</VALUE>', '<VALUE>2</VALUE>');
 
 function referencePositions(references: readonly IndexReference[]): string[] {
 	return references.map((reference) => `${reference.file}@${reference.range.start}-${reference.range.end}`);
@@ -448,10 +449,10 @@ suite('plan index and validation rows (extension)', function () {
 		}
 	});
 
-	test('VALID-04 a cross-file duplicate is not reported when one file is excluded', async () => {
+	test('VALID-04 a cross-file conflict is not reported when one file is excluded', async () => {
 		const index = virtualIndex();
 		const firstUri = await index.add('plan-validation-dup-a.arxml', DUPLICATE_XML);
-		const secondUri = await index.add('plan-validation-dup-b.arxml', DUPLICATE_XML);
+		const secondUri = await index.add('plan-validation-dup-b.arxml', DUPLICATE_CONFLICT_XML);
 		const duplicates = (uri: vscode.Uri): vscode.Diagnostic[] =>
 			vscode.languages.getDiagnostics(uri).filter((item) => item.code === 'duplicateShortName');
 		let validation: ValidationService | undefined;

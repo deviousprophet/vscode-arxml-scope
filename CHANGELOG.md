@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Indexed enumeration parameters offer a Details value selector with the definition literals and an explicit unknown-value option
 
+### Fixed
+
+- Multiplicity no longer counts one definition under different parent containers, and duplicate index declarations of one instance count once
+- Identical cross-file ECUC copies no longer produce duplicate diagnostics, while conflicting copies are reported once as an error
+
 ## [0.13.0] - 2026-12-02
 
 ### Added

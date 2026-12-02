@@ -1629,6 +1629,9 @@ suite('plan coverage: EDIT through the engine', () => {
 				match: { rowId: nodeId, field: 'value', start: 1, end: 4 }
 			});
 			await waitFor('the value replace', () => copies.engineDocument.getText().includes('<VALUE>see</VALUE>'));
+			await waitFor('the replace result message', () =>
+				panel.messages.some((message) => message.type === 'replaceResult')
+			);
 			const answer = panel.messages.find((message) => message.type === 'replaceResult') as
 				| { result?: { ok?: boolean; replacedFields?: number } }
 				| undefined;
