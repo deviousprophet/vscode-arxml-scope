@@ -2,7 +2,7 @@
   "name": "vscode-arxml-scope",
   "displayName": "ARXML Scope",
   "description": "Browse and edit AUTOSAR ECUC-Values ARXML files in VS Code.",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "publisher": "deviousprophet",
   "license": "MIT",
   "repository": {
@@ -355,7 +355,7 @@
     "diff": "^8.0.4",
     "serialize-javascript": "^7.1.3",
     "minimatch@>=7.0.0 <12.0.0": "^11.0.7",
-    "glob@>=9.0.0 <14.0.2": "^14.0.2",
+    "glob@>=9.0.0 <14.0.6": "^14.0.6",
     "dompurify": "^3.4.17"
   },
   "allowScripts": {
