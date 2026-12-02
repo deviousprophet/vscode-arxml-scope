@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Invalid ECUC values can be undone and redone locally before they reach the document
 - Opening the ECUC editor no longer reports a failed page while a slow Monaco start is still in progress
 - A stalled Monaco worker load now falls back instead of blocking the editor from opening
 

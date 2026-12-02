@@ -42,6 +42,7 @@ import {
 	type RenameResolution
 } from '../core/ecuc/editOrder';
 import { patchModelText } from './monaco/modelText';
+import { shouldUseLocalRedo, shouldUseLocalUndo } from './monaco/draftUndo';
 import { fieldTextFromWholeLine } from '../core/ecuc/lineEdit';
 import { localValueError } from '../core/ecuc/valueValidation';
 import { createEditorHistory, historyRowId, type EditorHistoryEntry } from './editorHistory';
@@ -1608,8 +1609,9 @@ function hasConflictingDraft(rowId: string, field: EditField): boolean {
 }
 
 function undoHistory(): boolean {
-	if (pendingEdits.size > 0) {
-		return localUndo();
+	if (shouldUseLocalUndo(pendingEdits.size, invalidEdits.size)) {
+		localUndo();
+		return true;
 	}
 	const inflight = undoInflightEdit();
 	if (inflight !== undefined) {
@@ -1645,8 +1647,9 @@ function undoJournalEntry(): boolean {
 }
 
 function redoHistory(): boolean {
-	if (localUndoActive) {
-		return localRedo();
+	if (shouldUseLocalRedo(invalidEdits.size, localUndoActive)) {
+		localRedo();
+		return true;
 	}
 	if (undoWhenSettled.size > 0) {
 		return false;
