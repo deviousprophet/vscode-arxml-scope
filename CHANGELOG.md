@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Updated the development toolchain's `minimatch` to a patched release, closing a denial-of-service advisory for long wildcard patterns
+- Updated the development toolchain's `glob` to a patched release, closing an ignore-pattern expansion advisory
 
 ## [0.12.0] - 2026-12-02
 
