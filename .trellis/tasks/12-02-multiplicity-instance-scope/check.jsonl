@@ -1,3 +1,0 @@
-{"file":".trellis/spec/frontend/editor-lifecycle.md","reason":"Verify diagnostics still reach the editor with the expected severity"}
-{"file":".trellis/spec/frontend/testing.md","reason":"Verify the reproduction fixture and full gate set"}
-{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Verify index identity and validation grouping stay aligned"}
