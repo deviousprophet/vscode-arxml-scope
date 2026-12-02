@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Indexed enumeration parameters offer a Details value selector with the definition literals and an explicit unknown-value option
+
 ### Fixed
 
 - Multiplicity no longer counts one definition under different parent containers, and duplicate index declarations of one instance count once

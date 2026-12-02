@@ -9,6 +9,7 @@
 import './detailsEditor.css';
 import { inspectorElement } from '../../render/dom';
 import type { EditorProviderToWebview } from '../../../webviewProtocol';
+import type { DefinitionInfo } from '../../../core/index/definitions';
 import { getSidebarState, showSidebarSection, showSidebarTab } from '../sidebar/sidebar';
 
 /**
@@ -305,24 +306,20 @@ function restoreDetailsError(edit: DetailsEdit, previous: DetailsEdit | null): v
 	edit.input.setAttribute('aria-invalid', 'true');
 }
 
-/** The details value control for one parameter row (input or Boolean select). */
+/** The details value control for one parameter row (input or select). */
 export function detailsValueInput(row: any, data: any, draft?: string): HTMLDivElement {
 	const rowElement = document.createElement('div');
 	rowElement.className = 'inspector-row';
 	rowElement.appendChild(inspectorElement('span', 'inspector-key', 'Value'));
 	const type = detailsValueType(row, data);
-	const boolean = isBooleanValueInput(type, row.value);
-	const input: HTMLInputElement | HTMLSelectElement = boolean
-		? document.createElement('select')
-		: document.createElement('input');
-	detailsValueAttributes(input, row, data, type);
-	const original = detailsValueOriginal(row.value, boolean);
-	if (input instanceof HTMLSelectElement) {
-		appendBooleanOptions(input);
-	} else {
-		applyValueInputMode(input, type);
-	}
-	input.value = detailsValueDraft(original, draft, boolean);
+	const control = detailsValueControl(type, row, data);
+	const input: HTMLInputElement | HTMLSelectElement =
+		control === 'text' ? document.createElement('input') : document.createElement('select');
+	detailsValueAttributes(input, row, data, type, control);
+	const original = detailsValueOriginal(row.value, control === 'boolean');
+	const current = detailsValueDraft(original, draft, control);
+	applyValueControl(input, control, data, current, type);
+	input.value = current;
 	const error = detailsErrorSpan();
 	rowElement.appendChild(input);
 	rowElement.appendChild(error);
@@ -338,14 +335,65 @@ export function detailsValueInput(row: any, data: any, draft?: string): HTMLDivE
 	return rowElement;
 }
 
-/** A Boolean select can only show a real option; other controls show the draft as typed. */
-function detailsValueDraft(original: string, draft: string | undefined, boolean: boolean): string {
+type ValueControl = 'text' | 'boolean' | 'enum';
+
+function applyValueControl(
+	input: HTMLInputElement | HTMLSelectElement,
+	control: ValueControl,
+	data: { definition?: DefinitionInfo },
+	current: string,
+	type: string
+): void {
+	if (control === 'boolean') {
+		appendBooleanOptions(input as HTMLSelectElement);
+		return;
+	}
+	if (control === 'enum') {
+		appendEnumOptions(input as HTMLSelectElement, enumLiterals(data) ?? [], current);
+		return;
+	}
+	applyValueInputMode(input as HTMLInputElement, type);
+}
+
+function detailsValueControl(
+	type: string,
+	row: { value?: string },
+	data: { definition?: DefinitionInfo }
+): ValueControl {
+	if (isBooleanValueInput(type, row.value)) {
+		return 'boolean';
+	}
+	return enumLiterals(data) === undefined ? 'text' : 'enum';
+}
+
+function enumLiterals(data: { definition?: DefinitionInfo }): readonly string[] | undefined {
+	const definition = data.definition;
+	if (definition === undefined || !isEnumerationDefinition(definition)) {
+		return undefined;
+	}
+	return nonEmptyLiterals(definition.literals);
+}
+
+function nonEmptyLiterals(literals: readonly string[] | undefined): readonly string[] | undefined {
+	return literals !== undefined && literals.length > 0 ? literals : undefined;
+}
+
+function isEnumerationDefinition(definition: DefinitionInfo): boolean {
+	return definition.kind === 'ECUC-ENUMERATION-PARAM-DEF' || definition.type === 'Enumeration';
+}
+
+/** A Boolean or enum select can only show a real option; text shows the draft as typed. */
+function detailsValueDraft(original: string, draft: string | undefined, control: ValueControl): string {
 	if (draft === undefined) {
 		return original;
 	}
-	if (!boolean) {
+	if (control === 'text' || control === 'enum') {
 		return draft;
 	}
+	return booleanDraft(original, draft);
+}
+
+function booleanDraft(original: string, draft: string): string {
 	return /^(true|false)$/i.test(draft) ? booleanText(draft) : original;
 }
 
@@ -361,7 +409,8 @@ function detailsValueAttributes(
 	input: HTMLInputElement | HTMLSelectElement,
 	row: { id: string; valueKind?: string; label?: string },
 	data: { label?: string },
-	type: string
+	type: string,
+	control: ValueControl
 ): void {
 	input.id = 'details-value';
 	input.className = 'details-value';
@@ -369,6 +418,9 @@ function detailsValueAttributes(
 	input.setAttribute('data-field', 'value');
 	input.setAttribute('data-value-type', detailsValueTypeName(type, row));
 	input.setAttribute('aria-label', 'Value of ' + detailsValueLabel(row, data));
+	if (control === 'enum') {
+		input.setAttribute('data-value-mode', 'enum');
+	}
 }
 
 function detailsValueTypeName(type: string, row: { valueKind?: string }): string {
@@ -390,10 +442,49 @@ function booleanText(text: string): string {
 
 function appendBooleanOptions(input: HTMLSelectElement): void {
 	for (const option of ['true', 'false']) {
-		const element = document.createElement('option');
-		element.value = option;
-		element.textContent = option;
-		input.appendChild(element);
+		appendOption(input, option, option);
+	}
+}
+
+function appendEnumOptions(input: HTMLSelectElement, literals: readonly string[], current: string): void {
+	appendOption(input, '', '—');
+	const known = new Set(['']);
+	for (const literal of new Set(literals)) {
+		known.add(literal);
+		appendOption(input, literal, literal);
+	}
+	appendUnknownEnumOption(input, current, known);
+}
+
+function appendUnknownEnumOption(input: HTMLSelectElement, current: string, known: ReadonlySet<string>): void {
+	if (current !== '' && !known.has(current)) {
+		appendOption(input, current, `${current} (not in definition)`, true);
+	}
+}
+
+function appendOption(
+	select: HTMLSelectElement,
+	value: string,
+	text: string,
+	unknown = false
+): void {
+	if (unknown) {
+		removeUnknownEnumOption(select);
+	}
+	const option = document.createElement('option');
+	option.value = value;
+	option.textContent = text;
+	if (unknown) {
+		option.dataset.unknown = 'true';
+	}
+	select.appendChild(option);
+}
+
+function removeUnknownEnumOption(select: HTMLSelectElement): void {
+	for (const option of [...select.options]) {
+		if (option.dataset.unknown === 'true') {
+			option.remove();
+		}
 	}
 }
 
@@ -501,14 +592,27 @@ export function syncDetailsField(nodeId: string, field: string, value: string, e
 	// displayed characters did not change (a refusal, a re-scan, a redundant edit).
 	syncDetailsError(edit, error);
 	// A Boolean select has no option for an invalid draft; keep its last real
-	// option and let the inline error carry the invalid text.
-	if (selectRejectsValue(edit.input, value)) {
+	// option and let the inline error carry the invalid text. An enum select keeps
+	// an unknown value visible as its own option.
+	if (!acceptsDetailsValue(edit.input, value)) {
 		return;
 	}
 	if (edit.input.value === value) {
 		return;
 	}
 	writeDetailsValue(edit.input, value);
+}
+
+function acceptsDetailsValue(input: HTMLInputElement | HTMLSelectElement, value: string): boolean {
+	return !selectRejectsValue(input, value) || addUnknownEnumOption(input, value);
+}
+
+function addUnknownEnumOption(input: HTMLInputElement | HTMLSelectElement, value: string): boolean {
+	if (!(input instanceof HTMLSelectElement) || input.dataset.valueMode !== 'enum') {
+		return false;
+	}
+	appendOption(input, value, `${value} (not in definition)`, true);
+	return true;
 }
 
 function matchingEdit(nodeId: string, field: string): DetailsEdit | undefined {

@@ -210,8 +210,10 @@ never marked.
 
 ### Field edits
 
-- A parameter's `<VALUE>` is edited with a text input (or a `true`/`false` select for a Boolean
-  parameter).
+- A parameter's `<VALUE>` is edited with a text input, a `true`/`false` select for a Boolean
+  parameter, or a literal select when the indexed definition is an enumeration. The enum select
+  starts with an empty `—` option, lists the definition literals, and keeps an unknown current value
+  as `<value> (not in definition)`. Without an indexed definition or literals it stays a text input.
 - A container's `<SHORT-NAME>` and `<DEFINITION-REF>` have text inputs in Details; the short name is
   also typed directly in the Document.
 - Details typing is live; `Enter` does not commit. `Escape` restores the field's accepted value, and
