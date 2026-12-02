@@ -538,29 +538,34 @@ function buildDecorations(): monaco.editor.IModelDeltaDecoration[] {
 
 /** Hoverable hint on the selected row's editable spans, before the user types. */
 function appendEditableDecorations(decorations: monaco.editor.IModelDeltaDecoration[]): void {
-	if (selectedId === undefined) {
+	const selected = selectedLineText();
+	if (selected === undefined) {
 		return;
 	}
-	const line = lineOf(selectedId);
-	if (line === undefined) {
-		return;
-	}
-	const lineText = syntheticLineAt(line);
-	if (lineText === undefined) {
-		return;
-	}
-	for (const span of lineText.fieldSpans) {
+	for (const span of selected.lineText.fieldSpans) {
 		if (span.endColumn <= span.startColumn) {
 			continue;
 		}
 		decorations.push({
-			range: new monaco.Range(line, span.startColumn, line, span.endColumn),
+			range: new monaco.Range(selected.line, span.startColumn, selected.line, span.endColumn),
 			options: {
 				inlineClassName: 'arxml-editable',
 				hoverMessage: { value: editableHint(span.field) }
 			}
 		});
 	}
+}
+
+function selectedLineText(): { line: number; lineText: SyntheticLine } | undefined {
+	if (selectedId === undefined) {
+		return undefined;
+	}
+	const line = lineOf(selectedId);
+	const lineText = syntheticLineAt(line);
+	if (line === undefined || lineText === undefined) {
+		return undefined;
+	}
+	return { line, lineText };
 }
 
 function editableHint(field: EditField): string {
@@ -749,13 +754,7 @@ function updateInputGate(): void {
 	if (editor === undefined) {
 		return;
 	}
-	const selections = editor.getSelections() ?? [];
-	const editable =
-		selections.length > 0 &&
-		selections.every((selection) =>
-			selectionInsideField(syntheticLineAt(selection.startLineNumber), selection)
-		);
-	const readOnly = !editable;
+	const readOnly = !allSelectionsEditable(editor.getSelections() ?? []);
 	if (readOnly === inputReadOnly) {
 		return;
 	}
@@ -764,6 +763,15 @@ function updateInputGate(): void {
 		readOnly,
 		readOnlyMessage: { value: READ_ONLY_MESSAGE }
 	});
+}
+
+function allSelectionsEditable(selections: readonly monaco.Selection[]): boolean {
+	return (
+		selections.length > 0 &&
+		selections.every((selection) =>
+			selectionInsideField(syntheticLineAt(selection.startLineNumber), selection)
+		)
+	);
 }
 
 function anchorLine(rowId: string | undefined, fallback: number): number | undefined {
@@ -1146,15 +1154,17 @@ function syncDocumentText(): void {
 function pushLineText(line: number, text: string, restoreAt?: monaco.IPosition): void {
 	const anchor = restoreAt === undefined ? captureCursor() : undefined;
 	pushModelLine(line, text);
-	if (restoreAt !== undefined) {
-		editor?.setPosition({
-			lineNumber: line,
-			column: Math.min(restoreAt.column, model?.getLineMaxColumn(line) ?? restoreAt.column)
-		});
-		updateInputGate();
+	if (restoreAt === undefined) {
+		restoreCursor(anchor ?? emptyCursorAnchor());
 		return;
 	}
-	restoreCursor(anchor ?? emptyCursorAnchor());
+	restoreCaretAt(line, restoreAt);
+}
+
+function restoreCaretAt(line: number, at: monaco.IPosition): void {
+	const column = Math.min(at.column, model?.getLineMaxColumn(line) ?? at.column);
+	editor?.setPosition({ lineNumber: line, column });
+	updateInputGate();
 }
 
 function pushModelLine(line: number, text: string): void {
