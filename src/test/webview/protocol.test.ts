@@ -48,6 +48,7 @@ suite('webview protocol', () => {
 
 	test('the editor webview intents stay a closed union', () => {
 		const intents: EditorWebviewToProvider[] = [
+			{ type: 'bootStarted' },
 			{ type: 'ready' },
 			{ type: 'select', nodeId: 'x' },
 			{ type: 'reveal', nodeId: 'x' },
@@ -60,7 +61,7 @@ suite('webview protocol', () => {
 		];
 		assert.deepStrictEqual(
 			intents.map((intent) => intent.type),
-			['ready', 'select', 'reveal', 'follow', 'edit', 'flushed', 'delete', 'duplicate', 'conditions']
+			['bootStarted', 'ready', 'select', 'reveal', 'follow', 'edit', 'flushed', 'delete', 'duplicate', 'conditions']
 		);
 	});
 

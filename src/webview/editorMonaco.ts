@@ -3558,11 +3558,11 @@ async function mountEditor(): Promise<void> {
 	updateInputGate();
 	handleThemeChanges();
 	mounted = true;
+	postToHost({ type: 'ready' });
 	for (const message of pendingMessages) {
 		handleMessage(message);
 	}
 	pendingMessages.length = 0;
-	postToHost({ type: 'ready' });
 }
 
 function handleCursorPosition(event: monaco.editor.ICursorPositionChangedEvent): void {
@@ -3609,5 +3609,6 @@ function handleThemeChanges(): void {
 }
 
 if (typeof document !== 'undefined' && document.getElementById('tree')) {
+	postToHost({ type: 'bootStarted' });
 	void mountEditor();
 }

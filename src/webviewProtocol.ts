@@ -110,6 +110,8 @@ export type EditorProviderToWebview =
 /** Editor page → host. */
 export type EditorWebviewToProvider =
 	/** The page mounted and is listening; the host answers with `document` and `conditions`. */
+	/** The page script is executing; the editor is still mounting. */
+	| { type: 'bootStarted' }
 	| { type: 'ready' }
 	/** The page asks the host document to undo its last edit. */
 	| { type: 'undo' }

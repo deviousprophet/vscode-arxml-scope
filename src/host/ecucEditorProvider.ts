@@ -33,7 +33,7 @@ import type { StructureEditRecord } from './ecucStructureEdit';
 import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineRowPatch } from './engine/coreEngine';
 import { isParameterValuePatch } from './engine/coreEngine';
 import { followReference, nodeIdForRange, revealRangeInTextEditor } from './navigation';
-import { watchBoot } from './bootWatchdog';
+import { watchBootPhases, type BootPhases } from './bootWatchdog';
 import type { BootWatchdog } from './bootWatchdog';
 import { editorShell } from './webviewShell';
 import { editorMessageType, documentHeader } from '../webviewProtocol';
@@ -58,8 +58,10 @@ export interface DefinitionSource {
 	referencesFor?(target: IndexElement): IndexReference[];
 }
 
-/** How long a panel may take to report `ready` before the host warns. */
+/** How long a panel may take to start its script before the host warns. */
 const BOOT_TIMEOUT_MS = 10_000;
+/** How long the editor may take to become ready once the script started. */
+const READY_TIMEOUT_MS = 30_000;
 /** The longest the page may take to submit and acknowledge its pending edits. */
 const FLUSH_TIMEOUT_MS = 2_000;
 
@@ -81,7 +83,8 @@ interface EditorSession {
 	document: vscode.TextDocument;
 	panel: vscode.WebviewPanel;
 	key: string;
-	boot: BootWatchdog;
+	boot: BootPhases;
+	bootStart: number;
 	model(): ReturnType<typeof scanEcucValues>;
 	push(): void;
 	/** Re-scans the text document and pushes the full row store. */
@@ -186,13 +189,16 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	private readonly engine?: CoreEngine;
 	/** Told when a save cannot alter the index projection; absent in unit tests. */
 	private readonly noteStableSave?: (uri: vscode.Uri) => void;
+	/** Optional boot timing log; absent in unit tests. */
+	private readonly log: (line: string) => void;
 
 	constructor(
 		conditionStore?: ConditionValueStore,
 		extensionUri?: vscode.Uri,
 		definitionSource?: DefinitionSource,
 		engine?: CoreEngine,
-		noteStableSave?: (uri: vscode.Uri) => void
+		noteStableSave?: (uri: vscode.Uri) => void,
+		log?: (line: string) => void
 	) {
 		this.conditionStore = conditionStore;
 		this.conditionEntries = storedConditionEntries(conditionStore);
@@ -200,6 +206,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		this.definitionSource = definitionSource;
 		this.engine = engine;
 		this.noteStableSave = noteStableSave;
+		this.log = log ?? (() => undefined);
 	}
 
 	/** The editor page's static shell plus its bundled script/style URIs. */
@@ -257,22 +264,21 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 
 		const disposables: vscode.Disposable[] = [];
 		this.resumeSelection(key);
+		const bootStart = Date.now();
+		const bootName = path.basename(document.uri.fsPath);
 		let model = scanEcucValues(document.getText());
+		this.log(`[boot] ${bootName} scan ${Date.now() - bootStart}ms`);
 
 		panel.webview.options = {
 			enableScripts: true,
 			localResourceRoots: [this.extensionUri],
 		};
 		panel.webview.html = this.html(panel.webview);
+		this.log(`[boot] ${bootName} html ${Date.now() - bootStart}ms`);
 
-		// A page whose script never runs cannot say so. If the boot message does not
-		// arrive, say it here — otherwise a dead page is just a header and an empty
-		// tree with no explanation.
-		const boot = watchBoot(() => {
-			void vscode.window.showWarningMessage(
-				`"${path.basename(document.uri.fsPath)}" opened, but the ECUC editor page did not start. Run "Developer: Open Webview Developer Tools" to see the error.`
-			);
-		}, BOOT_TIMEOUT_MS);
+		// Distinguish a script that never ran from an editor that is still mounting.
+		let bootSession: EditorSession | undefined;
+		const boot = this.createBoot(document, panel, () => bootSession);
 
 		// The single refresh path: any change to this document — an undo, an external
 		// edit, or the sibling child's write — re-scans and pushes row data, so no range
@@ -314,6 +320,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			panel,
 			key,
 			boot,
+			bootStart,
 			state,
 			indexStable: false,
 			ready: false,
@@ -333,6 +340,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			}
 		};
 
+		bootSession = session;
 		this.updateTitle(session);
 
 		disposables.push(
@@ -535,8 +543,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	}
 
 	private handleSessionCommand(message: EditorWebviewToProvider, session: EditorSession): boolean {
-		if (message.type === 'ready') {
-			this.handleReady(session);
+		if (this.handleBootMessage(message, session)) {
 			return true;
 		}
 		if (message.type === 'conditions') {
@@ -544,6 +551,19 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			return true;
 		}
 		return this.handleSessionAction(message, session);
+	}
+
+	private handleBootMessage(message: EditorWebviewToProvider, session: EditorSession): boolean {
+		if (message.type === 'bootStarted') {
+			session.boot.scriptStarted();
+			this.log(`[boot] ${path.basename(session.document.uri.fsPath)} script ${Date.now() - session.bootStart}ms`);
+			return true;
+		}
+		if (message.type === 'ready') {
+			this.handleReady(session);
+			return true;
+		}
+		return false;
 	}
 
 	private handleSessionAction(message: EditorWebviewToProvider, session: EditorSession): boolean {
@@ -715,9 +735,67 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		return { ok: true };
 	}
 
+	private createBoot(
+		document: vscode.TextDocument,
+		panel: vscode.WebviewPanel,
+		session: () => EditorSession | undefined
+	): BootPhases {
+		return watchBootPhases(
+			{
+				script: () => this.warnBoot(document, panel, 'script', session),
+				ready: () => this.warnBoot(document, panel, 'ready', session)
+			},
+			BOOT_TIMEOUT_MS,
+			READY_TIMEOUT_MS
+		);
+	}
+
+	private warnBoot(
+		document: vscode.TextDocument,
+		panel: vscode.WebviewPanel,
+		phase: 'script' | 'ready',
+		getSession: () => EditorSession | undefined
+	): void {
+		const name = path.basename(document.uri.fsPath);
+		const elapsed = bootElapsed(getSession());
+		const message = bootMessage(name, phase, elapsed);
+		this.log(`[boot] ${name} ${phase} timeout${elapsed}`);
+		void vscode.window.showWarningMessage(message, ...bootActions(phase)).then((choice) => {
+			this.handleBootChoice(choice, document, panel, getSession);
+		});
+	}
+
+	private handleBootChoice(
+		choice: string | undefined,
+		document: vscode.TextDocument,
+		panel: vscode.WebviewPanel,
+		getSession: () => EditorSession | undefined
+	): void {
+		if (choice === 'Reload Editor') {
+			this.reloadBoot(document, panel, getSession);
+		} else if (choice === 'Open Developer Tools') {
+			void vscode.commands.executeCommand('workbench.action.webview.openDeveloperTools').then(undefined, () => undefined);
+		}
+	}
+
+	private reloadBoot(
+		document: vscode.TextDocument,
+		panel: vscode.WebviewPanel,
+		getSession: () => EditorSession | undefined
+	): void {
+		const session = getSession();
+		session?.boot.dispose();
+		panel.webview.html = this.html(panel.webview);
+		if (session !== undefined) {
+			session.boot = this.createBoot(document, panel, getSession);
+		}
+		this.log(`[boot] ${path.basename(document.uri.fsPath)} reload requested`);
+	}
+
 	private handleReady(session: EditorSession): void {
 		session.ready = true;
-		session.boot.settle();
+		session.boot.ready();
+		this.log(`[boot] ${path.basename(session.document.uri.fsPath)} ready ${Date.now() - session.bootStart}ms`);
 		// The page can be reloaded without reopening the panel; re-post the
 		// host's current entries and the row document so a reload cannot show
 		// stale values or an empty tree.
@@ -1678,4 +1756,19 @@ async function confirmDuplicateWrite(label: string, name: string | undefined): P
 		'Duplicate'
 	);
 	return answer === 'Duplicate';
+}
+
+
+function bootElapsed(session: EditorSession | undefined): string {
+	return session === undefined ? '' : ` after ${Date.now() - session.bootStart}ms`;
+}
+
+function bootMessage(name: string, phase: 'script' | 'ready', elapsed: string): string {
+	return phase === 'script'
+		? `"${name}" opened, but the ECUC editor page did not start${elapsed}. Run "Developer: Open Webview Developer Tools" to see the error.`
+		: `"${name}" opened, but the ECUC editor is still starting${elapsed}.`;
+}
+
+function bootActions(phase: 'script' | 'ready'): string[] {
+	return phase === 'script' ? ['Reload Editor', 'Open Developer Tools'] : ['Reload Editor'];
 }

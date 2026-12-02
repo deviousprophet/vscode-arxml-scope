@@ -100,6 +100,9 @@ Monaco owns text selection, scrolling, folding, find, sticky scroll, minimap and
 - Document rebuilds write the narrowest whole-line edit (`src/webview/monaco/modelText.ts`);
   never `setValue`, which drops every fold region and the caret. A collapsed module or
   container must stay collapsed across a save.
+- The Monaco worker asset is loaded with a bounded timeout and falls back to a no-op blob worker, so a
+  stalled local fetch cannot block the editor from mounting. `ready` is posted before pending row
+  hydration so a large queued payload does not delay the boot handshake.
 
 ### Find bridge
 
