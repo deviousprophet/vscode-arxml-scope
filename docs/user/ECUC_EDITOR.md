@@ -26,7 +26,7 @@ condition values again. It does not rely on the first HTML payload carrying mode
 
 The left side is a single **Document** view; there is no Tree/Document toggle. The Document is a Monaco
 editor over a synthetic text: one display line per row, with the row's fields mapped back to the ECUC
-model. Selection, scrolling, folding, word wrap, minimap, sticky scroll and undo are the host editor's.
+model. Selection, scrolling, folding, word wrap, minimap and sticky scroll are the host editor's; undo history belongs to the document.
 
 - Modules, containers, parameters and references are emitted in display order.
 - A module label is the dotted definition path; a container shows its definition tail and short name;
@@ -66,9 +66,9 @@ sticky scope headers.
 | `F2` | Open the selected parameter's Details value editor. |
 | `Ctrl+Enter` / `Alt+Enter` | Reveal the selected row in source. |
 | `Alt+Z` | Toggle word wrap. |
-| `Ctrl+S` | Save pending edits. |
+| `Ctrl+S` | Save to disk; also flushes an edit still in the short idle window. |
 | `Ctrl+F` / `Ctrl+H` | Find, or find and replace. |
-| `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` | Undo/redo; a local draft first, otherwise the file. |
+| `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` | Undo/redo; editor-originated edits update instantly, changes from elsewhere use the document history. |
 
 ### Search and replace
 
@@ -186,12 +186,16 @@ collapsed sections and visibility persist across a webview reload.
 The Document surface supports direct value and container-short-name typing; definition-ref and
 structural edits stay in Details or the row context menu. Details is another view of the same
 in-memory draft: typing there updates the Monaco value and vice versa. The editor is optimistic:
-the typed text and an `Unsaved changes` marker appear immediately, the tab title gets a `•`, and
-the host write happens after a short idle pause. Edits carry an id and document revision; the host
-serializes its `WorkspaceEdit`s and acknowledges each one. A refused or locally invalid value stays
-visible with a red marker and never applies to the `TextDocument`. `Ctrl+S` is the only save action:
-it flushes pending edits, waits for validation, and is blocked while a value is invalid or still
-being validated. The tab title and marker clear when the real `TextDocument` becomes clean.
+the typed text appears immediately and a valid edit is written to the open `TextDocument` after a
+short idle pause, so the tab's normal dirty dot is the only unsaved-changes indicator. Edits carry
+an id and document revision; the host serializes its `WorkspaceEdit`s and acknowledges each one.
+A refused or locally invalid value stays visible with a red marker, never applies to the
+`TextDocument`, and blocks saving. `Ctrl+S` flushes any edit still in the idle window, waits for
+validation, and saves the document to disk.
+
+Only values and short names accept typing. Elsewhere the editor is read-only: a blocked keystroke
+shows `Read-only text — edit only values and short names` and leaves the cursor where it was.
+Hovering an editable value on the selected row reveals it before you type.
 
 ### Copied rows
 
@@ -228,6 +232,10 @@ never marked.
   host re-scan cannot overwrite a newer local field.
 
 Each accepted edit is exactly one `WorkspaceEdit` on the real text document, so it is one undo step.
+Undo and redo of edits made in this editor update the visible value immediately while the document
+catches up; one `Ctrl+Z` still equals one document edit. Changes made outside the editor (external
+files, diff copies, other panels) use the document history and may show the host result after a
+short pause. Saving waits for any queued undo/redo to reach the document first.
 
 The editor validates the value against the Rust engine's retained model, which also returns the exact
 span to replace, so the host does not re-scan to find or to apply the region. After the write the engine

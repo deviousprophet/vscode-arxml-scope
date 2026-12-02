@@ -18,7 +18,7 @@ and keeps a line -> row -> field-span map; the Monaco model is not a second sour
 The editor's Monaco model always has one trailing newline: sticky scroll converts a folding
 end to `end + 1`, so without it a scope ending on the last row is considered invalid and the
 whole sticky model is dropped. The aligned diff models keep their exact synthetic text because
-the diff editor's sticky scroll is disabled. Accepted field edits still become one host `WorkspaceEdit`, but they are written only when the user presses `Ctrl+S`; typing, deletion and Escape stay in the page's shared draft. With a local draft or an active local undo, Ctrl+Z/Ctrl+Shift+Z undo/redo Monaco's local stack (redo can restore a draft that an undo returned to the host value); otherwise they are routed to the host document. The diff page serializes the aligned
+the diff editor's sticky scroll is disabled. Accepted field edits still become one host `WorkspaceEdit`, written after a short idle pause. Editor-originated edits keep a local journal so Ctrl+Z/Ctrl+Shift+Z preview the previous/next value immediately and queue one host undo/redo; the document remains the document-wide authority, pushes replace the preview, external changes clear the journal, and save/flush waits for the queue to drain. A draft still inside the idle window is undone locally before it reaches the host. The diff page serializes the aligned
 `DiffDocument` rows into two equal-length documents and lets Monaco's diff editor render them.
 The webview CSP additionally allows `style-src 'unsafe-inline'`, `worker-src blob:`, `font-src` and
 `connect-src` for the fetched worker; no remote code is loaded.
@@ -195,25 +195,32 @@ store, then `postToHost({ type: 'ready' })`.
    `editId` and `baseRevision`; the host serializes them on `session.editChain` and answers each with
    `{ type: 'editResult', editId, ok, reason?, revision, nextNodeId? }`; `nextNodeId` is present only
    when the write renumbers the node (a container rename). Every `document` / `documentPatch` push
-   carries `revision` and `dirty`, a save posts `dirty`, and the panel title's `•` follows
-   `TextDocument.isDirty` after every change, save and edit.
+   carries `revision` and `dirty`, a save posts `dirty`, and the native `TextDocument` dirty dot is
+   the only unsaved-changes indicator: the panel title stays the file name and the toolbar status
+   slot is reserved for blocked/stale rows.
    `onWillSaveTextDocument` asks the page to flush pending edits (`flushEdits`/`flushed`) and waits
    for the queue before the save. Typing, backspace, Delete, word-delete, cut/paste and a
-   selection replace post no `edit`; `queueEdit` only stores the shared draft. The page-level
-   `Ctrl+S` handler is the only commit trigger: it first blocks on local invalid fields, then
-   flushes one coalesced edit per field (values first, short names deepest-first, no-ops pruned),
-   waits for every `editResult`, and posts `save`; the host drains `editChain` and calls
-   `document.save()`. A draft whose row is no longer in the row store stays queued but stops the
-   save: a persistent banner says the row is gone, the dead node's Details is disabled, and
-   Discard draft/Reload recover it; neither `edit` nor `save` is posted. Enter is a no-op
-   and blur/page hide never write.
+   selection replace queue the shared draft, and a short idle pause (120 ms) writes every valid
+   draft through the same `editField` path, so the document is dirty as soon as the edit lands.
+   Invalid values stay in the page and never write. The page-level `Ctrl+S` handler is the save
+   barrier: it flushes the idle window immediately, blocks on local invalid fields, waits for
+   every `editResult`, and posts `save`; the host drains `editChain` and calls `document.save()`.
+   Editor blur and page hide also flush the idle window. A draft whose row is no longer in the
+   row store stays queued but stops the save: a persistent banner says the row is gone, the dead
+   node's Details is disabled, and Discard draft/Reload recover it; neither `edit` nor `save` is
+   posted.
+   The editor is read-only unless every selection is single-line and wholly inside one editable
+   `FieldSpan`; blocked input shows the page's read-only message and an editable-span hover hint,
+   and never moves the caret into a neighbouring field. A rejected change restores the caret to
+   the change's start position as a fallback.
    Delete and duplicate go through `planDelete` / `planDuplicate` and `applyStructureEdit` after a
    modal confirmation. A refusal posts a `notice` (for a field, `inline: true`, `scope: 'details'`),
    keeps the visible text marked invalid and leaves the bytes untouched.
 7. **One shared Details/editor draft.** Details input events call `previewEdit`, not `commitEdit`;
    the page routes both views through `applyLocalField`. `Enter` does not commit, `Tab` leaves
    focus to the browser, `Escape` restores the field's accepted value. The shared draft survives a
-   selection change, so edits on several rows save together. Each inspector rebuild seeds its
+   selection change, so edits on several rows write through independently; any invalid row blocks
+   the save. Each inspector rebuild seeds its
    controls from the shared draft and restores the focused control's caret; an inspector rebuild
    must not drop focus. Local syntax markers and the `#editor-error-strip` live in the page;
    invalid values never enter the `TextDocument` and block save until corrected or reverted.

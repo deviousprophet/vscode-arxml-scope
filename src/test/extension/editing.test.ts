@@ -498,13 +498,13 @@ suite('editor value editing (AC1–AC9)', () => {
 			await waitFor('the dirty notification', () =>
 				stub.messages.some((message) => message.type === 'dirty' && message.dirty === true)
 			);
-			assert.ok(stub.panel.title.includes('•'), 'the panel title shows the dirty marker');
+			assert.ok(!stub.panel.title.includes('•'), 'the panel title does not duplicate the native dirty dot');
 
 			await document.save();
 			await waitFor('the clean notification', () =>
 				stub.messages.some((message) => message.type === 'dirty' && message.dirty === false)
 			);
-			assert.ok(!stub.panel.title.includes('•'), 'save removes the dirty marker');
+			assert.ok(!stub.panel.title.includes('•'), 'save leaves the title free of a dirty marker');
 		});
 	});
 
@@ -739,6 +739,23 @@ suite('editor value editing (AC1–AC9)', () => {
 			await vscode.commands.executeCommand('redo');
 			await waitFor('the pushed redo', () => lastRows(stub).some((row) => row.value === '42'));
 			assert.deepStrictEqual(lastRows(stub), expectedRows(document.getText()), 'after the redo');
+		});
+	});
+
+	test('EDIT-09: an undo queued behind a pending edit waits for that edit', async () => {
+		await withEditingFixture('numeric.arxml', async (_uri, document) => {
+			const original = document.getText();
+			const { stub } = open(document);
+			await vscode.window.showTextDocument(document);
+
+			await stub.send({ type: 'edit', nodeId: parameterId(original, 'Count'), value: '42' });
+			// No wait: the undo must queue behind the edit on the host chain, not race it.
+			await stub.send({ type: 'undo' });
+
+			await waitFor('the edit followed by its undo', () => document.getText() === original);
+			await waitFor('the original row', () => lastRows(stub).some((row) => row.value === '7'));
+			assert.ok(!lastRows(stub).some((row) => row.value === '42'), 'the edit is really undone');
+			assert.deepStrictEqual(lastRows(stub), expectedRows(document.getText()), 'after the queued undo');
 		});
 	});
 
@@ -1650,7 +1667,7 @@ suite('plan coverage: EDIT through the engine', () => {
 				await vscode.commands.executeCommand('undo');
 				await waitFor('one undo to restore the bytes', () => document.getText() === original);
 				await waitFor('the undo row patch', () => patchCount() >= 2);
-				assert.ok(!stub.panel.title.includes('•'), 'undo back to the saved text clears the title marker');
+				assert.ok(!stub.panel.title.includes('•'), 'undo never adds a duplicate title marker');
 				await stub.send({ type: 'ready' });
 				assert.strictEqual(lastRows(stub).find((row) => row.label === 'Count')?.value, '7');
 				assert.deepStrictEqual(lastRows(stub), expectedRows(original), 'the rows follow the undo');
@@ -1658,7 +1675,7 @@ suite('plan coverage: EDIT through the engine', () => {
 				await vscode.commands.executeCommand('redo');
 				await waitFor('one redo to re-apply the edit', () => document.getText() === edited);
 				await waitFor('the redo row patch', () => patchCount() >= 3);
-				assert.ok(stub.panel.title.includes('•'), 'redo away from the saved text restores the title marker');
+				assert.ok(!stub.panel.title.includes('•'), 'redo never adds a duplicate title marker');
 				await stub.send({ type: 'ready' });
 				assert.strictEqual(lastRows(stub).find((row) => row.label === 'Count')?.value, '42');
 				assert.deepStrictEqual(lastRows(stub), expectedRows(edited), 'the rows follow the redo');

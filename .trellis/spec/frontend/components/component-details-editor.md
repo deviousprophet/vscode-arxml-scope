@@ -56,7 +56,10 @@ export function handleDetailsEditorMessage(message: EditorProviderToWebview): vo
   restores the focused control's caret instead of dropping the text.
 - A refusal keeps the typed text, marks `aria-invalid` and writes `/* reason */` beside the field.
 - Enter is a no-op, Escape restores the host value, Tab moves to the sibling container field or
-  lets focus leave the panel; only the page's `Ctrl+S` flush commits a host write.
+  lets focus leave the panel; a valid edit is written after the page's idle pause, and `Ctrl+S`
+  flushes it first.
+- Details edits enter the same local journal as Monaco edits, so `Ctrl+Z`/`Ctrl+Y` preview the
+  previous/next value immediately while the document history catches up.
 - Integer/Float insertion guards only reject characters; the shared grammar still validates on the
   `Ctrl+S` flush.
 - Boolean parameters use a `select` with `true`/`false`; other types use a text input with an

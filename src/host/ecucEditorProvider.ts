@@ -433,10 +433,9 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		this.pending.delete(key);
 	}
 
-	/** Keep the webview tab title in step with the TextDocument's dirty flag. */
+	/** Keep the webview tab title on the file name; the native dirty dot owns unsaved state. */
 	private updateTitle(session: EditorSession): void {
-		const base = path.basename(session.document.uri.fsPath);
-		const title = `${base}${session.document.isDirty ? ' •' : ''}`;
+		const title = path.basename(session.document.uri.fsPath);
 		if (session.panel.title !== title) {
 			session.panel.title = title;
 		}
@@ -549,7 +548,12 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 
 	private handleSessionAction(message: EditorWebviewToProvider, session: EditorSession): boolean {
 		if (isHistoryCommand(message.type)) {
-			void vscode.commands.executeCommand(message.type);
+			// Undo/redo must not overtake a write-through edit that is still draining.
+			session.editChain = session.editChain
+				.then(async () => {
+					await vscode.commands.executeCommand(message.type);
+				})
+				.catch(() => undefined);
 			return true;
 		}
 		if (message.type === 'reload') {

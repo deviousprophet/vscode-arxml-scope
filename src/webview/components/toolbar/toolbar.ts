@@ -64,13 +64,16 @@ export class EditorToolbar {
 		button.title = hidden ? 'Show sidebar' : 'Hide sidebar';
 	}
 
-	/** Show the unsaved or blocked marker while the page has a local draft. */
-	setDirty(dirty: boolean, block?: DirtyBlock): void {
+	/**
+	 * Show a blocked/stale marker. The native TextDocument dirty dot is the only
+	 * unsaved-changes indicator; this slot reports states it cannot express.
+	 */
+	setStatus(block?: DirtyBlock): void {
 		const status = document.getElementById('editor-dirty-status');
 		if (!status) {
 			return;
 		}
-		const next = dirtyStatus(dirty, block);
+		const next = statusFor(block);
 		writeHidden(status, next.hidden);
 		writeText(status, next.text);
 		writeTitle(status, next.title);
@@ -86,23 +89,16 @@ export class EditorToolbar {
 	}
 }
 
-interface DirtyStatus {
+interface StatusMarker {
 	text: string;
 	title: string;
 	hidden: boolean;
 	severity?: 'error' | 'warning';
 }
 
-function dirtyStatus(dirty: boolean, block?: DirtyBlock): DirtyStatus {
+function statusFor(block?: DirtyBlock): StatusMarker {
 	if (block !== undefined) {
 		return { text: block.text, title: block.title, hidden: false, severity: block.severity };
-	}
-	if (dirty) {
-		return {
-			text: '● Unsaved changes',
-			title: 'This ECUC document has unsaved changes',
-			hidden: false
-		};
 	}
 	return { text: '', title: '', hidden: true };
 }

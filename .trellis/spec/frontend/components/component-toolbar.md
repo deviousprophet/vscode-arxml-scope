@@ -30,6 +30,7 @@ export class EditorToolbar {
     constructor(callbacks?: EditorToolbarCallbacks);
     mount(): void;
     setSidebarHidden(hidden: boolean): void;
+    setStatus(block?: DirtyBlock): void;
 }
 
 export interface DiffToolbarCallbacks {
@@ -59,7 +60,7 @@ export class DiffToolbar {
 
 - One row; no wrapping. Every Document action and every diff button uses `.tool.diff-tool` with an
   18px icon over a small label.
-- Editor order: Collapse, Expand, dirty status, flexible slot, Sidebar toggle on the right.
+- Editor order: Collapse, Expand, blocked status, flexible slot, Sidebar toggle on the right.
 - Diff order: left `Show all / Show diff`, divider, Context, divider, `Semantic / Strict`, divider,
   Prev, Next, divider, Merge, Swap, divider, Collapse, Expand; status on the right.
 - The Context toggle is disabled while Show all is active.
@@ -69,7 +70,10 @@ export class DiffToolbar {
 ## Behaviour
 
 - Editor strip: `#collapse-all`, `#expand-all`, `#editor-dirty-status`, then the flexible slot, then
-  `#toggle-sidebar` on the right. The search field is always the last control in its own bar. `#toggle-sidebar` is
+  `#toggle-sidebar` on the right. `#editor-dirty-status` is hidden while the document is only
+  dirty: the native TextDocument dot is the one unsaved-changes indicator. It appears only for a
+  blocked/invalid or stale-row state (error/warning classes), via `setStatus(block?)`.
+  The search field is always the last control in its own bar. `#toggle-sidebar` is
   stateful (`aria-pressed` true when the sidebar is visible, dynamic `Hide sidebar` / `Show sidebar`
   title, static accessible name `Sidebar`); Collapse and Expand are one-shot actions with no pressed
   state. `setSidebarHidden(hidden)` repaints the toggle after the host flips the page state.

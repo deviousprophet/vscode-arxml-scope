@@ -134,7 +134,7 @@ suite('Toolbar component', () => {
 		}
 	});
 
-	test('setDirty shows and hides the unsaved marker', () => {
+	test('setStatus shows only blocked-row markers', () => {
 		const dom = installMarkup(`<body>${renderEditorToolbarHtml()}</body>`);
 		try {
 			const toolbar = new EditorToolbar();
@@ -142,25 +142,25 @@ suite('Toolbar component', () => {
 			assert.strictEqual(status.hidden, true, 'the marker starts hidden');
 			assert.strictEqual(status.getAttribute('role'), 'status');
 			assert.strictEqual(status.getAttribute('aria-live'), 'polite');
-			toolbar.setDirty(true);
+			toolbar.setStatus();
+			assert.strictEqual(status.hidden, true, 'a valid dirty document has no chip');
+			toolbar.setStatus({ text: 'Invalid value — not saved', title: 'Invalid integer', severity: 'error' });
 			assert.strictEqual(status.hidden, false);
-			assert.ok(status.textContent?.includes('Unsaved changes'), 'the marker names the state');
-			toolbar.setDirty(true, { text: 'Invalid value — not saved', title: 'Invalid integer', severity: 'error' });
 			assert.strictEqual(status.textContent, 'Invalid value — not saved');
 			assert.strictEqual(status.title, 'Invalid integer');
 			assert.strictEqual(status.classList.contains('invalid'), true);
 			assert.strictEqual(status.classList.contains('warning'), false);
-			toolbar.setDirty(true, { text: 'Save blocked — row removed', title: 'Row gone', severity: 'warning' });
+			toolbar.setStatus({ text: 'Save blocked — row removed', title: 'Row gone', severity: 'warning' });
 			assert.strictEqual(status.textContent, 'Save blocked — row removed');
 			assert.strictEqual(status.classList.contains('invalid'), false);
 			assert.strictEqual(status.classList.contains('warning'), true);
-			toolbar.setDirty(false);
+			toolbar.setStatus();
 			assert.strictEqual(status.hidden, true);
 			assert.strictEqual(status.textContent, '');
 			assert.strictEqual(status.classList.contains('invalid'), false);
 			assert.strictEqual(status.classList.contains('warning'), false);
 			status.remove();
-			toolbar.setDirty(true);
+			toolbar.setStatus({ text: 'Invalid value — not saved', title: 'Invalid integer', severity: 'error' });
 		} finally {
 			dom.restore();
 		}
