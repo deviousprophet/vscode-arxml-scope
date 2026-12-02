@@ -93,6 +93,9 @@ Monaco owns text selection, scrolling, folding, find, sticky scroll, minimap and
   draft that an undo returned to the host value.
 - The editor page keeps the model's caret/selection across model rebuilds by row id, not
   by line number.
+- Document rebuilds write the narrowest whole-line edit (`src/webview/monaco/modelText.ts`);
+  never `setValue`, which drops every fold region and the caret. A collapsed module or
+  container must stay collapsed across a save.
 
 ### Find bridge
 

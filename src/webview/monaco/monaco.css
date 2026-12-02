@@ -38,6 +38,18 @@
 	opacity: 0.55;
 }
 
+/* Editable value/short-name spans on the selected row. The underline stays
+ * transparent until hover so the value's syntax color remains primary. */
+.monaco-editor .arxml-editable {
+	cursor: text;
+	text-decoration: underline dotted transparent;
+	text-underline-offset: 2px;
+}
+
+.monaco-editor .arxml-editable:hover {
+	text-decoration-color: var(--vscode-editorInfo-foreground, currentColor);
+}
+
 /* Copied-but-unsaved rows. The margin bar is the modified-line reference; the
  * soft line background sits under selection and the current-line overlay, so
  * the editor's own focus treatment keeps working. The diff page uses only the

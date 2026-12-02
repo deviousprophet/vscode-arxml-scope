@@ -27,7 +27,8 @@ import {
 	syntheticRowLine,
 	type SyntheticDocument,
 	type SyntheticLine,
-	type FieldSpan
+	type FieldSpan,
+	selectionInsideField
 } from './monaco/synthetic';
 import {
 	compareEditFlushOrder,
@@ -40,6 +41,7 @@ import {
 	type RenameIntent,
 	type RenameResolution
 } from '../core/ecuc/editOrder';
+import { patchModelText } from './monaco/modelText';
 import { fieldTextFromWholeLine } from '../core/ecuc/lineEdit';
 import { localValueError } from '../core/ecuc/valueValidation';
 import { createEcucEditor, defineEcucTheme, ensureMonacoEnvironment, monaco, setModelFolding } from './monaco/setup';
@@ -141,6 +143,9 @@ interface QueuedEdit {
 }
 let pendingEdits = new Map<string, QueuedEdit>();
 let inflightEdits = new Map<number, QueuedEdit>();
+/** Delay before a valid keystroke is written to the host document. */
+const WRITE_THROUGH_DELAY_MS = 120;
+let writeThroughTimer: ReturnType<typeof setTimeout> | undefined;
 /**
  * Short-name writes whose new path id the row store has not shown yet. The
  * host may answer `editResult` before its re-scan, so this outlives the
@@ -157,7 +162,6 @@ let resolvedRenames = new Map<string, string>();
 let localUndoActive = false;
 let editSequence = 0;
 let hostRevision = 0;
-let hostDirty = false;
 /** Row ids a merge copy wrote into this document and the user has not saved. */
 let copiedIds = new Set<string>();
 /** True once the host proves it speaks the revisioned edit protocol. */
@@ -527,8 +531,47 @@ function buildDecorations(): monaco.editor.IModelDeltaDecoration[] {
 	const decorations: monaco.editor.IModelDeltaDecoration[] = [];
 	appendSubtreeDecorations(decorations);
 	appendDisabledDecorations(decorations);
+	appendEditableDecorations(decorations);
 	appendCopiedDecorations(decorations);
 	return decorations;
+}
+
+/** Hoverable hint on the selected row's editable spans, before the user types. */
+function appendEditableDecorations(decorations: monaco.editor.IModelDeltaDecoration[]): void {
+	if (selectedId === undefined) {
+		return;
+	}
+	const line = lineOf(selectedId);
+	if (line === undefined) {
+		return;
+	}
+	const lineText = syntheticLineAt(line);
+	if (lineText === undefined) {
+		return;
+	}
+	for (const span of lineText.fieldSpans) {
+		if (span.endColumn <= span.startColumn) {
+			continue;
+		}
+		decorations.push({
+			range: new monaco.Range(line, span.startColumn, line, span.endColumn),
+			options: {
+				inlineClassName: 'arxml-editable',
+				hoverMessage: { value: editableHint(span.field) }
+			}
+		});
+	}
+}
+
+function editableHint(field: EditField): string {
+	switch (field) {
+		case 'shortName':
+			return 'Editable short name';
+		case 'definitionRef':
+			return 'Editable definition reference';
+		default:
+			return 'Editable value';
+	}
 }
 
 /** Copied rows carry a modified-line margin marker until the document is saved. */
@@ -691,6 +734,36 @@ function restoreCursor(anchor: CursorAnchor): void {
 	);
 	editor.setScrollTop(anchor.scrollTop);
 	editor.setScrollLeft(anchor.scrollLeft);
+	updateInputGate();
+}
+
+const READ_ONLY_MESSAGE = 'Read-only text — edit only values and short names.';
+let inputReadOnly: boolean | undefined;
+
+/**
+ * Make the editor read-only unless every selection sits inside an editable field.
+ * Blocking before Monaco mutates is what stops a rejected keystroke from walking the
+ * caret into a neighbouring field.
+ */
+function updateInputGate(): void {
+	if (editor === undefined) {
+		return;
+	}
+	const selections = editor.getSelections() ?? [];
+	const editable =
+		selections.length > 0 &&
+		selections.every((selection) =>
+			selectionInsideField(syntheticLineAt(selection.startLineNumber), selection)
+		);
+	const readOnly = !editable;
+	if (readOnly === inputReadOnly) {
+		return;
+	}
+	inputReadOnly = readOnly;
+	editor.updateOptions({
+		readOnly,
+		readOnlyMessage: { value: READ_ONLY_MESSAGE }
+	});
 }
 
 function anchorLine(rowId: string | undefined, fallback: number): number | undefined {
@@ -720,7 +793,7 @@ function localDraftExists(): boolean {
 function updateDirtyStatus(): void {
 	const stale = firstStaleDraft();
 	if (stale !== undefined) {
-		editorToolbar?.setDirty(true, {
+		editorToolbar?.setStatus({
 			text: 'Save blocked — row removed',
 			title: 'This row is no longer in the file. Discard the draft or reload the document.',
 			severity: 'warning'
@@ -728,7 +801,7 @@ function updateDirtyStatus(): void {
 		return;
 	}
 	const first = firstInvalidEdit();
-	editorToolbar?.setDirty(localEditPending() || hostDirty, invalidBlock(first));
+	editorToolbar?.setStatus(invalidBlock(first));
 }
 
 function invalidBlock(invalid: InvalidEdit | undefined): DirtyBlock | undefined {
@@ -766,6 +839,7 @@ function hasBlockingLocalEdits(): boolean {
 
 function requestSave(): void {
 	localUndoActive = false;
+	flushScheduledWriteThrough();
 	if (invalidEdits.size > 0) {
 		saveRequested = false;
 		const first = invalidEdits.values().next().value as InvalidEdit;
@@ -1069,10 +1143,18 @@ function syncDocumentText(): void {
 	documentModel.text = documentModel.lines.map((candidate) => candidate.text).join('\n');
 }
 
-function pushLineText(line: number, text: string): void {
-	const anchor = captureCursor();
+function pushLineText(line: number, text: string, restoreAt?: monaco.IPosition): void {
+	const anchor = restoreAt === undefined ? captureCursor() : undefined;
 	pushModelLine(line, text);
-	restoreCursor(anchor);
+	if (restoreAt !== undefined) {
+		editor?.setPosition({
+			lineNumber: line,
+			column: Math.min(restoreAt.column, model?.getLineMaxColumn(line) ?? restoreAt.column)
+		});
+		updateInputGate();
+		return;
+	}
+	restoreCursor(anchor ?? emptyCursorAnchor());
 }
 
 function pushModelLine(line: number, text: string): void {
@@ -1357,7 +1439,8 @@ function levelOfRow(nodeId: string): number | undefined {
 
 function queueEdit(edit: { nodeId: string; field?: EditField; value: string; display: string }): void {
 	// The local buffer is authoritative for the keystroke. A newer keystroke
-	// replaces it; Ctrl+S is the only path that turns it into a host write.
+	// replaces it; a short idle pause writes the valid draft to the host so the
+	// TextDocument is the only dirty owner. Ctrl+S flushes without waiting.
 	const next: QueuedEdit = {
 		type: 'edit',
 		editId: (editSequence += 1),
@@ -1367,7 +1450,27 @@ function queueEdit(edit: { nodeId: string; field?: EditField; value: string; dis
 		display: edit.display
 	};
 	pendingEdits.set(draftKey(next.nodeId, next.field), next);
+	scheduleWriteThrough();
 	updateDirtyStatus();
+}
+
+function scheduleWriteThrough(): void {
+	if (writeThroughTimer !== undefined) {
+		clearTimeout(writeThroughTimer);
+	}
+	writeThroughTimer = setTimeout(function () {
+		writeThroughTimer = undefined;
+		flushEdits();
+	}, WRITE_THROUGH_DELAY_MS);
+}
+
+/** Write every valid draft now, including one still inside the idle window. */
+function flushScheduledWriteThrough(): void {
+	if (writeThroughTimer !== undefined) {
+		clearTimeout(writeThroughTimer);
+		writeThroughTimer = undefined;
+	}
+	flushEdits();
 }
 
 function hasNewerLocalEdit(edit: QueuedEdit): boolean {
@@ -1463,7 +1566,7 @@ function recordEditOutcome(
 	superseded: boolean
 ): void {
 	if (message.ok) {
-		hostDirty = true;
+		localUndoActive = false;
 		clearSettledInvalid(edit);
 		return;
 	}
@@ -1730,16 +1833,45 @@ function currentViewState(): ReturnType<monaco.editor.IStandaloneCodeEditor['sav
 	return editor?.saveViewState();
 }
 
-function replaceModelText(viewState: ReturnType<monaco.editor.IStandaloneCodeEditor['saveViewState']> | undefined): void {
+/**
+ * Writes the synthetic document with the narrowest line edit instead of
+ * `setValue`, which discards every fold region. A save usually changes one row,
+ * so patching that row keeps collapsed modules and containers collapsed and
+ * their gutter controls in step with the content.
+ */
+function writeModelText(text: string): void {
 	if (model === undefined) {
 		return;
 	}
 	applyingModel = true;
+	try {
+		patchModelText(
+			{
+				getValue: () => model?.getValue() ?? '',
+				replaceLines: (edit) => {
+					model?.applyEdits([
+						{
+							range: new monaco.Range(edit.startLine, 1, edit.startLine + edit.deleteCount, 1),
+							text: edit.text
+						}
+					]);
+				}
+			},
+			text
+		);
+	} finally {
+		applyingModel = false;
+	}
+}
+
+function replaceModelText(viewState: ReturnType<monaco.editor.IStandaloneCodeEditor['saveViewState']> | undefined): void {
+	if (model === undefined) {
+		return;
+	}
 	// Monaco sticky scroll converts a folding end to `end + 1`; a document that
 	// ends on its closing brace would make the outermost scope invalid and
 	// drop every sticky candidate. A real editor document ends with a newline.
-	model.setValue(`${documentModel.text}\n`);
-	applyingModel = false;
+	writeModelText(`${documentModel.text}\n`);
 	if (viewState !== undefined && viewState !== null) {
 		editor?.restoreViewState(viewState);
 	}
@@ -2434,12 +2566,12 @@ function recoverWholeLine(line: number, change: monaco.editor.IModelContentChang
 		// Only a whole-line replacement can be the undo of a programmatic repaint;
 		// a one-character change outside the span (a deleted quote) stays a syntax
 		// edit, because quotes and value characters are indistinguishable there.
-		restoreModelLine(line);
+		restoreModelLine(line, { lineNumber: change.range.startLineNumber, column: change.range.startColumn });
 		return;
 	}
 	const recovered = wholeLineFieldText(line, lineText);
 	if (!canRecover(recovered)) {
-		restoreModelLine(line);
+		restoreModelLine(line, { lineNumber: change.range.startLineNumber, column: change.range.startColumn });
 		return;
 	}
 	applyLocalField(recovered.span.nodeId, recovered.span.field, recovered.text);
@@ -2475,12 +2607,12 @@ function typedFieldText(line: number, lineText: SyntheticLine, span: FieldSpan):
 	return fieldText(current, lineText, span);
 }
 
-function restoreModelLine(line: number): void {
+function restoreModelLine(line: number, restoreAt?: monaco.IPosition): void {
 	const text = documentModel.lines[line - 1]?.text;
 	if (text === undefined) {
 		return;
 	}
-	pushLineText(line, text);
+	pushLineText(line, text, restoreAt);
 }
 
 function revertToAccepted(): void {
@@ -2504,9 +2636,7 @@ function rebuildModel(): void {
 	const anchor = captureCursor();
 	const viewState = editor?.saveViewState();
 	documentModel.text = documentModel.lines.map((line) => line.text).join('\n');
-	applyingModel = true;
-	model.setValue(`${documentModel.text}\n`);
-	applyingModel = false;
+	writeModelText(`${documentModel.text}\n`);
 	if (viewState !== undefined && viewState !== null) {
 		editor?.restoreViewState(viewState);
 	}
@@ -2769,17 +2899,10 @@ function acceptRevision(revision: unknown): boolean {
 	return true;
 }
 
-function applyHostDirty(dirty: unknown): void {
-	if (typeof dirty === 'boolean') {
-		hostDirty = dirty;
-	}
-}
-
 function handleDocumentMessage(message: EditorMessage<'document'>): void {
 	if (!acceptRevision(message.document.revision)) {
 		return;
 	}
-	applyHostDirty(message.document.dirty);
 	applySettings(message.document.settings);
 	applyRows(message.document.rows, message.document.header, message.document.selectedId);
 	updateErrorState();
@@ -2789,7 +2912,6 @@ function handleDocumentPatchMessage(message: EditorMessage<'documentPatch'>): vo
 	if (!acceptRevision(message.revision)) {
 		return;
 	}
-	applyHostDirty(message.dirty);
 	applyPatch(message.patch, message.header, message.selectedId);
 	updateErrorState();
 }
@@ -2800,8 +2922,6 @@ function handleDirtyMessage(message: EditorMessage<'dirty'>): void {
 	}
 	hostAcks = true;
 	hostRevision = Math.max(hostRevision, message.revision);
-	hostDirty = message.dirty;
-	updateDirtyStatus();
 }
 
 function handleCopyDirtyMessage(message: EditorMessage<'copyDirty'>): void {
@@ -2819,7 +2939,7 @@ function handleFlushEditsMessage(message: EditorMessage<'flushEdits'>): void {
 	flushRequests.add(message.requestId);
 	// A stale draft leaves `pendingEdits` non-empty, so the flush is never
 	// acknowledged and the host save waits rather than writing past it.
-	flushEdits();
+	flushScheduledWriteThrough();
 	maybeAcknowledgeFlush();
 }
 
@@ -3100,6 +3220,10 @@ async function mountEditor(): Promise<void> {
 	}
 	editor.onDidChangeModelContent(handleEdit);
 	editor.onDidChangeCursorPosition(handleCursorPosition);
+	editor.onDidChangeCursorSelection(function () {
+		updateInputGate();
+	});
+	editor.onDidBlurEditorText(flushScheduledWriteThrough);
 	window.addEventListener('beforeunload', function (event) {
 		if (localDraftExists()) {
 			event.preventDefault();
@@ -3126,6 +3250,7 @@ async function mountEditor(): Promise<void> {
 
 	installShortcuts();
 	registerEditorActions();
+	updateInputGate();
 	handleThemeChanges();
 	mounted = true;
 	for (const message of pendingMessages) {

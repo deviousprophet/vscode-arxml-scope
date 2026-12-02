@@ -1,0 +1,5 @@
+{"file":".trellis/spec/frontend/editor-lifecycle.md","reason":"Draft, edit, save and dirty contract this task replaces"}
+{"file":".trellis/spec/frontend/components/component-toolbar.md","reason":"Toolbar dirty/blocked status contract"}
+{"file":".trellis/spec/frontend/monaco.md","reason":"Model text writes, fold/selection anchors, undo stack and read-only behavior"}
+{"file":".trellis/spec/frontend/css-guidelines.md","reason":"Theme-token rules for the editable-span hover/underline affordance"}
+{"file":".trellis/spec/frontend/testing.md","reason":"Integration-test expectations for dirty state, on-disk bytes and caret behavior"}

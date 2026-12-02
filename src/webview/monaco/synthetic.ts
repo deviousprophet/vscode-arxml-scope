@@ -57,6 +57,29 @@ export interface SyntheticLine {
 	searchSpans: SearchSpan[];
 }
 
+/** The column fields of a Monaco selection that decide editability. */
+export interface SelectionColumns {
+	startLineNumber: number;
+	startColumn: number;
+	endLineNumber: number;
+	endColumn: number;
+}
+
+/**
+ * True when a selection sits wholly inside one editable field on one line.
+ * `FieldSpan.endColumn` is exclusive, so a caret just after the last editable
+ * character (and a selection ending there) is still editable; the closing quote
+ * and surrounding syntax are not.
+ */
+export function selectionInsideField(line: SyntheticLine | undefined, selection: SelectionColumns): boolean {
+	if (line === undefined || selection.startLineNumber !== selection.endLineNumber) {
+		return false;
+	}
+	return line.fieldSpans.some(
+		(span) => selection.startColumn >= span.startColumn && selection.endColumn <= span.endColumn
+	);
+}
+
 export interface FoldingRange {
 	startLine: number;
 	endLine: number;
