@@ -606,7 +606,9 @@ suite('editor value editing (AC1–AC9)', () => {
 			});
 			await waitFor('the edit', () => document.getText().includes('<VALUE>42</VALUE>'));
 			await stub.send({ type: 'save' });
-			await waitFor('the save to finish', () => !document.isDirty);
+			await waitFor('the save to finish', () =>
+				stub.messages.some((message) => message.type === 'dirty' && message.dirty === false)
+			);
 			assert.ok(fs.readFileSync(uri.fsPath, 'utf8').includes('<VALUE>42</VALUE>'));
 		});
 	});
