@@ -32,7 +32,8 @@ host applies one `WorkspaceEdit`, so undo, dirty state and save stay VS Code's.
 
 Run `ARXML Scope: Show Engine Status` from the command palette. It prints state,
 engine version, protocol, pid, uptime, restart count, open documents, pending
-requests, memory (Linux) and the last error, and offers `Restart Engine`.
+requests, memory (native process RSS on Linux, Windows and macOS) and the last
+error, and offers `Restart Engine`.
 
 The VSIX ships `linux-x64`, `win32-x64`, `darwin-x64` and `darwin-arm64`. Any other
 target fails activation with that list. Large documents use the chunked upload path

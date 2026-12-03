@@ -9,6 +9,10 @@ description = "Pure ARXML/ECUC core engine; no Node or VS Code dependencies."
 [lib]
 path = "src/lib.rs"
 
+[[bench]]
+name = "index_bench"
+harness = false
+
 [dependencies]
 regex.workspace = true
 serde.workspace = true

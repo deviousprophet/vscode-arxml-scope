@@ -632,7 +632,19 @@ export class EngineSupervisor implements CoreEngine {
 	}
 
 	private async engineMemory(): Promise<number | undefined> {
-		const pid = this.client?.pid;
+		const client = this.client;
+		if (client !== undefined && this.state === 'running') {
+			try {
+				const reply = await client.request('status', {}, undefined, 1000);
+				const bytes = reply.header.memoryBytes;
+				if (typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0) {
+					return bytes;
+				}
+			} catch {
+				// The engine may be exiting; fall back to the pid below.
+			}
+		}
+		const pid = client?.pid;
 		return pid === undefined ? undefined : readResidentBytes(pid);
 	}
 
