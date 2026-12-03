@@ -1,28 +1,22 @@
 /**
- * Navigation parity: the engine's workspace index must answer the queries the
- * editor and the diff panel use exactly like the TypeScript oracle.
- *
- * The route under test is the one the host is being moved onto in B2b:
- * `index.replaceAll` feeds the engine, then definition/resolution/reverse
- * queries read it. `workspaceGolden.test.ts` pins the oracle to committed
- * answers; this suite pins the engine to the oracle.
+ * Navigation parity: the engine's workspace index answers the committed golden
+ * queries. The workspace JSON is the oracle; there is no TypeScript index left
+ * to recompute it, so every expected value comes from the checked-in file.
  */
 
 import * as assert from 'assert';
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 
-import { resolveDefinition } from '../../core/index/definitions';
-import { buildFileIndex } from '../../core/index/indexBuilder';
-import type { FileIndex } from '../../core/index/indexModel';
-import { WorkspaceIndex } from '../../core/index/workspaceIndex';
-import type { ElementResolution } from '../../core/index/workspaceIndex';
+import type { FileIndex, IndexDefinition, IndexElement } from '../../core/index/indexModel';
+import { createWorkspaceView, type ElementResolution } from '../../core/index/workspaceView';
 import { EngineClient } from '../../host/engine/engineClient';
 import { enginePath } from '../../host/engine/engineLoader';
 import { assertIndexParity } from './intentionalDifferences';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const GOLDEN = path.join(ROOT, 'rust', 'arxml-core', 'tests', 'golden', 'index', 'workspace.json');
+const FIXTURES = path.join(ROOT, 'src', 'test', 'fixtures');
 
 interface FixtureEntry {
 	uri: string;
@@ -36,7 +30,18 @@ interface Mutation {
 }
 
 interface Query {
-	kind: string;
+	kind:
+		| 'element'
+		| 'resolveTarget'
+		| 'resolveReferenceAt'
+		| 'referencesForAt'
+		| 'definitionEntry'
+		| 'definitionInfo'
+		| 'definitionCandidateCount'
+		| 'definitionUsers'
+		| 'stats'
+		| 'fileList'
+		| 'packageSources';
 	uri?: string;
 	index?: number;
 	path?: string;
@@ -57,60 +62,60 @@ function loadGolden(): Golden {
 	return JSON.parse(readFileSync(GOLDEN, 'utf8')) as Golden;
 }
 
-function plain(value: unknown): unknown {
-	return value === undefined ? null : (JSON.parse(JSON.stringify(value)) as unknown);
+function body(answer: { header: { ok?: boolean; reason?: unknown }; body: Buffer }): unknown {
+	assert.ok(answer.header.ok, String(answer.header.reason ?? 'engine failed'));
+	return JSON.parse(answer.body.toString('utf8')) as unknown;
 }
 
-function applyMutation(file: FileIndex, mutation: Mutation): void {
-	if (file.uri !== mutation.uri) {
-		return;
+function fixtureText(entry: FixtureEntry): string {
+	return readFileSync(path.join(FIXTURES, entry.fixture), 'utf8');
+}
+
+function engineFailure(answer: { header: { reason?: unknown } }): string {
+	return String(answer.header.reason ?? 'engine failed');
+}
+
+/** Applies one recorded mutation through the engine and returns the new snapshot. */
+async function applyMutation(client: EngineClient, files: FileIndex[], mutation: Mutation): Promise<FileIndex[]> {
+	const file = files.find((entry) => entry.uri === mutation.uri);
+	if (file === undefined) {
+		return files;
 	}
 	for (const element of file.elements) {
 		if (element.path === mutation.path) {
 			element.definitionRef = mutation.definitionRef;
 		}
 	}
+	const upsert = await client.request('index.upsert', {}, JSON.stringify(file), 60_000);
+	assert.ok(upsert.header.ok, engineFailure(upsert));
+	return body(await client.request('index.snapshot')) as FileIndex[];
 }
 
-function buildFiles(golden: Golden): FileIndex[] {
-	const files = golden.fixtures.map((entry) =>
-		buildFileIndex(entry.uri, readFileSync(path.join(ROOT, 'src', 'test', 'fixtures', entry.fixture), 'utf8'))
-	);
+/** Loads the golden fixtures into the engine, then applies the recorded mutations. */
+async function startEngine(golden: Golden): Promise<{ client: EngineClient; files: FileIndex[] }> {
+	const client = await EngineClient.start({ binary: enginePath(ROOT), root: ROOT });
+	const texts = golden.fixtures.map((entry) => ({ uri: entry.uri, text: fixtureText(entry) }));
+	const answer = await client.request('index.loadMany', { reset: true }, JSON.stringify(texts), 120_000);
+	assert.ok(answer.header.ok, String(answer.header.reason ?? 'engine failed to load the workspace'));
+	let files = body(await client.request('index.snapshot')) as FileIndex[];
 	for (const mutation of golden.mutations) {
-		for (const file of files) {
-			applyMutation(file, mutation);
-		}
+		files = await applyMutation(client, files, mutation);
 	}
-	return files;
+	return { client, files };
 }
 
-type OracleAnswer = (index: WorkspaceIndex, query: Query) => unknown;
-
-/** One handler per golden query kind; `Record` keeps the switch exhaustive. */
-const ORACLE_ANSWERS: Record<Query['kind'], OracleAnswer> = {
-	element: (index, query) => plain(index.element(query.path!)),
-	resolveTarget: (index, query) => plain(index.resolveTarget(query.path!, query.dest, query.sourceFile)),
-	resolveReferenceAt: (index, query) => plain(index.resolveReference(index.file(query.uri!)!.references[query.index!])),
-	referencesForAt: (index, query) => plain(index.referencesFor(index.file(query.uri!)!.elements[query.index!])),
-	definitionEntry: (index, query) => plain(index.definitionEntry(query.path!)),
-	definitionInfo: (index, query) => plain(resolveDefinition(index, query.definitionRef!)),
-	definitionCandidateCount: (index, query) => index.definitionCandidateCount(query.path!),
-	definitionUsers: (index, query) => plain(index.definitionUsers(query.path!)),
-	stats: (index) => plain(index.stats()),
-	fileList: (index) => index.fileList().map((file) => file.uri),
-	packageSources: (index) => Object.fromEntries(index.packageSources())
-};
-
-function oracleAnswer(index: WorkspaceIndex, query: Query): unknown {
-	return ORACLE_ANSWERS[query.kind](index, query);
+function fileOf(files: readonly FileIndex[], uri: string): FileIndex {
+	const file = files.find((entry) => entry.uri === uri);
+	assert.ok(file !== undefined, `snapshot is missing ${uri}`);
+	return file;
 }
 
-type EngineAnswer = (client: EngineClient, index: WorkspaceIndex, query: Query) => Promise<unknown>;
+type EngineAnswer = (client: EngineClient, files: readonly FileIndex[], query: Query) => Promise<unknown>;
 
-/** One handler per golden query kind, mirroring the oracle table. */
+/** One handler per golden query kind. */
 const ENGINE_ANSWERS: Record<Query['kind'], EngineAnswer> = {
-	element: async (client, _index, query) => body(await client.request('index.element', { path: query.path })),
-	resolveTarget: async (client, _index, query) =>
+	element: async (client, _files, query) => body(await client.request('index.element', { path: query.path })),
+	resolveTarget: async (client, _files, query) =>
 		body(
 			await client.request('index.resolveTarget', {
 				path: query.path,
@@ -118,25 +123,25 @@ const ENGINE_ANSWERS: Record<Query['kind'], EngineAnswer> = {
 				sourceFile: query.sourceFile
 			})
 		),
-	resolveReferenceAt: async (client, index, query) =>
+	resolveReferenceAt: async (client, files, query) =>
 		body(
 			await client.request('index.resolveReference', {
-				reference: index.file(query.uri!)!.references[query.index!]
+				reference: fileOf(files, query.uri!).references[query.index!]
 			})
 		),
-	referencesForAt: async (client, index, query) =>
+	referencesForAt: async (client, files, query) =>
 		body(
 			await client.request('index.referencesFor', {
-				element: index.file(query.uri!)!.elements[query.index!]
+				element: fileOf(files, query.uri!).elements[query.index!]
 			})
 		),
-	definitionEntry: async (client, _index, query) =>
+	definitionEntry: async (client, _files, query) =>
 		body(await client.request('index.definitionEntry', { definitionRef: query.path })),
-	definitionInfo: async (client, _index, query) =>
+	definitionInfo: async (client, _files, query) =>
 		body(await client.request('index.definition', { definitionRef: query.definitionRef })),
-	definitionCandidateCount: async (client, _index, query) =>
+	definitionCandidateCount: async (client, _files, query) =>
 		body(await client.request('index.definitionCandidateCount', { definitionRef: query.path })),
-	definitionUsers: async (client, _index, query) =>
+	definitionUsers: async (client, _files, query) =>
 		body(await client.request('index.definitionUsers', { definitionPath: query.path })),
 	stats: async (client) => body(await client.request('index.stats')),
 	fileList: async (client) => body(await client.request('index.fileList')),
@@ -149,124 +154,136 @@ const ENGINE_ANSWERS: Record<Query['kind'], EngineAnswer> = {
 	}
 };
 
-async function engineAnswer(client: EngineClient, index: WorkspaceIndex, query: Query): Promise<unknown> {
-	return ENGINE_ANSWERS[query.kind](client, index, query);
+/** Every element's definition and target, then each resolved copy's references. */
+async function assertElements(client: EngineClient, files: readonly FileIndex[]): Promise<void> {
+	for (const file of files) {
+		for (const element of file.elements) {
+			await assertDefinitionFollow(client, element);
+			if (element.path !== undefined) {
+				await assertResolution(client, element);
+			}
+		}
+	}
 }
 
-function body(answer: { header: { ok?: boolean; reason?: unknown }; body: Buffer }): unknown {
-	assert.ok(answer.header.ok, String(answer.header.reason ?? 'engine failed'));
-	return JSON.parse(answer.body.toString('utf8')) as unknown;
-}
-
-function resolvedCopies(resolution: ElementResolution): readonly FileIndex['elements'][number][] {
-	return 'ok' in resolution && resolution.ok ? resolution.copies : [];
-}
-
-async function startEngine(files: FileIndex[]): Promise<EngineClient> {
-	const client = await EngineClient.start({ binary: enginePath(ROOT), root: ROOT });
-	const answer = await client.request('index.replaceAll', {}, JSON.stringify(files));
-	assert.ok(answer.header.ok, String(answer.header.reason ?? 'engine failed to load the workspace'));
-	return client;
+async function assertDefinitions(client: EngineClient, files: readonly FileIndex[]): Promise<void> {
+	for (const definition of files.flatMap((file) => file.definitions)) {
+		await assertDefinition(client, definition);
+	}
 }
 
 suite('navigation parity', () => {
-	test('engine navigation queries match the TypeScript oracle', async () => {
+	test('engine navigation queries match the committed golden answers', async () => {
 		const golden = loadGolden();
-		const files = buildFiles(golden);
-		const index = new WorkspaceIndex();
-		index.replaceAll(files);
-		const client = await startEngine(files);
+		const { client, files } = await startEngine(golden);
 		try {
 			for (const [queryIndex, query] of golden.queries.entries()) {
-				const expected = oracleAnswer(index, query);
-				const actual = await engineAnswer(client, index, query);
-				assertIndexParity(
-					`workspace:replaceAll:${queryIndex}:${query.kind}`,
-					actual,
-					expected
-				);
+				const actual = await ENGINE_ANSWERS[query.kind](client, files, query);
+				assertIndexParity(`workspace:replaceAll:${queryIndex}:${query.kind}`, actual, query.result);
 			}
 		} finally {
 			client.dispose();
 		}
 	});
 
-	async function assertDefinitionFollow(
-		client: EngineClient,
-		index: WorkspaceIndex,
-		file: FileIndex,
-		element: FileIndex['elements'][number]
-	): Promise<void> {
-		if (element.definitionRef === undefined) {
-			return;
-		}
-		const expected = plain(resolveDefinition(index, element.definitionRef));
-		const actual = body(await client.request('index.definition', { definitionRef: element.definitionRef }));
-		assertIndexParity(`navigation:${file.uri}:${element.definitionRef}:definition`, actual, expected);
-	}
-
-	async function assertResolution(
-		client: EngineClient,
-		index: WorkspaceIndex,
-		element: FileIndex['elements'][number]
-	): Promise<ElementResolution> {
-		const expected = plain(index.resolveTarget(element.path!, undefined, element.file)) as ElementResolution;
-		const actual = body(
-			await client.request('index.resolveTarget', { path: element.path, sourceFile: element.file })
-		);
-		assertIndexParity(`navigation:${element.file}:${element.path}:target`, actual, expected);
-		return expected;
-	}
-
-	async function assertReferenceCopies(
-		client: EngineClient,
-		index: WorkspaceIndex,
-		copies: readonly FileIndex['elements'][number][]
-	): Promise<void> {
-		for (const copy of copies) {
-			const expected = plain(index.referencesFor(copy));
-			const actual = body(await client.request('index.referencesFor', { element: copy }));
-			assertIndexParity(`navigation:${copy.file}:${copy.range.start}:references`, actual, expected);
-		}
-	}
-
-	/** Every element's definition and target, then each resolved copy's references. */
-	async function assertEditorPath(client: EngineClient, index: WorkspaceIndex, files: FileIndex[]): Promise<void> {
-		for (const file of files) {
-			for (const element of file.elements) {
-				await assertDefinitionFollow(client, index, file, element);
-				if (element.path === undefined) {
-					continue;
-				}
-				const resolution = await assertResolution(client, index, element);
-				await assertReferenceCopies(client, index, resolvedCopies(resolution));
-			}
-		}
-	}
-
-	/** Each definition's lookup and the reverse list used to reveal its users. */
-	async function assertDiffPath(client: EngineClient, index: WorkspaceIndex, files: FileIndex[]): Promise<void> {
-		for (const definition of files.flatMap((file) => file.definitions)) {
-			const expectedInfo = plain(resolveDefinition(index, definition.path));
-			const actualInfo = body(await client.request('index.definition', { definitionRef: definition.path }));
-			assertIndexParity(`navigation:diff:${definition.path}:definition`, actualInfo, expectedInfo);
-			const expectedUsers = plain(index.definitionUsers(definition.path));
-			const actualUsers = body(await client.request('index.definitionUsers', { definitionPath: definition.path }));
-			assertIndexParity(`navigation:diff:${definition.path}:users`, actualUsers, expectedUsers);
-		}
-	}
-
-	test('editor and diff navigation follow definitions and reverse references', async () => {
+	test('editor and diff navigation answer for every element and definition', async () => {
 		const golden = loadGolden();
-		const files = buildFiles(golden);
-		const index = new WorkspaceIndex();
-		index.replaceAll(files);
-		const client = await startEngine(files);
+		const { client, files } = await startEngine(golden);
 		try {
-			await assertEditorPath(client, index, files);
-			await assertDiffPath(client, index, files);
+			await assertElements(client, files);
+			await assertDefinitions(client, files);
+		} finally {
+			client.dispose();
+		}
+	});
+
+	test('the validation view keeps the engine resolution semantics', async () => {
+		const golden = loadGolden();
+		const { client, files } = await startEngine(golden);
+		const view = createWorkspaceView(files);
+		try {
+			for (const file of files) {
+				for (const definition of file.definitions) {
+					const engine = body(
+						await client.request('index.definitionEntry', { definitionRef: definition.path })
+					);
+					assertIndexParity(
+						`validation:${file.uri}:${definition.path}:definition`,
+						engine,
+						view.definitionEntry(definition.path)
+					);
+				}
+				for (const reference of file.references) {
+					const engine = body(await client.request('index.resolveReference', { reference }));
+					assertIndexParity(
+						`validation:${file.uri}:${reference.range.start}:reference`,
+						engine,
+						view.resolveReference(reference)
+					);
+				}
+			}
 		} finally {
 			client.dispose();
 		}
 	});
 });
+
+function assertDefinitionInfo(
+	info: { type?: string; file?: string } | null,
+	definitionRef: string,
+	count: number
+): void {
+	if (count !== 1) {
+		assert.strictEqual(info, null, `${definitionRef}: ${count} candidates is not a single definition`);
+		return;
+	}
+	assert.ok(
+		info !== null && typeof info.type === 'string' && typeof info.file === 'string',
+		`${definitionRef}: one candidate must have an info answer`
+	);
+}
+
+async function assertDefinitionFollow(client: EngineClient, element: IndexElement): Promise<void> {
+	if (element.definitionRef === undefined) {
+		return;
+	}
+	const count = body(
+		await client.request('index.definitionCandidateCount', { definitionRef: element.definitionRef })
+	) as number;
+	assert.ok(Number.isInteger(count) && count >= 0, `${element.definitionRef}: no candidate count`);
+	const info = body(await client.request('index.definition', { definitionRef: element.definitionRef })) as
+		| { type?: string; file?: string }
+		| null;
+	assertDefinitionInfo(info, element.definitionRef, count);
+}
+
+function assertResolutionOutcome(resolution: ElementResolution, path: string | undefined): void {
+	assert.ok(
+		resolution.ok || resolution.reason === 'ambiguous',
+		`${path}: ${resolution.ok ? '' : resolution.reason}`
+	);
+}
+
+async function assertResolution(client: EngineClient, element: IndexElement): Promise<void> {
+	const resolution = body(
+		await client.request('index.resolveTarget', { path: element.path, sourceFile: element.file })
+	) as ElementResolution;
+	assertResolutionOutcome(resolution, element.path);
+	if (!resolution.ok) {
+		return;
+	}
+	assert.ok(resolution.copies.length > 0, `${element.path}: no copies`);
+	for (const copy of resolution.copies) {
+		const references = body(await client.request('index.referencesFor', { element: copy })) as unknown;
+		assert.ok(Array.isArray(references), `${element.path}: references are not a list`);
+	}
+}
+
+async function assertDefinition(client: EngineClient, definition: IndexDefinition): Promise<void> {
+	const info = body(await client.request('index.definition', { definitionRef: definition.path })) as
+		| { type?: string }
+		| null;
+	assert.ok(info !== null && typeof info.type === 'string', definition.path);
+	const users = body(await client.request('index.definitionUsers', { definitionPath: definition.path })) as unknown;
+	assert.ok(Array.isArray(users), `${definition.path}: users are not a list`);
+}

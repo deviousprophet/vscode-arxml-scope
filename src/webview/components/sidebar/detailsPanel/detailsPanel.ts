@@ -5,7 +5,7 @@
  */
 import './detailsPanel.css';
 import type { EcucRow, MetaPart, ParameterFormat, RowCondition } from '../../../../core/ecuc/renderRows';
-import type { DefinitionInfo } from '../../../../core/index/definitions';
+import type { DefinitionInfo } from '../../../../core/index/indexModel';
 
 /** The fields the details panel shows, read from a row (not from a DOM node). */
 export interface InspectorFields {
@@ -126,7 +126,7 @@ export function refusalShownInDetails(message: { inline?: boolean }, detailsHidd
 }
 
 /** One label/value row the Details body paints. */
-export interface InspectorField {
+interface InspectorField {
 	label: string;
 	value: string;
 }

@@ -118,9 +118,9 @@ reference target, contexts, conditions and annotations as applicable.
 
 ## Workspace index and definitions
 
-The extension keeps an in-memory index of every `.arxml` file in the workspace. It is built on
+The extension's engine keeps an index of every `.arxml` file in the workspace. It is built on
 activation, follows file creation, saves and deletion, and is thrown away when the window closes.
-Nothing is written beside your files.
+Nothing is written beside your files, and the extension host keeps no second index.
 
 - The status bar shows **ARXML Scope: N files indexed** and the cross-file check mode. Hover it for
   element, reference, definition and package counts; click it to cycle `auto` / `always` / `never`, or
@@ -317,7 +317,7 @@ lookup is also cross-file and updates an open panel when a definition file chang
 | `arxmlScope.ecuc.editor.sort` | `all` / `declaration` | `all` | `all` sorts modules, containers, parameters and references by the display rules; `declaration` keeps the file's own order. |
 | `arxmlScope.ecuc.editor.sortExcept` | array of `DEFINITION-REF` tails | the 15-entry legacy list | Rows whose definition tail matches keep declaration order even under `sort: all`. |
 | `arxmlScope.ecuc.editor.revealMode` | `beside` / `focus` / `replace` | `beside` | `beside` opens the source next to the editor and keeps focus in the editor; `focus` also moves focus to the source; `replace` closes the ECUC editor's tab after showing the text editor, so one tab remains. |
-| `arxmlScope.index.enabled` | boolean | `true` | Build the in-memory workspace index used for definition details and the status bar. |
+| `arxmlScope.index.enabled` | boolean | `true` | Build the engine's workspace index used for definition details and the status bar. |
 | `arxmlScope.index.maxFileSizeMB` | number ≥ 1 | `50` | Largest `.arxml` file the index reads. Larger files are skipped; the tooltip names the reason and the threshold (`over arxmlScope.index.maxFileSizeMB = 1 MB`). Unreadable files and files with an unsupported encoding are reported with their own reason. |
 | `arxmlScope.index.exclude` | array of workspace-relative globs | `[]` | Files never indexed, validated or used by navigation or text-editor features. Example: `**/_fwd/**`, `**/_out/**`, `**/_gen/**`. |
 | `arxmlScope.validation.enabled` | boolean | `true` | Publish ECUC validation diagnostics to the Problems panel and the text editor. |

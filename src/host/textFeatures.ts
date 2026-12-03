@@ -8,8 +8,6 @@ import { isEcucValues } from '../core/ecuc/detect';
 import { buildNodeIndex } from '../core/ecuc/nodeId';
 import type { NodeEntry } from '../core/ecuc/nodeId';
 import { scanEcucValues } from '../core/ecuc/scanner';
-import { definitionInfo } from '../core/index/definitions';
-import { buildFileIndex } from '../core/index/indexBuilder';
 import { positionAt } from '../core/validation/position';
 import { documentSymbols, refTokenAt, refTokens } from '../core/text/arxmlFeatures';
 import { IndexService, indexSettings, isIndexableUri } from './indexService';
@@ -44,7 +42,7 @@ class TextFeatures
 
 	constructor(private readonly index: IndexService) {}
 
-	provideDocumentSymbols(document: vscode.TextDocument): vscode.DocumentSymbol[] {
+	async provideDocumentSymbols(document: vscode.TextDocument): Promise<vscode.DocumentSymbol[]> {
 		if (!this.indexable(document)) {
 			return [];
 		}
@@ -53,7 +51,7 @@ class TextFeatures
 			return [];
 		}
 		return data.model === undefined
-			? this.fileSymbols(document, data)
+			? await this.fileSymbols(document, data)
 			: this.modelSymbols(document, data, data.model);
 	}
 
@@ -67,8 +65,12 @@ class TextFeatures
 		return symbols.map((symbol) => this.toSymbol(document, symbol));
 	}
 
-	private fileSymbols(document: vscode.TextDocument, data: CachedDocument): vscode.DocumentSymbol[] {
-		const file = data.file ?? this.fileIndex(document);
+	private async fileSymbols(
+		document: vscode.TextDocument,
+		data: CachedDocument
+	): Promise<vscode.DocumentSymbol[]> {
+		const file = data.file ?? (await this.fileIndex(document));
+		data.file = file;
 		return file.definitions.map((definition) => this.definitionSymbol(document, definition));
 	}
 
@@ -138,7 +140,7 @@ class TextFeatures
 		if (data.model !== undefined) {
 			return this.modelReferences(document, data.model, offset);
 		}
-		return this.fileReferences(data, offset);
+		return this.fileReferences(document, data, offset);
 	}
 
 	private async modelReferences(
@@ -215,8 +217,14 @@ class TextFeatures
 		);
 	}
 
-	private async fileReferences(data: CachedDocument, offset: number): Promise<vscode.Location[]> {
-		const definition = data.file === undefined ? undefined : definitionAt(data.file, offset);
+	private async fileReferences(
+		document: vscode.TextDocument,
+		data: CachedDocument,
+		offset: number
+	): Promise<vscode.Location[]> {
+		const file = data.file ?? (await this.fileIndex(document));
+		data.file = file;
+		const definition = definitionAt(file, offset);
 		if (definition !== undefined) {
 			return this.definitionReferences(definition.path);
 		}
@@ -227,7 +235,7 @@ class TextFeatures
 		return new vscode.Location(vscode.Uri.parse(file), this.rangeFor(file, range));
 	}
 
-	provideDocumentLinks(document: vscode.TextDocument): vscode.DocumentLink[] {
+	async provideDocumentLinks(document: vscode.TextDocument): Promise<vscode.DocumentLink[]> {
 		if (!this.indexable(document)) {
 			return [];
 		}
@@ -235,10 +243,10 @@ class TextFeatures
 		if (data.model === undefined) {
 			return [];
 		}
-		const revision = this.index.workspaceIndex.revision;
+		const revision = this.index.revision;
 		const cachedLinks = this.cachedLinks(data, revision);
 		return cachedLinks === undefined
-			? this.buildLinks(document, data, data.model, revision)
+			? await this.buildLinks(document, data, data.model, revision)
 			: cachedLinks;
 	}
 
@@ -249,28 +257,28 @@ class TextFeatures
 		return data.links.revision === revision ? data.links.links : undefined;
 	}
 
-	private buildLinks(
+	private async buildLinks(
 		document: vscode.TextDocument,
 		data: CachedDocument,
 		model: EcucDocumentModel,
 		revision: number
-	): vscode.DocumentLink[] {
+	): Promise<vscode.DocumentLink[]> {
 		const tokens = data.tokens ?? refTokens(model);
 		data.tokens = tokens;
 		const links: vscode.DocumentLink[] = [];
 		for (const token of tokens) {
-			this.pushLink(links, token, document);
+			await this.pushLink(links, token, document);
 		}
 		data.links = { revision, links };
 		return links;
 	}
 
-	private pushLink(
+	private async pushLink(
 		links: vscode.DocumentLink[],
 		token: RefToken,
 		document: vscode.TextDocument
-	): void {
-		const target = this.targetFor(token, document.uri.toString());
+	): Promise<void> {
+		const target = await this.targetFor(token, document.uri.toString());
 		if (target === undefined) {
 			return;
 		}
@@ -280,7 +288,7 @@ class TextFeatures
 		links.push(link);
 	}
 
-	provideHover(document: vscode.TextDocument, position: vscode.Position): vscode.Hover | undefined {
+	async provideHover(document: vscode.TextDocument, position: vscode.Position): Promise<vscode.Hover | undefined> {
 		if (!this.indexable(document)) {
 			return undefined;
 		}
@@ -288,7 +296,7 @@ class TextFeatures
 		if (token === undefined) {
 			return undefined;
 		}
-		const target = this.tokenDescription(token, document.uri.toString());
+		const target = await this.tokenDescription(token, document.uri.toString());
 		if (target === undefined) {
 			return new vscode.Hover(new vscode.MarkdownString(`No indexed target for \`${token.rawPath}\`.`), this.range(document, token.range));
 		}
@@ -300,20 +308,19 @@ class TextFeatures
 		return data.model === undefined ? undefined : refTokenAt(data.model, document.offsetAt(position));
 	}
 
-	private tokenDescription(token: RefToken, sourceFile: string): string | undefined {
+	private async tokenDescription(token: RefToken, sourceFile: string): Promise<string | undefined> {
 		if (token.kind === 'definition') {
 			return this.definitionDescription(token.rawPath);
 		}
 		return this.targetDescription(token, sourceFile);
 	}
 
-	private definitionDescription(rawPath: string): string | undefined {
-		const definition = this.index.workspaceIndex.definitionEntry(rawPath);
-		if (definition === undefined) {
+	private async definitionDescription(rawPath: string): Promise<string | undefined> {
+		const info = await this.index.definitionAsync(rawPath);
+		if (info === undefined) {
 			return undefined;
 		}
-		const info = definitionInfo(definition);
-		const lines = [`**${info.type}** \`${definition.path}\``];
+		const lines = [`**${info.type}** \`${rawPath}\``];
 		appendOptionalLine(lines, 'Range', info.range);
 		appendOptionalLine(lines, 'Multiplicity', info.multiplicity);
 		appendOptionalText(lines, info.description);
@@ -321,22 +328,28 @@ class TextFeatures
 		return lines.join('\n\n');
 	}
 
-	private targetDescription(token: RefToken, sourceFile: string): string | undefined {
-		const resolution = this.index.resolveTarget(token.rawPath, token.dest, sourceFile);
+	private async targetDescription(token: RefToken, sourceFile: string): Promise<string | undefined> {
+		const resolution = await this.index.resolveTargetAsync(token.rawPath, token.dest, sourceFile);
+		if (resolution === undefined) {
+			return undefined;
+		}
 		if (!resolution.ok) {
 			return undefined;
 		}
 		const element = resolution.element;
-		const lines = [`**Target** \`${element.path ?? token.rawPath}\``, `Kind: ${element.kind}`];
+		const lines = [`**Target** \`${elementPath(element, token.rawPath)}\``, `Kind: ${element.kind}`];
 		if (resolution.copies.length > 1) {
 			lines.push(`Copies: ${resolution.copies.map((copy) => copy.file.split('/').pop()).join(', ')}`);
 		}
-		this.appendDefinitionDetails(lines, element);
+		await this.appendDefinitionDetails(lines, element);
 		return lines.join('\n\n');
 	}
 
-	private appendDefinitionDetails(lines: string[], element: IndexElement): void {
-		const definition = element.definitionRef === undefined ? undefined : this.index.definition(element.definitionRef);
+	private async appendDefinitionDetails(lines: string[], element: IndexElement): Promise<void> {
+		const definition =
+			element.definitionRef === undefined
+				? undefined
+				: await this.index.definitionAsync(element.definitionRef);
 		if (definition === undefined) {
 			return;
 		}
@@ -346,26 +359,29 @@ class TextFeatures
 		appendOptionalText(lines, definition.description);
 	}
 
-	private targetFor(token: RefToken, sourceFile: string): { file: string; range: Range } | undefined {
+	private async targetFor(
+		token: RefToken,
+		sourceFile: string
+	): Promise<{ file: string; range: Range } | undefined> {
 		return token.kind === 'definition'
 			? this.definitionTarget(token.rawPath)
 			: this.resolvedTarget(token, sourceFile);
 	}
 
-	private definitionTarget(rawPath: string): { file: string; range: Range } | undefined {
-		if (this.index.workspaceIndex.definitionCandidateCount(rawPath) > 1) {
+	private async definitionTarget(rawPath: string): Promise<{ file: string; range: Range } | undefined> {
+		if ((await this.index.definitionCandidateCountAsync(rawPath)) > 1) {
 			return undefined;
 		}
-		const definition = this.index.workspaceIndex.definitionEntry(rawPath);
+		const definition = await this.index.definitionEntryAsync(rawPath);
 		return definition === undefined ? undefined : { file: definition.file, range: definition.range };
 	}
 
-	private resolvedTarget(
+	private async resolvedTarget(
 		token: RefToken,
 		sourceFile: string
-	): { file: string; range: Range } | undefined {
-		const resolution = this.index.resolveTarget(token.rawPath, token.dest, sourceFile);
-		return resolution.ok && resolution.copies.length === 1
+	): Promise<{ file: string; range: Range } | undefined> {
+		const resolution = await this.index.resolveTargetAsync(token.rawPath, token.dest, sourceFile);
+		return resolution !== undefined && resolution.ok && resolution.copies.length === 1
 			? { file: resolution.element.file, range: resolution.element.range }
 			: undefined;
 	}
@@ -387,14 +403,14 @@ class TextFeatures
 	}
 
 	private rangeFor(file: string, range: Range): vscode.Range {
-		const lineStarts = this.index.workspaceIndex.file(file)?.lineStarts;
+		const lineStarts = this.index.lineStartsFor(file);
 		const start = positionAt(lineStarts, range.start);
 		const end = positionAt(lineStarts, range.end);
 		return new vscode.Range(start.line, start.character, end.line, end.character);
 	}
 
 	private uriWithLine(file: string, offset: number): vscode.Uri {
-		const lineStarts = this.index.workspaceIndex.file(file)?.lineStarts;
+		const lineStarts = this.index.lineStartsFor(file);
 		const position = positionAt(lineStarts, offset);
 		return vscode.Uri.parse(file).with({ fragment: `L${position.line + 1}` });
 	}
@@ -412,25 +428,25 @@ class TextFeatures
 			this.cache.set(key, existing);
 			return existing;
 		}
-		const next = this.scan(document, key);
+		const next = this.scan(document);
 		this.store(key, next);
 		return next;
 	}
 
-	private scan(document: vscode.TextDocument, key: string): CachedDocument {
+	private scan(document: vscode.TextDocument): CachedDocument {
 		const text = document.getText();
 		const settings = indexSettings();
 		if (text.length > settings.maxBytes) {
 			return { version: document.version, oversized: true };
 		}
-		return this.scanContent(document, key, text);
+		return this.scanContent(document, text);
 	}
 
-	private scanContent(document: vscode.TextDocument, key: string, text: string): CachedDocument {
+	private scanContent(document: vscode.TextDocument, text: string): CachedDocument {
 		const ecuc = isEcucValues(text, document.uri.fsPath);
 		return ecuc
 			? { version: document.version, model: scanEcucValues(text) }
-			: { version: document.version, file: buildFileIndex(key, text) };
+			: { version: document.version };
 	}
 
 	private store(key: string, next: CachedDocument): void {
@@ -450,12 +466,17 @@ class TextFeatures
 		this.cache.delete(uri);
 	}
 
-	private fileIndex(document: vscode.TextDocument): FileIndex {
-		return buildFileIndex(document.uri.toString(), document.getText());
+	/** The engine's projection of the document; the engine owns parsing. */
+	private async fileIndex(document: vscode.TextDocument): Promise<FileIndex> {
+		return this.index.fileIndexAsync(document.uri, document.getText());
 	}
 }
 
 /** A definition whose own range contains `offset` (definition files). */
+function elementPath(element: { path?: string }, fallback: string): string {
+	return element.path ?? fallback;
+}
+
 function definitionAt(file: FileIndex, offset: number): IndexDefinition | undefined {
 	let best: IndexDefinition | undefined;
 	for (const definition of file.definitions) {

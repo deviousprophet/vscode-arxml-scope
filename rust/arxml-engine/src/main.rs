@@ -20,15 +20,17 @@ use arxml_core::diff::patch::{patch_between, AppliedEdit, PatchOutcome, PatchSid
 use arxml_core::diff::{
     build_diff_document, DiffDocument, DiffHeader, DiffOptions, DiffSide, FileLabel,
 };
-use arxml_core::ecuc::{edit, project_index, Document, RowOptions};
+use arxml_core::ecuc::{edit, project_index, Document, Row, RowOptions};
 use arxml_core::index::{
-    resolve_definition, DefinitionUser, FileIndex, IndexElement, IndexReference, WorkspaceIndex,
+    resolve_definition, DefinitionUser, ElementRefusal, ElementResolution, FileIndex, IndexElement,
+    IndexReference, WorkspaceIndex,
 };
 use arxml_core::search::{plan_replace, search_diff, search_rows, ReplaceRequest, SearchOptions};
 use serde_json::{json, Value};
 
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 const ROWS_PER_CHUNK: usize = 4000;
+const SNAPSHOT_FILES_PER_CHUNK: usize = 8;
 const MAX_DOCUMENT: usize = 512 * 1024 * 1024;
 
 struct Frame {
@@ -38,7 +40,7 @@ struct Frame {
 
 /// A chunked document upload; the body is assembled before it is decoded as UTF-8.
 enum UploadKind {
-    Open { options: RowOptions },
+    Open { options: RowOptions, uri: String },
     Resync { doc_id: u32 },
 }
 
@@ -102,6 +104,37 @@ fn write_json<T: serde::Serialize>(out: &mut impl Write, id: u64, value: &T) -> 
     write_frame(out, &json!({"id": id, "ok": true}), &body).map_err(|error| error.to_string())
 }
 
+/// Writes a JSON array split over several frames so a large snapshot stays under
+/// the frame limit. An empty array is still one chunk.
+fn write_chunked_json<T: serde::Serialize>(
+    out: &mut impl Write,
+    id: u64,
+    items: &[T],
+    per_chunk: usize,
+) -> Result<(), String> {
+    if items.is_empty() {
+        return write_frame(
+            out,
+            &json!({"id": id, "ok": true, "chunk": {"seq": 0, "last": true, "total": 0}}),
+            b"[]",
+        )
+        .map_err(|error| error.to_string());
+    }
+    let mut seq = 0usize;
+    for chunk in items.chunks(per_chunk) {
+        let last = seq + chunk.len() >= items.len();
+        let body = serde_json::to_vec(chunk).map_err(|error| error.to_string())?;
+        write_frame(
+            out,
+            &json!({"id": id, "ok": true, "chunk": {"seq": seq, "last": last, "total": items.len()}}),
+            &body,
+        )
+        .map_err(|error| error.to_string())?;
+        seq += chunk.len();
+    }
+    Ok(())
+}
+
 /// The document `diff.patch` measures against, plus the text lengths it saw.
 struct DiffBaseline {
     left_id: u32,
@@ -116,6 +149,7 @@ struct DiffBaseline {
 
 struct Engine {
     documents: HashMap<u32, Document>,
+    document_files: HashMap<u32, String>,
     uploads: HashMap<u32, Upload>,
     next_document: u32,
     next_upload: u32,
@@ -127,6 +161,7 @@ impl Engine {
     fn new() -> Self {
         Self {
             documents: HashMap::new(),
+            document_files: HashMap::new(),
             uploads: HashMap::new(),
             next_document: 1,
             next_upload: 1,
@@ -193,6 +228,24 @@ fn main() {
     }
 }
 
+/// A follow refusal in the same words the host uses; never leaks the enum.
+fn follow_refusal_message(
+    raw_path: &str,
+    reason: ElementRefusal,
+    actual_kind: Option<String>,
+) -> String {
+    match reason {
+        ElementRefusal::Absent => format!("No workspace target for \"{raw_path}\"."),
+        ElementRefusal::Ambiguous => {
+            format!("Target \"{raw_path}\" is ambiguous; no file was opened.")
+        }
+        ElementRefusal::DestMismatch => format!(
+            "Target \"{raw_path}\" is a {}, not the type the reference expects.",
+            actual_kind.unwrap_or_else(|| "different kind".to_string())
+        ),
+    }
+}
+
 /// The error envelope, with a machine code for the failures a client can act on.
 fn failure_frame(id: u64, error: String) -> Value {
     if let Some(reason) = error.strip_prefix("invalid_regex: ") {
@@ -244,12 +297,16 @@ impl Engine {
             "doc.close" => {
                 let document = header.get("docId").and_then(Value::as_u64).unwrap_or(0) as u32;
                 self.documents.remove(&document);
+                self.document_files.remove(&document);
                 write_frame(&mut out, &json!({"id": id, "ok": true}), &[])
                     .map_err(|error| error.to_string())
             }
             "doc.rows" => self.rows(id, &mut out, header),
             "doc.index" => self.index(id, &mut out, header),
             "index.file" => self.index_file(id, &mut out, header, body),
+            "index.load" => self.workspace_load(id, &mut out, header, body),
+            "index.loadMany" => self.workspace_load_many(id, &mut out, header, body),
+            "index.snapshot" => self.workspace_snapshot(id, &mut out),
             "index.replaceAll" => self.workspace_replace_all(id, &mut out, body),
             "index.upsert" => self.workspace_upsert(id, &mut out, body),
             "index.remove" => self.workspace_remove(id, &mut out, header),
@@ -290,7 +347,12 @@ impl Engine {
     ) -> Result<(), String> {
         let text = String::from_utf8(body.to_vec()).map_err(|_| "document body is not UTF-8")?;
         let options = row_options(header)?;
-        self.store_document(id, out, text, options)
+        let uri = header
+            .get("uri")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        self.store_document(id, out, text, options, Some(uri))
     }
 
     /// Creates the document and answers the same envelope for both open paths.
@@ -300,9 +362,13 @@ impl Engine {
         out: &mut impl Write,
         text: String,
         options: RowOptions,
+        uri: Option<String>,
     ) -> Result<(), String> {
         let document_id = self.next_document;
         self.next_document += 1;
+        if let Some(uri) = uri {
+            self.document_files.insert(document_id, uri);
+        }
         let document = Document::with_options(text, options);
         let (modules, containers, parameters) = document.counts();
         let response = json!({
@@ -334,8 +400,14 @@ impl Engine {
     }
 
     fn open_begin(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {
+        let uri = header
+            .get("uri")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
         let upload_id = self.start_upload(UploadKind::Open {
             options: row_options(header)?,
+            uri,
         });
         write_frame(
             out,
@@ -413,11 +485,11 @@ impl Engine {
         let Some(upload) = self.uploads.remove(&upload_id) else {
             return Err("unknown upload".to_string());
         };
-        let UploadKind::Open { options } = upload.kind else {
+        let UploadKind::Open { options, uri } = upload.kind else {
             return Err("upload is not a document open".to_string());
         };
         let text = String::from_utf8(upload.bytes).map_err(|_| "document body is not UTF-8")?;
-        self.store_document(id, out, text, options)
+        self.store_document(id, out, text, options, Some(uri))
     }
 
     fn resync_end(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {
@@ -454,12 +526,16 @@ impl Engine {
             .transpose()
             .map_err(|error| error.to_string())?
             .unwrap_or_default();
-        let document = self
-            .documents
-            .get_mut(&document_id)
-            .ok_or("unknown document")?;
-        document.set_options(options);
-        let rows = document.rows();
+        let file = self.document_files.get(&document_id).cloned();
+        let mut rows = {
+            let document = self
+                .documents
+                .get_mut(&document_id)
+                .ok_or("unknown document")?;
+            document.set_options(options);
+            document.rows().to_vec()
+        };
+        self.annotate_rows(file.as_deref(), &mut rows);
         let total = rows.len();
         if total == 0 {
             return write_frame(
@@ -509,6 +585,111 @@ impl Engine {
         write_json(out, id, &index)
     }
 
+    /// Parses one supplied document into the workspace and answers its projection.
+    fn workspace_load(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+        body: &[u8],
+    ) -> Result<(), String> {
+        let uri = header
+            .get("uri")
+            .and_then(Value::as_str)
+            .ok_or("uri is required")?
+            .to_string();
+        let text = std::str::from_utf8(body).map_err(|_| "index body is not UTF-8")?;
+        self.workspace.upsert_text(&uri, text);
+        let file = self
+            .workspace
+            .file(&uri)
+            .ok_or("workspace load did not produce a file")?;
+        write_json(out, id, &file)
+    }
+
+    /// Bulk-loads supplied texts, optionally replacing the workspace first, and
+    /// answers each batch's `FileIndex` projection.
+    fn workspace_load_many(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+        body: &[u8],
+    ) -> Result<(), String> {
+        #[derive(serde::Deserialize)]
+        struct SuppliedFile {
+            uri: String,
+            text: String,
+        }
+        let files: Vec<SuppliedFile> = serde_json::from_slice(body)
+            .map_err(|error| format!("workspace texts are not valid JSON: {error}"))?;
+        let reset = header
+            .get("reset")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if reset {
+            self.workspace.clear();
+        }
+        let mut loaded = Vec::with_capacity(files.len());
+        for file in files {
+            self.workspace.upsert_text(&file.uri, &file.text);
+            if let Some(index) = self.workspace.file(&file.uri) {
+                loaded.push(index);
+            }
+        }
+        write_chunked_json(out, id, &loaded, SNAPSHOT_FILES_PER_CHUNK)
+    }
+
+    /// The workspace as `FileIndex[]`; a read-only projection for validation.
+    fn workspace_snapshot(&mut self, id: u64, out: &mut impl Write) -> Result<(), String> {
+        let files: Vec<FileIndex> = self
+            .workspace
+            .file_list()
+            .into_iter()
+            .filter_map(|uri| self.workspace.file(uri))
+            .collect();
+        write_chunked_json(out, id, &files, SNAPSHOT_FILES_PER_CHUNK)
+    }
+
+    /// Fills the workspace-index fields the host used to add after row building.
+    fn annotate_rows(&mut self, file: Option<&str>, rows: &mut [Row]) {
+        for row in rows {
+            if !row.definition_ref.is_empty() {
+                if let Some(info) = resolve_definition(&mut self.workspace, &row.definition_ref) {
+                    row.definition = Some(info);
+                } else {
+                    let count = self
+                        .workspace
+                        .definition_candidate_count(&row.definition_ref);
+                    if count >= 2 {
+                        row.definition_count = Some(count);
+                    }
+                }
+            }
+            if row.kind != "reference" || row.followable != Some(false) {
+                continue;
+            }
+            let Some(target) = row.target.as_deref().filter(|target| !target.is_empty()) else {
+                continue;
+            };
+            match self
+                .workspace
+                .resolve_target(target, row.target_dest.as_deref(), file)
+            {
+                ElementResolution::Found { .. } => {
+                    row.followable = Some(true);
+                }
+                ElementResolution::Refused {
+                    reason,
+                    actual_kind,
+                    ..
+                } => {
+                    row.follow_reason = Some(follow_refusal_message(target, reason, actual_kind));
+                }
+            }
+        }
+    }
+
     fn workspace_replace_all(
         &mut self,
         id: u64,
@@ -552,12 +733,7 @@ impl Engine {
     }
 
     fn workspace_file_list(&mut self, id: u64, out: &mut impl Write) -> Result<(), String> {
-        let files: Vec<&str> = self
-            .workspace
-            .file_list()
-            .into_iter()
-            .map(|file| file.uri.as_str())
-            .collect();
+        let files: Vec<&str> = self.workspace.file_list().into_iter().collect();
         write_json(out, id, &files)
     }
 
@@ -747,8 +923,10 @@ impl Engine {
             changes.push((start, end, text));
         }
         changes.sort_by_key(|change| std::cmp::Reverse(change.0));
-        let patch = document.apply_changes(&changes);
+        let file = self.document_files.get(&document_id).cloned();
+        let mut patch = document.apply_changes(&changes);
         let (modules, containers, parameters) = document.counts();
+        self.annotate_rows(file.as_deref(), &mut patch.rows);
         let body = serde_json::to_vec(&patch).map_err(|error| error.to_string())?;
         let response = json!({
             "id": id,
@@ -1184,6 +1362,134 @@ mod tests {
         Engine::new()
     }
 
+    /// Parses the engine's framed output into `(header, body)` pairs.
+    fn frames(bytes: &[u8]) -> Vec<(Value, Vec<u8>)> {
+        let mut rest = bytes;
+        let mut frames = Vec::new();
+        while rest.len() >= 6 {
+            let payload = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
+            let frame = &rest[4..4 + payload];
+            let header_len = u16::from_le_bytes(frame[..2].try_into().unwrap()) as usize;
+            let header: Value = serde_json::from_slice(&frame[2..2 + header_len]).unwrap();
+            frames.push((header, frame[2 + header_len..].to_vec()));
+            rest = &rest[4 + payload..];
+        }
+        frames
+    }
+
+    fn row_bodies(bytes: &[u8]) -> Vec<Value> {
+        frames(bytes)
+            .into_iter()
+            .flat_map(|(_, body)| serde_json::from_slice::<Vec<Value>>(&body).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn load_parses_text_and_snapshot_returns_the_projection() {
+        let mut engine = engine();
+        let uri = "file:///synthetic.arxml";
+        let text = include_str!("../../../examples/synthetic-ecuc.arxml");
+        let mut out = Vec::new();
+        engine
+            .workspace_load(1, &mut out, &json!({"uri": uri}), text.as_bytes())
+            .unwrap();
+        let loaded: FileIndex = serde_json::from_slice(&frames(&out)[0].1).unwrap();
+        assert_eq!(loaded.uri, uri);
+        assert!(!loaded.elements.is_empty());
+
+        let mut snapshot_out = Vec::new();
+        engine.workspace_snapshot(2, &mut snapshot_out).unwrap();
+        let files: Vec<FileIndex> = frames(&snapshot_out)
+            .into_iter()
+            .flat_map(|(_, body)| serde_json::from_slice::<Vec<FileIndex>>(&body).unwrap())
+            .collect();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].uri, uri);
+    }
+
+    #[test]
+    fn load_many_resets_once_then_keeps_the_accumulated_workspace() {
+        let mut engine = engine();
+        let text = include_str!("../../../examples/synthetic-ecuc.arxml");
+        let mut out = Vec::new();
+        let reset =
+            serde_json::to_vec(&vec![json!({"uri": "file:///a.arxml", "text": text})]).unwrap();
+        engine
+            .workspace_load_many(1, &mut out, &json!({"reset": true}), &reset)
+            .unwrap();
+        let mut out = Vec::new();
+        let next =
+            serde_json::to_vec(&vec![json!({"uri": "file:///b.arxml", "text": text})]).unwrap();
+        engine
+            .workspace_load_many(2, &mut out, &json!({"reset": false}), &next)
+            .unwrap();
+        assert_eq!(engine.workspace.size(), 2);
+    }
+
+    #[test]
+    fn rows_annotate_definition_metadata_from_the_engine_workspace() {
+        let mut engine = engine();
+        let defs = "file:///synthetic-module-def.arxml";
+        let values = "file:///synthetic-ecuc.arxml";
+        let defs_text = include_str!("../../../examples/synthetic-module-def.arxml");
+        let values_text = include_str!("../../../examples/synthetic-ecuc.arxml");
+        engine.workspace.upsert_text(defs, defs_text);
+        engine.workspace.upsert_text(values, values_text);
+        let mut out = Vec::new();
+        engine
+            .store_document(
+                1,
+                &mut out,
+                values_text.to_string(),
+                RowOptions::default(),
+                Some(values.to_string()),
+            )
+            .unwrap();
+        let mut rows_out = Vec::new();
+        engine
+            .rows(
+                2,
+                &mut rows_out,
+                &json!({"docId": 1, "options": {"sort": "all"}}),
+            )
+            .unwrap();
+        let rows = row_bodies(&rows_out);
+        assert!(!rows.is_empty());
+        assert!(
+            rows.iter().any(|row| row["definition"].is_object()),
+            "at least one row resolves its DEFINITION-REF in the engine workspace"
+        );
+    }
+
+    #[test]
+    fn update_patches_keep_engine_definition_metadata() {
+        let mut engine = engine();
+        let defs = "file:///synthetic-module-def.arxml";
+        let values = "file:///synthetic-ecuc.arxml";
+        let defs_text = include_str!("../../../examples/synthetic-module-def.arxml");
+        let values_text = include_str!("../../../examples/synthetic-ecuc.arxml");
+        engine.workspace.upsert_text(defs, defs_text);
+        engine.workspace.upsert_text(values, values_text);
+        let mut out = Vec::new();
+        engine
+            .store_document(
+                1,
+                &mut out,
+                values_text.to_string(),
+                RowOptions::default(),
+                Some(values.to_string()),
+            )
+            .unwrap();
+        // A changed row is annotated through the same helper as the full store.
+        let mut rows = vec![Row {
+            kind: "module".to_string(),
+            definition_ref: "/Synthetic/SampleModuleDef".to_string(),
+            ..Default::default()
+        }];
+        engine.annotate_rows(Some(values), &mut rows);
+        assert!(rows[0].definition.is_some());
+    }
+
     #[test]
     fn too_large_errors_carry_a_code() {
         let frame = failure_frame(7, "document exceeds the 512 MiB cap".to_string());
@@ -1249,7 +1555,7 @@ mod tests {
         let mut engine = engine();
         let mut out = Vec::new();
         engine
-            .store_document(1, &mut out, "old".to_string(), RowOptions::default())
+            .store_document(1, &mut out, "old".to_string(), RowOptions::default(), None)
             .unwrap();
         engine
             .resync_begin(2, &mut out, &json!({"docId": 1}))

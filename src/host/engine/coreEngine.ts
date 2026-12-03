@@ -18,15 +18,15 @@ import type {
 	ReplaceResult
 } from '../../core/searchModel';
 import type { EcucRow } from '../../core/ecuc/renderRows';
-import type { DefinitionInfo } from '../../core/index/definitions';
 import type {
+	DefinitionInfo,
 	FileIndex,
 	IndexDefinition,
 	IndexElement,
 	IndexReference,
 	IndexStats
 } from '../../core/index/indexModel';
-import type { ElementResolution } from '../../core/index/workspaceIndex';
+import type { ElementResolution } from '../../core/index/workspaceView';
 import { EXPECTED_PROTOCOL, EngineError, type EngineClient } from './engineClient';
 import type { EngineHealth, EngineStateListener } from './engineHealth';
 
@@ -149,14 +149,23 @@ export interface CoreEngine {
 	planEdit(docId: number, request: EngineEditRequest): Promise<EngineEditPlan>;
 	/** Applies text changes; `patch` is absent when the answer was not a row patch. */
 	updateDocument(docId: number, edits: readonly EngineTextChange[]): Promise<EngineRowPatch | undefined>;
+	/** The document's full row store, with definition metadata from the engine workspace. */
+	documentRows(docId: number, options: EngineRowOptions): Promise<EcucRow[]>;
 	/** The workspace-index projection for an open document, built without re-reading XML. */
 	indexProjection?(docId: number, file: string): Promise<FileIndex>;
 	/** The projection for an open document selected by its URI. */
 	projectionFor?(uri: string): Promise<FileIndex | undefined>;
-	/** Replaces the engine's workspace index with a full snapshot. */
-	replaceWorkspace(files: readonly FileIndex[]): Promise<void>;
-	/** Adds or replaces one file's contribution in the engine's workspace index. */
-	upsertWorkspace(file: FileIndex): Promise<void>;
+	/** Parses one supplied text and answers its engine projection. */
+	loadWorkspace(uri: string, text: string): Promise<FileIndex>;
+	/** Parses one text without changing the engine workspace index. */
+	parseWorkspaceFile(uri: string, text: string): Promise<FileIndex>;
+	/** Parses one batch of supplied texts; `reset` clears the workspace first. */
+	loadWorkspaceMany(
+		files: readonly { uri: string; text: string }[],
+		reset: boolean
+	): Promise<FileIndex[]>;
+	/** The engine workspace as a read-only `FileIndex[]` projection. */
+	workspaceSnapshot(): Promise<FileIndex[]>;
 	/** Removes one file's contribution from the engine's workspace index. */
 	removeWorkspace(uri: string): Promise<void>;
 	/** The engine's workspace statistics. */
@@ -338,15 +347,34 @@ export function createEngine(client: EngineClient, version: string): CoreEngine 
 			}
 			return parseJson<EngineRowPatch>(updated);
 		},
+		documentRows: async (docId, options) => {
+			const chunks = await client.requestStream('doc.rows', { docId, options }, undefined, 60_000);
+			return chunks.flatMap((chunk) => parseJson<EcucRow[]>(chunk));
+		},
 		indexProjection: async (docId, file) => {
 			const projected = await client.request('doc.index', { docId, file });
 			return parseJson<FileIndex>(projected);
 		},
-		replaceWorkspace: async (files) => {
-			await client.request('index.replaceAll', {}, JSON.stringify(files), 120_000);
+		loadWorkspace: async (uri, text) => {
+			const loaded = await client.request('index.load', { uri }, text, 60_000);
+			return parseJson<FileIndex>(loaded);
 		},
-		upsertWorkspace: async (file) => {
-			await client.request('index.upsert', {}, JSON.stringify(file), 60_000);
+		parseWorkspaceFile: async (uri, text) => {
+			const parsed = await client.request('index.file', { uri }, text, 60_000);
+			return parseJson<FileIndex>(parsed);
+		},
+		loadWorkspaceMany: async (files, reset) => {
+			const chunks = await client.requestStream(
+				'index.loadMany',
+				{ reset },
+				JSON.stringify(files),
+				120_000
+			);
+			return chunks.flatMap((chunk) => parseJson<FileIndex[]>(chunk));
+		},
+		workspaceSnapshot: async () => {
+			const chunks = await client.requestStream('index.snapshot', {}, undefined, 120_000);
+			return chunks.flatMap((chunk) => parseJson<FileIndex[]>(chunk));
 		},
 		removeWorkspace: async (uri) => {
 			await client.request('index.remove', { uri });

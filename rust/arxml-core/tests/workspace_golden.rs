@@ -206,7 +206,7 @@ fn answer(index: &mut WorkspaceIndex, query: &Query) -> Value {
             index
                 .file_list()
                 .into_iter()
-                .map(|file| Value::String(file.uri.clone()))
+                .map(|uri| Value::String(uri.to_owned()))
                 .collect(),
         ),
         Query::PackageSources { .. } => {

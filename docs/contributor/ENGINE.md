@@ -14,8 +14,9 @@ Rust crate layout live in [`rust/README.md`](../../rust/README.md); the host ses
 There is no TypeScript fallback for the document core and no engine setting. Activation fails when the
 engine is missing, unsupported or speaks another protocol. (A panel that cannot open an engine handle
 can stay on the host-side TypeScript row path for that session; that is a degraded panel, not a second
-core.) The workspace index is the transitional exception: the in-process index remains the parity
-oracle and fallback until `npm run parity:index` retires it.
+core.) The engine also owns the workspace index: parsing, the workspace store, definitions, the
+reverse map and navigation. `IndexService` keeps only the indexed URIs and the change bookkeeping;
+validation consumes a read-only snapshot projection. There is no in-process index fallback.
 
 ## Lifecycle
 

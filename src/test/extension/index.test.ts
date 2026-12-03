@@ -190,6 +190,7 @@ suite('workspace index (extension)', function () {
 		const config = vscode.workspace.getConfiguration('arxmlScope.index');
 		await config.update('enabled', false, vscode.ConfigurationTarget.Workspace);
 		await waitFor('the disabled index to clear', () => extension.indexStats().files === 0);
+		await waitFor('the disabled status to clear', () => extension.statusBarText() === '');
 		assert.strictEqual(extension.statusBarText(), '');
 
 		await config.update('enabled', true, vscode.ConfigurationTarget.Workspace);

@@ -9,7 +9,7 @@
 import './detailsEditor.css';
 import { inspectorElement } from '../../render/dom';
 import type { EditorProviderToWebview } from '../../../webviewProtocol';
-import type { DefinitionInfo } from '../../../core/index/definitions';
+import type { DefinitionInfo } from '../../../core/index/indexModel';
 import { getSidebarState, showSidebarSection, showSidebarTab } from '../sidebar/sidebar';
 
 /**
@@ -31,7 +31,7 @@ export function detailsInputAllowed(type: string, data: string): boolean {
 	return true;
 }
 
-export interface DetailsEditorHost {
+interface DetailsEditorHost {
 	getRow(id: string): any;
 	getSelectedId(): string | undefined;
 	isDetailsTab(): boolean;
@@ -62,7 +62,7 @@ interface DetailsEdit {
 }
 
 /** A local draft the shared editor model already holds for a container row. */
-export interface DetailsContainerDraft {
+interface DetailsContainerDraft {
 	shortName?: string;
 	definitionRef?: string;
 }
@@ -122,7 +122,7 @@ export function setDetailsEditorHost(host: DetailsEditorHost): void {
 	detailsEditorHost = host || detailsEditorHost;
 }
 
-export interface DetailsEditorHostBase {
+interface DetailsEditorHostBase {
 	getRow(id: string): any;
 	getSelectedId(): string | undefined;
 	isDetailsTab(): boolean;

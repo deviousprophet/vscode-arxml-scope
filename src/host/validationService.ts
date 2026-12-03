@@ -3,7 +3,9 @@
  * editor. The rule engine is pure; this module owns only VS Code effects.
  */
 import * as vscode from 'vscode';
-import type { IndexSubscription } from '../core/index/workspaceIndex';
+import type { FileIndex } from '../core/index/indexModel';
+import { createWorkspaceView } from '../core/index/workspaceView';
+import type { IndexSubscription } from '../core/index/workspaceView';
 import { positionAt } from '../core/validation/position';
 import { DEFAULT_SEVERITIES, normalizeSeverities } from '../core/validation/types';
 import type { CrossFileMode, DiagnosticRelated, EcucDiagnostic, SeveritySettings } from '../core/validation/types';
@@ -112,6 +114,8 @@ export class ValidationService implements vscode.Disposable {
 	private readonly configuration: vscode.Disposable;
 	private timer?: ReturnType<typeof setTimeout>;
 	private runToken = 0;
+	/** Line starts from the validation snapshot, so ranges never query the live index. */
+	private lineStarts = new Map<string, readonly number[] | undefined>();
 
 	constructor(private readonly index: IndexService) {
 		this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
@@ -135,6 +139,29 @@ export class ValidationService implements vscode.Disposable {
 		void this.run();
 	}
 
+	private isCurrent(token: number): boolean {
+		return token === this.runToken;
+	}
+
+	private clearIfCurrent(token: number): void {
+		if (this.isCurrent(token)) {
+			this.collection.clear();
+		}
+	}
+
+	private hideIfCurrent(token: number): void {
+		if (this.isCurrent(token)) {
+			this.status.hide();
+		}
+	}
+
+	private async publishDiagnostics(token: number): Promise<void> {
+		const diagnostics = await this.collectDiagnostics(token);
+		if (diagnostics !== undefined) {
+			this.publish(diagnostics);
+		}
+	}
+
 	private async run(): Promise<void> {
 		const token = ++this.runToken;
 		if (!validationEnabled()) {
@@ -144,30 +171,55 @@ export class ValidationService implements vscode.Disposable {
 		}
 		this.status.show();
 		try {
-			const diagnostics = await this.collectDiagnostics(token);
-			if (diagnostics !== undefined) {
-				this.publish(diagnostics);
-			}
+			await this.publishDiagnostics(token);
+		} catch {
+			// The engine is the only index owner: when it cannot answer there is no
+			// validation result to publish, and no stale snapshot to reuse.
+			this.clearIfCurrent(token);
 		} finally {
-			if (token === this.runToken) {
-				this.status.hide();
+			this.hideIfCurrent(token);
+		}
+	}
+
+	/** Waits one macrotask, then reports whether this run is still current. */
+	private async nextSliceCurrent(token: number): Promise<boolean> {
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		return this.isCurrent(token);
+	}
+
+	/** The engine snapshot for this run, or nothing when a newer run replaced it. */
+	private async currentSnapshot(token: number): Promise<readonly FileIndex[] | undefined> {
+		const files = await this.index.snapshotAsync();
+		return this.isCurrent(token) ? files : undefined;
+	}
+
+	private async advanceSlices(
+		iterator: Generator<void, EcucDiagnostic[], void>,
+		token: number
+	): Promise<EcucDiagnostic[] | undefined> {
+		for (;;) {
+			const step = iterator.next();
+			if (step.done) {
+				return this.finishedDiagnostics(token, step.value);
+			}
+			if (!(await this.nextSliceCurrent(token))) {
+				return undefined;
 			}
 		}
 	}
 
 	/** Pulls one slice per macrotask so the extension host stays responsive. */
 	private async collectDiagnostics(token: number): Promise<EcucDiagnostic[] | undefined> {
-		const iterator = validateWorkspaceSlices(this.index.workspaceIndex, validationSeverities(), crossFileRules());
-		while (true) {
-			const step = iterator.next();
-			if (step.done) {
-				return this.finishedDiagnostics(token, step.value);
-			}
-			await new Promise<void>((resolve) => setImmediate(resolve));
-			if (token !== this.runToken) {
-				return undefined;
-			}
+		const files = await this.currentSnapshot(token);
+		if (files === undefined) {
+			return undefined;
 		}
+		const snapshot = createWorkspaceView(files);
+		this.lineStarts = new Map(files.map((file: FileIndex) => [file.uri, file.lineStarts]));
+		return this.advanceSlices(
+			validateWorkspaceSlices(snapshot, validationSeverities(), crossFileRules()),
+			token
+		);
 	}
 
 	/** The last slice is only published when no later run superseded this one. */
@@ -212,16 +264,16 @@ export class ValidationService implements vscode.Disposable {
 	}
 
 	private diagnosticRange(diagnostic: EcucDiagnostic): vscode.Range {
-		const file = this.index.workspaceIndex.file(diagnostic.file);
-		const start = positionAt(file?.lineStarts, diagnostic.range.start);
-		const end = positionAt(file?.lineStarts, diagnostic.range.end);
+		const lineStarts = this.lineStarts.get(diagnostic.file);
+		const start = positionAt(lineStarts, diagnostic.range.start);
+		const end = positionAt(lineStarts, diagnostic.range.end);
 		return new vscode.Range(start.line, start.character, end.line, end.character);
 	}
 
 	private relatedInformation(related: DiagnosticRelated): vscode.DiagnosticRelatedInformation {
-		const relatedFile = this.index.workspaceIndex.file(related.file);
-		const relatedStart = positionAt(relatedFile?.lineStarts, related.range.start);
-		const relatedEnd = positionAt(relatedFile?.lineStarts, related.range.end);
+		const relatedStarts = this.lineStarts.get(related.file);
+		const relatedStart = positionAt(relatedStarts, related.range.start);
+		const relatedEnd = positionAt(relatedStarts, related.range.end);
 		return new vscode.DiagnosticRelatedInformation(
 			new vscode.Location(
 				vscode.Uri.parse(related.file),
@@ -240,8 +292,7 @@ export class ValidationService implements vscode.Disposable {
 	}
 
 	private hiddenSummary(file: string, count: number): vscode.Diagnostic {
-		const entry = this.index.workspaceIndex.file(file);
-		const point = positionAt(entry?.lineStarts, 0);
+		const point = positionAt(this.lineStarts.get(file), 0);
 		const summary = new vscode.Diagnostic(
 			new vscode.Range(point.line, point.character, point.line, point.character),
 			hiddenSummaryText(count),

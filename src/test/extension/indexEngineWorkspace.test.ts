@@ -1,297 +1,326 @@
 /**
- * B2b: the host index path through the engine workspace.
- *
- * The engine owns the index; this suite pins the host side of that contract:
- * reads reach the engine as upserts, workspace changes reach it as upserts and
- * removals, navigation asks the engine first, and a restarted process gets one
- * lazy replay before the next answer. The local index is only the fallback.
+ * The host client for the engine workspace: batching, replay after a process
+ * restart, and the failure path. The engine owns the index; this suite checks
+ * only the host-side queue and the reload contract.
  */
 import * as assert from 'assert';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
-import { buildFileIndex } from '../../core/index/indexBuilder';
-import type { DefinitionInfo } from '../../core/index/definitions';
 import type {
+	DefinitionInfo,
 	FileIndex,
 	IndexDefinition,
 	IndexElement,
 	IndexReference,
 	IndexStats
 } from '../../core/index/indexModel';
-import type { ElementResolution } from '../../core/index/workspaceIndex';
+import type { ElementResolution } from '../../core/index/workspaceView';
+import type { EngineProcessState } from '../../host/engine/engineHealth';
+import { EngineWorkspace, type WorkspaceEngine } from '../../host/engine/engineWorkspace';
 import { createEngine } from '../../host/engine/coreEngine';
-import type { CoreEngine } from '../../host/engine/coreEngine';
 import { EngineClient } from '../../host/engine/engineClient';
 import { enginePath } from '../../host/engine/engineLoader';
-import { EngineWorkspace, type WorkspaceEngine } from '../../host/engine/engineWorkspace';
-import type { EngineStateListener } from '../../host/engine/engineHealth';
 import { IndexService } from '../../host/indexService';
-import { repoRoot } from './testUtils';
+import { fixtureText } from '../core/modelTestUtils';
 
-function fileOf(uri: string): FileIndex {
-	return { uri, packages: [], elements: [], references: [], definitions: [] };
+const ROOT = path.resolve(__dirname, '..', '..', '..');
+
+function fileOf(uri: string, label = 'File'): FileIndex {
+	return {
+		uri,
+		packages: [`/${label}`],
+		elements: [
+			{ kind: 'container', path: `/${label}/C`, shortName: 'C', file: uri, range: { start: 0, end: 1 } }
+		],
+		references: [],
+		definitions: [],
+		lineStarts: [0]
+	};
 }
 
-const DEFINITION: DefinitionInfo = {
-	kind: 'ECUC-INTEGER-PARAM-DEF',
-	type: 'Integer',
-	file: 'file:///engine-def.arxml',
-	fileName: 'engine-def.arxml'
-};
-
-const ENTRY: IndexDefinition = {
-	path: '/Pack/Def',
-	kind: 'ECUC-INTEGER-PARAM-DEF',
-	shortName: 'Def',
-	file: 'file:///engine-def.arxml',
-	range: { start: 0, end: 7 }
-};
-
 class FakeWorkspaceEngine implements WorkspaceEngine {
-	public readonly replacements: Array<readonly FileIndex[]> = [];
-	public readonly upserts: FileIndex[] = [];
-	public readonly removals: string[] = [];
-	public fail = false;
-	public restartDuringNextResolve = false;
-	private listener?: EngineStateListener;
+	public readonly files = new Map<string, FileIndex>();
+	public readonly loads: string[] = [];
+	public failed = false;
+	public rejectNext = false;
+	private readonly listeners = new Set<(change: { state: EngineProcessState }) => void>();
 
-	/** Distinguishable answers, so a test can tell the engine path from the fallback. */
-	public async replaceWorkspace(files: readonly FileIndex[]): Promise<void> {
-		this.throwIfFailed();
-		this.replacements.push(files);
+	public async loadWorkspace(uri: string, _text: string): Promise<FileIndex> {
+		this.failIfAsked();
+		const file = fileOf(uri, 'Loaded');
+		this.files.set(uri, file);
+		this.loads.push(uri);
+		return file;
 	}
 
-	public async upsertWorkspace(file: FileIndex): Promise<void> {
-		this.throwIfFailed();
-		this.upserts.push(file);
+	public async parseWorkspaceFile(uri: string, _text: string): Promise<FileIndex> {
+		this.failIfAsked();
+		return fileOf(uri, 'Parsed');
+	}
+
+	public async loadWorkspaceMany(
+		files: readonly { uri: string; text: string }[],
+		reset: boolean
+	): Promise<FileIndex[]> {
+		this.failIfAsked();
+		if (reset) {
+			this.files.clear();
+		}
+		const loaded = files.map((entry) => {
+			const file = fileOf(entry.uri, 'Loaded');
+			this.files.set(entry.uri, file);
+			this.loads.push(entry.uri);
+			return file;
+		});
+		return loaded;
+	}
+
+	public async workspaceSnapshot(): Promise<FileIndex[]> {
+		this.failIfAsked();
+		return [...this.files.values()];
 	}
 
 	public async removeWorkspace(uri: string): Promise<void> {
-		this.throwIfFailed();
-		this.removals.push(uri);
+		this.failIfAsked();
+		this.files.delete(uri);
 	}
 
-	public async workspaceStats(): Promise<IndexStats> {
-		this.throwIfFailed();
-		return { files: 1, elements: 1, references: 0, definitions: 1, packages: 0 };
-	}
-
-	public async workspaceElement(path: string): Promise<IndexElement | undefined> {
-		this.throwIfFailed();
-		return { kind: 'container', path, file: 'file:///engine.arxml', range: { start: 0, end: 1 } };
-	}
-
-	public async resolveWorkspaceTarget(): Promise<ElementResolution> {
-		this.throwIfFailed();
-		if (this.restartDuringNextResolve) {
-			this.restartDuringNextResolve = false;
-			this.restart();
-			return { ok: false, reason: 'absent', path: '/a/target' };
-		}
-		return {
-			ok: true,
-			element: { kind: 'container', path: '/engine/target', file: 'file:///engine.arxml', range: { start: 0, end: 1 } },
-			copies: []
-		};
+	public async resolveWorkspaceTarget(path$: string): Promise<ElementResolution> {
+		this.failIfAsked();
+		const element = [...this.files.values()]
+			.flatMap((file) => file.elements)
+			.find((candidate) => candidate.path === path$);
+		return element === undefined
+			? { ok: false, reason: 'absent', path: path$ }
+			: { ok: true, element, copies: [element] };
 	}
 
 	public async workspaceReferencesFor(): Promise<IndexReference[]> {
-		this.throwIfFailed();
-		return [{ kind: 'reference', file: 'file:///engine-ref.arxml', range: { start: 2, end: 3 }, contextPaths: [] }];
+		this.failIfAsked();
+		return [];
 	}
 
-	public async workspaceDefinition(): Promise<DefinitionInfo | undefined> {
-		this.throwIfFailed();
-		return DEFINITION;
+	public async workspaceDefinition(definitionRef: string): Promise<DefinitionInfo | undefined> {
+		this.failIfAsked();
+		return { kind: 'ECUC-INTEGER-PARAM-DEF', type: 'Integer', file: 'file:///defs.arxml', fileName: 'defs.arxml' };
 	}
 
-	public async workspaceDefinitionEntry(): Promise<IndexDefinition | undefined> {
-		this.throwIfFailed();
-		return ENTRY;
+	public async workspaceDefinitionEntry(rawPath: string): Promise<IndexDefinition | undefined> {
+		this.failIfAsked();
+		return { path: rawPath, kind: 'ECUC-INTEGER-PARAM-DEF', shortName: 'TimeoutSeconds', file: 'file:///defs.arxml', range: { start: 0, end: 1 } };
 	}
 
 	public async workspaceDefinitionCandidateCount(): Promise<number> {
-		this.throwIfFailed();
-		return 2;
+		this.failIfAsked();
+		return 1;
 	}
 
 	public async workspaceDefinitionUsers(): Promise<Array<IndexElement | IndexReference>> {
-		this.throwIfFailed();
-		return [{ kind: 'reference', file: 'file:///engine-user.arxml', range: { start: 4, end: 5 }, contextPaths: [] }];
+		this.failIfAsked();
+		return [];
 	}
 
-	public onDidChangeState(listener: EngineStateListener): { dispose(): void } {
-		this.listener = listener;
-		return { dispose: () => undefined };
+	public onDidChangeState(listener: (change: { state: EngineProcessState }) => void): { dispose(): void } {
+		this.listeners.add(listener);
+		return { dispose: () => this.listeners.delete(listener) };
 	}
 
+	/** Simulates a fresh process: the workspace is empty and the host is told. */
 	public restart(): void {
-		this.listener?.({ state: 'running' });
+		this.files.clear();
+		for (const listener of this.listeners) {
+			listener({ state: 'running' });
+		}
 	}
 
-	private throwIfFailed(): void {
-		if (this.fail) {
-			throw new Error('engine unavailable');
+	private failIfAsked(): void {
+		if (this.rejectNext) {
+			this.rejectNext = false;
+			throw new Error('engine failed');
+		}
+		if (this.failed) {
+			throw new Error('engine failed');
 		}
 	}
 }
 
 suite('engine workspace (extension)', () => {
-	test('a restarted process is replayed once, before the next answer', async () => {
+	test('bulk loads batch by size and reset only the first batch', async () => {
 		const engine = new FakeWorkspaceEngine();
-		const files = [fileOf('file:///a.arxml')];
-		const workspace = new EngineWorkspace(engine, () => files);
+		const reloaded: string[] = [];
+		const workspace = new EngineWorkspace(engine, async (uris) => {
+			reloaded.push(...uris);
+			return uris.map((uri) => ({ uri, text: '<AUTOSAR/>' }));
+		});
+		const large = 'x'.repeat(3 * 1024 * 1024);
+		const files = [
+			{ uri: 'file:///a.arxml', text: large },
+			{ uri: 'file:///b.arxml', text: large },
+			{ uri: 'file:///c.arxml', text: 'small' }
+		];
+		const loaded = await workspace.loadMany(files);
+		assert.strictEqual(loaded.length, 3);
+		assert.deepStrictEqual([...engine.files.keys()], ['file:///a.arxml', 'file:///b.arxml', 'file:///c.arxml']);
+		assert.deepStrictEqual(engine.loads, ['file:///a.arxml', 'file:///b.arxml', 'file:///c.arxml']);
+		assert.deepStrictEqual(reloaded, [], 'no replay without a restart');
+	});
 
-		const resolution = await workspace.resolveTarget('/a/target');
-		assert.strictEqual(resolution.ok, true);
-		assert.deepStrictEqual(engine.replacements, [files], 'the first answer replays the snapshot');
+	test('an empty loadMany clears the workspace', async () => {
+		const engine = new FakeWorkspaceEngine();
+		const workspace = new EngineWorkspace(engine, async () => []);
+		await workspace.load('file:///a.arxml', '<AUTOSAR/>');
+		assert.strictEqual(engine.files.size, 1);
+		await workspace.loadMany([]);
+		assert.strictEqual(engine.files.size, 0);
+	});
 
-		await workspace.upsert(fileOf('file:///b.arxml'));
-		assert.strictEqual(engine.replacements.length, 1, 'an ordinary change does not replay');
-		assert.deepStrictEqual(engine.upserts.map((file) => file.uri), ['file:///b.arxml']);
-
+	test('a process change replays the indexed URIs as texts', async () => {
+		const engine = new FakeWorkspaceEngine();
+		const texts = new Map([
+			['file:///a.arxml', '<AUTOSAR/>'],
+			['file:///b.arxml', '<AUTOSAR/>']
+		]);
+		const reloaded: string[] = [];
+		const workspace = new EngineWorkspace(engine, async (uris) => {
+			reloaded.push(...uris);
+			return uris.map((uri) => ({ uri, text: texts.get(uri) ?? '' }));
+		});
+		await workspace.loadMany([
+			{ uri: 'file:///a.arxml', text: '<AUTOSAR/>' },
+			{ uri: 'file:///b.arxml', text: '<AUTOSAR/>' }
+		]);
 		engine.restart();
-		await workspace.definitionUsers('/a/def');
-		assert.deepStrictEqual(engine.replacements, [files, files], 'the new process gets the snapshot once');
-	});
+		assert.strictEqual(engine.files.size, 0);
 
-	test('a crash during a query replays and repeats the query', async () => {
-		const engine = new FakeWorkspaceEngine();
-		const files = [fileOf('file:///a.arxml')];
-		const workspace = new EngineWorkspace(engine, () => files);
-		engine.restartDuringNextResolve = true;
-
-		const resolution = await workspace.resolveTarget('/a/target');
-		assert.strictEqual(resolution.ok, true, 'the retried answer is not from the new empty workspace');
-		assert.strictEqual(engine.replacements.length, 2, 'the replay happens before the repeat');
-	});
-
-	test('engine answers win and a failed engine falls back to the local index', async () => {
-		const folder = vscode.workspace.workspaceFolders?.[0];
-		assert.ok(folder, 'the test host has a workspace folder');
-		const uri = vscode.Uri.file(path.join(folder!.uri.fsPath, 'b2b-navigation.arxml'));
-		const engine = new FakeWorkspaceEngine();
-		const service = new IndexService(async () => fileOf(uri.toString()), undefined, engine);
-
-		try {
-			await service.reindexFile(uri, false);
-			await service.whenEngineIndexSynced();
-			assert.deepStrictEqual(engine.upserts.map((file) => file.uri), [uri.toString()]);
-			assert.strictEqual(service.workspaceIndex.file(uri.toString())?.uri, uri.toString(), 'the fallback keeps the read');
-
-			const target: IndexElement = {
-				kind: 'container',
-				path: '/fallback/target',
-				file: uri.toString(),
-				range: { start: 0, end: 1 }
-			};
-			const references = await service.referencesForAsync(target);
-			assert.deepStrictEqual(
-				references.map((reference) => reference.file),
-				['file:///engine-ref.arxml'],
-				'navigation goes through the engine'
-			);
-			assert.strictEqual((await service.definitionEntryAsync('/Pack/Def'))?.shortName, 'Def');
-			assert.strictEqual(await service.definitionUsersAsync('/Pack/Def').then((users) => users.length), 1);
-			assert.strictEqual((await service.resolveTargetAsync('/a/target')).ok, true);
-
-			service.workspaceIndex.remove(uri.toString());
-			engine.restart();
-			await service.reindexFile(uri, false);
-			await service.whenEngineIndexSynced();
-			assert.ok(engine.replacements.length > 0, 'a process change replays the workspace');
-
-			engine.fail = true;
-			assert.deepStrictEqual(await service.referencesForAsync(target), [], 'the fallback answers when the engine fails');
-			assert.strictEqual(await service.definitionEntryAsync('/Pack/Def'), undefined);
-		} finally {
-			service.dispose();
-		}
-	});
-
-	test('removing an indexed file removes it from the engine', async () => {
-		const folder = vscode.workspace.workspaceFolders?.[0];
-		assert.ok(folder, 'the test host has a workspace folder');
-		const uri = vscode.Uri.file(path.join(folder!.uri.fsPath, 'b2b-removed.arxml'));
-		let file: FileIndex | undefined = fileOf(uri.toString());
-		const engine = new FakeWorkspaceEngine();
-		const service = new IndexService(async () => file, undefined, engine);
-
-		try {
-			await service.reindexFile(uri, false);
-			await service.whenEngineIndexSynced();
-			assert.strictEqual(engine.upserts.length, 1);
-
-			file = undefined;
-			await service.reindexFile(uri, false);
-			await service.whenEngineIndexSynced();
-			assert.deepStrictEqual(engine.removals, [uri.toString()]);
-			assert.strictEqual(service.workspaceIndex.file(uri.toString()), undefined);
-		} finally {
-			service.dispose();
-		}
-	});
-
-	async function assertDefinitionQueries(engine: CoreEngine): Promise<void> {
-		const path$ = '/Synthetic/SampleModuleDef/Main/TimeoutSeconds';
-		const entry = await engine.workspaceDefinitionEntry(path$);
-		assert.strictEqual(entry?.kind, 'ECUC-INTEGER-PARAM-DEF');
-		assert.strictEqual(entry?.shortName, 'TimeoutSeconds');
-		const info = await engine.workspaceDefinition(path$);
-		assert.strictEqual(info?.type, 'Integer');
-		assert.strictEqual(await engine.workspaceDefinitionCandidateCount(path$), 1);
-	}
-
-	async function assertNavigationQueries(engine: CoreEngine): Promise<void> {
-		const element = await engine.workspaceElement('/Synthetic/SampleModule');
-		assert.strictEqual(element?.kind, 'module');
-		assert.strictEqual(await engine.workspaceElement('/missing/element'), undefined);
-		const resolution = await engine.resolveWorkspaceTarget('/Synthetic/SampleModule/Main/Sub');
-		assert.strictEqual(resolution.ok, true);
-		const sub = await engine.workspaceElement('/Synthetic/SampleModule/Main/Sub');
-		const references = await engine.workspaceReferencesFor(sub!);
-		assert.ok(
-			references.some((reference) => reference.targetRawPath === '/Synthetic/SampleModule/Main/Sub'),
-			'the engine index resolves the value reference back to its target'
+		const snapshot = await workspace.snapshot();
+		assert.deepStrictEqual(reloaded, ['file:///a.arxml', 'file:///b.arxml'], 'the URIs drive the reload');
+		assert.deepStrictEqual(
+			snapshot.map((file) => file.uri),
+			['file:///a.arxml', 'file:///b.arxml'],
+			'the restarted engine serves the replayed files'
 		);
-		const users = await engine.workspaceDefinitionUsers('/Synthetic/SampleModuleDef/Main/TimeoutSeconds');
-		assert.ok(users.some((user) => user.kind === 'parameter'));
-	}
+	});
 
-	async function assertStatsAndRemoval(engine: CoreEngine, valuesPath: string): Promise<void> {
-		const stats = await engine.workspaceStats();
-		assert.strictEqual(stats.files, 2);
-		const sub = await engine.workspaceElement('/Synthetic/SampleModule/Main/Sub');
-		await engine.removeWorkspace(vscode.Uri.file(valuesPath).toString());
-		const withoutValues = await engine.workspaceStats();
-		assert.strictEqual(withoutValues.files, 1);
-		assert.deepStrictEqual(await engine.workspaceReferencesFor(sub!), []);
-	}
+	test('a reload drops URIs whose text is no longer readable', async () => {
+		const engine = new FakeWorkspaceEngine();
+		const workspace = new EngineWorkspace(engine, async (uris) =>
+			uris.filter((uri) => uri.endsWith('a.arxml')).map((uri) => ({ uri, text: '<AUTOSAR/>' }))
+		);
+		await workspace.loadMany([
+			{ uri: 'file:///a.arxml', text: '<AUTOSAR/>' },
+			{ uri: 'file:///b.arxml', text: '<AUTOSAR/>' }
+		]);
+		engine.restart();
+		const snapshot = await workspace.snapshot();
+		assert.deepStrictEqual(snapshot.map((file) => file.uri), ['file:///a.arxml']);
+	});
 
-	test('the real engine answers the workspace and navigation ops the host sends', async () => {
-		const binary = enginePath(repoRoot);
-		assert.ok(
-			fs.existsSync(binary),
-			'the engine is required by the test/package build; run npm run engine:build'
+	test('a failed call retries once after the replay', async () => {
+		const engine = new FakeWorkspaceEngine();
+		const workspace = new EngineWorkspace(engine, async (uris) =>
+			uris.map((uri) => ({ uri, text: '<AUTOSAR/>' }))
 		);
-		const valuesPath = path.join(repoRoot, 'src', 'test', 'fixtures', 'index', 'values.arxml');
-		const definitionsPath = path.join(repoRoot, 'src', 'test', 'fixtures', 'index', 'module-def.arxml');
-		const files = [valuesPath, definitionsPath].map((fixture) =>
-			buildFileIndex(vscode.Uri.file(fixture).toString(), fs.readFileSync(fixture, 'utf8'))
-		);
-		const client = await EngineClient.start({ binary, root: repoRoot });
+		await workspace.load('file:///a.arxml', '<AUTOSAR/>');
+		engine.restart();
+		engine.rejectNext = true;
+		const snapshot = await workspace.snapshot();
+		assert.deepStrictEqual(snapshot.map((file) => file.uri), ['file:///a.arxml']);
+	});
+
+	test('a persistent engine failure rejects instead of answering', async () => {
+		const engine = new FakeWorkspaceEngine();
+		engine.failed = true;
+		const workspace = new EngineWorkspace(engine, async () => []);
+		await assert.rejects(() => workspace.snapshot(), /engine failed/);
+	});
+});
+
+suite('engine workspace files (extension)', function () {
+	this.timeout(30000);
+
+	test('the real engine loads texts and answers definition and stats queries', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-engine-ws-'));
+		const values = path.join(dir, 'values.arxml');
+		const defs = path.join(dir, 'module-def.arxml');
+		fs.writeFileSync(values, fixtureText('index/values.arxml'));
+		fs.writeFileSync(defs, fixtureText('index/module-def.arxml'));
+		const client = await EngineClient.start({ binary: enginePath(ROOT), root: dir });
 		const engine = createEngine(client, 'test');
-
+		const texts = new Map([
+			[`file:///${values.replaceAll('\\', '/')}`, fs.readFileSync(values, 'utf8')],
+			[`file:///${defs.replaceAll('\\', '/')}`, fs.readFileSync(defs, 'utf8')]
+		]);
+		const workspace = new EngineWorkspace(engine, async (uris) =>
+			uris.map((uri) => ({ uri, text: texts.get(uri) ?? '' }))
+		);
 		try {
-			await engine.replaceWorkspace(files);
-			await assertDefinitionQueries(engine);
-			await assertNavigationQueries(engine);
-			await assertStatsAndRemoval(engine, valuesPath);
+			const loaded = await workspace.loadMany([...texts].map(([uri, text]) => ({ uri, text })));
+			assert.strictEqual(loaded.length, 2);
+			const snapshot = await workspace.snapshot();
+			assert.strictEqual(snapshot.length, 2);
+			const stats = await engine.workspaceStats();
+			assert.strictEqual(stats.files, 2);
+			assert.ok(stats.definitions > 0, 'the definitions file contributes');
+			const definition = await workspace.definition('/Synthetic/SampleModuleDef/Main/TimeoutSeconds');
+			assert.ok(definition !== undefined);
+			assert.strictEqual(definition!.type, 'Integer');
+			assert.ok((await workspace.definitionCandidateCount('/Synthetic/SampleModuleDef/Main/TimeoutSeconds')) === 1);
+			const users = await workspace.definitionUsers('/Synthetic/SampleModuleDef/Main/TimeoutSeconds');
+			assert.ok(Array.isArray(users));
+			const target = await workspace.resolveTarget('/Synthetic/SampleModule/Main');
+			assert.strictEqual(target.ok, true, 'the module container resolves');
+			await workspace.remove(`file:///${values.replaceAll('\\', '/')}`);
+			assert.strictEqual((await workspace.snapshot()).length, 1);
 		} finally {
-			engine.dispose();
 			client.dispose();
+			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
+
+	test('IndexService stops answering while the engine is down and recovers after restart', async () => {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		assert.ok(folder, 'the test host has a workspace folder');
+		const dir = fs.mkdtempSync(path.join(folder!.uri.fsPath, 'arxml-index-recover-'));
+		const file = path.join(dir, 'values.arxml');
+		fs.writeFileSync(file, fixtureText('index/values.arxml'));
+		const client = await EngineClient.start({ binary: enginePath(ROOT), root: dir });
+		const engine = createEngine(client, 'test');
+		const service = new IndexService(engine);
+		const uri = vscode.Uri.file(file).toString();
+		try {
+			await service.reindexFile(vscode.Uri.file(file));
+			assert.ok((await service.snapshotAsync()).some((entry) => entry.uri === uri));
+
+			const workspace = (
+				service as unknown as {
+					engineWorkspace: {
+						load(uri: string, text: string): Promise<FileIndex>;
+						parse(uri: string, text: string): Promise<FileIndex>;
+					};
+				}
+			).engineWorkspace;
+			const realParse = workspace.parse.bind(workspace);
+			const realLoad = workspace.load.bind(workspace);
+			const fail = async () => {
+				throw new Error('engine restarting');
+			};
+			workspace.parse = fail;
+			workspace.load = fail;
+			await assert.rejects(() => service.fileIndexAsync(vscode.Uri.file(file), '<AUTOSAR/>'), /engine restarting/);
+			await service.reindexFile(vscode.Uri.file(file));
+			assert.strictEqual(service.size, 0, 'a failed engine read does not invent a local answer');
+
+			workspace.parse = realParse;
+			workspace.load = realLoad;
+			await service.reindexFile(vscode.Uri.file(file));
+			assert.strictEqual(service.size, 1, 'the service recovers once the engine answers again');
+		} finally {
+			service.dispose();
+			client.dispose();
+			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
 });

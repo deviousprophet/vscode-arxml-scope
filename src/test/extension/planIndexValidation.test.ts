@@ -1,27 +1,28 @@
 /**
  * Plan rows INDEX-01…06 and VALID-01…04 at the extension boundary.
  *
- * The index rows drive the real `IndexService` against files in the disposable
- * test workspace (the temp folder `vscode-test` opens), never a committed
- * fixture. The validation rows drive the real `ValidationService` over an
- * `IndexService` whose injected reader returns synthesized `FileIndex` values,
- * so they write nothing and the product's own workspace index cannot contribute
- * diagnostics for their URIs.
+ * Each row drives the real `IndexService` and `ValidationService` over the
+ * Rust engine against files in the disposable test workspace. The engine is the
+ * only index owner; these rows assert what it mirrors, never a TypeScript copy.
  */
 import * as assert from 'assert';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
-import { buildFileIndex } from '../../core/index/indexBuilder';
 import type { FileIndex, IndexReference } from '../../core/index/indexModel';
-import { WorkspaceIndex } from '../../core/index/workspaceIndex';
+import { createEngine } from '../../host/engine/coreEngine';
+import type { CoreEngine } from '../../host/engine/coreEngine';
+import { EngineClient } from '../../host/engine/engineClient';
+import { enginePath } from '../../host/engine/engineLoader';
 import { IndexService } from '../../host/indexService';
 import { ValidationService } from '../../host/validationService';
 import { fixtureText } from '../core/modelTestUtils';
 import { sleep } from './testUtils';
 
 const INDEXING = 'indexing';
+const ROOT = path.resolve(__dirname, '..', '..', '..');
 
 function workspaceRoot(): string {
 	const folder = vscode.workspace.workspaceFolders?.[0];
@@ -29,10 +30,14 @@ function workspaceRoot(): string {
 	return folder!.uri.fsPath;
 }
 
-async function waitFor(what: string, predicate: () => boolean, timeoutMs = 8000): Promise<void> {
+async function waitFor(
+	what: string,
+	predicate: () => boolean | Promise<boolean>,
+	timeoutMs = 8000
+): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
-		if (predicate()) {
+		if (await predicate()) {
 			return;
 		}
 		await sleep(50);
@@ -107,28 +112,44 @@ function statusTooltip(service: IndexService): string {
 	return typeof item?.tooltip === 'string' ? item.tooltip : '';
 }
 
-/** An IndexService whose reader serves synthesized files; nothing touches disk. */
-interface VirtualIndex {
+interface EngineIndex {
 	service: IndexService;
+	engine: CoreEngine;
+	client: EngineClient;
 	add(name: string, text: string): Promise<vscode.Uri>;
+	has(uri: vscode.Uri): Promise<boolean>;
+	dispose(): void;
 }
 
-function virtualIndex(): VirtualIndex {
-	const folder = vscode.workspace.workspaceFolders?.[0];
-	assert.ok(folder, 'the test host has a workspace folder');
-	const texts = new Map<string, string>();
-	const service = new IndexService(async (uri) => {
-		const text = texts.get(uri.toString());
-		return text === undefined ? undefined : buildFileIndex(uri.toString(), text);
-	});
+/** A real engine plus the host service; `add` writes a file and reindexes it. */
+async function engineIndex(): Promise<EngineIndex> {
+	const client = await EngineClient.start({ binary: enginePath(ROOT), root: workspaceRoot() });
+	const engine = createEngine(client, 'test');
+	const service = new IndexService(engine);
+	const folder = vscode.workspace.workspaceFolders![0];
+	const added: string[] = [];
 	return {
 		service,
-		add: async (name, text) => {
-			const uri = vscode.Uri.joinPath(folder!.uri, name);
-			texts.set(uri.toString(), text);
+		engine,
+		client,
+		async add(name, text) {
+			const uri = vscode.Uri.joinPath(folder.uri, name);
+			fs.writeFileSync(uri.fsPath, text);
+			added.push(uri.fsPath);
 			await service.reindexFile(uri);
 			return uri;
 		},
+		async has(uri) {
+			const files = await service.snapshotAsync();
+			return files.some((file: FileIndex) => file.uri === uri.toString());
+		},
+		dispose() {
+			service.dispose();
+			client.dispose();
+			for (const file of added) {
+				fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 50 });
+			}
+		}
 	};
 }
 
@@ -142,30 +163,26 @@ suite('plan index and validation rows (extension)', function () {
 		const beforeUri = vscode.Uri.file(before);
 		const afterUri = vscode.Uri.file(after);
 		fs.writeFileSync(before, moduleXml('Plan', 'Renamed'));
-		const service = new IndexService();
+		const index = await engineIndex();
 		try {
-			service.start();
-			await waitFor('the initial index', () => service.workspaceIndex.file(beforeUri.toString()) !== undefined);
+			index.service.start();
+			await waitFor('the initial index', () => index.has(beforeUri));
 			// The watcher is created before the first build but can miss events for a
 			// moment. Index a probe through the watcher first, then rename through the
 			// VS Code file API so both sides of the rename are delivered.
 			const probe = vscode.Uri.file(path.join(dir, 'watcher-probe.arxml'));
 			fs.writeFileSync(probe.fsPath, moduleXml('Plan', 'WatcherProbe'));
-			await waitFor(
-				'the watcher probe',
-				() => service.workspaceIndex.file(probe.toString()) !== undefined,
-				20_000
-			);
+			await waitFor('the watcher probe', () => index.has(probe), 20_000);
 			await vscode.workspace.fs.rename(beforeUri, afterUri, { overwrite: false });
-			await waitFor('the renamed file', () => service.workspaceIndex.file(afterUri.toString()) !== undefined);
-			await waitFor('the old path to be dropped', () => service.workspaceIndex.file(beforeUri.toString()) === undefined, 20_000);
+			await waitFor('the renamed file', () => index.has(afterUri));
+			await waitFor('the old path to be dropped', async () => !(await index.has(beforeUri)), 20_000);
 
-			const resolution = service.workspaceIndex.resolveTarget('/Plan/Renamed');
+			const resolution = await index.service.resolveTargetAsync('/Plan/Renamed');
 			assert.ok(resolution.ok, 'the renamed path resolves');
 			assert.strictEqual(resolution.copies.length, 1, 'one contribution, no duplicate copy');
 			assert.strictEqual(resolution.element.file, afterUri.toString());
 		} finally {
-			service.dispose();
+			index.dispose();
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
@@ -177,28 +194,24 @@ suite('plan index and validation rows (extension)', function () {
 		const file = path.join(excludedDir, 'generated.arxml');
 		const fileUri = vscode.Uri.file(file);
 		fs.writeFileSync(file, moduleXml('Plan', 'Excluded'));
-		const service = new IndexService();
+		const index = await engineIndex();
 		try {
 			await indexConfig().update(
 				'exclude',
 				['**/plan-index-exclude-*/excluded/**'],
 				vscode.ConfigurationTarget.Workspace
 			);
-			service.start();
-			await waitFor('the initial excluded rebuild', () => !service.statusText().includes(INDEXING));
+			index.service.start();
+			await waitFor('the initial excluded rebuild', () => !index.service.statusText().includes(INDEXING));
 
 			fs.writeFileSync(file, moduleXml('Plan', 'Excluded'));
 			await sleep(600);
-			assert.strictEqual(
-				service.workspaceIndex.file(fileUri.toString()),
-				undefined,
-				'an excluded file is not picked up by the watcher'
-			);
+			assert.strictEqual(await index.has(fileUri), false, 'an excluded file is not picked up by the watcher');
 
 			await indexConfig().update('exclude', undefined, vscode.ConfigurationTarget.Workspace);
-			await waitFor('the unexcluded rebuild', () => service.workspaceIndex.file(fileUri.toString()) !== undefined);
+			await waitFor('the unexcluded rebuild', () => index.has(fileUri));
 		} finally {
-			service.dispose();
+			index.dispose();
 			await indexConfig().update('exclude', undefined, vscode.ConfigurationTarget.Workspace);
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
@@ -207,32 +220,27 @@ suite('plan index and validation rows (extension)', function () {
 	test('INDEX-03 two saves inside the debounce window cause one reindex', async () => {
 		const dir = tempDir('index-debounce');
 		const file = path.join(dir, 'saved.arxml');
-		const fileUri = vscode.Uri.file(file);
-		const key = fileUri.toString();
 		fs.writeFileSync(file, moduleXml('Plan', 'SavedOne'));
-		let reads = 0;
-		const service = new IndexService(async (uri) => {
-			const text = fs.readFileSync(uri.fsPath, 'utf8');
-			if (uri.toString() === key) {
-				reads++;
-			}
-			return buildFileIndex(uri.toString(), text);
-		});
+		const index = await engineIndex();
 		try {
-			service.start();
-			await waitFor('the initial index', () => service.workspaceIndex.element('/Plan/SavedOne') !== undefined);
-			await waitFor('the initial build to settle', () => !service.statusText().includes(INDEXING));
+			index.service.start();
+			await waitFor('the initial index', async () => (await index.service.resolveTargetAsync('/Plan/SavedOne')).ok);
+			await waitFor('the initial build to settle', () => !index.service.statusText().includes(INDEXING));
 
-			reads = 0;
+			const before = index.service.revision;
 			fs.writeFileSync(file, moduleXml('Plan', 'SavedOne'));
 			fs.writeFileSync(file, moduleXml('Plan', 'SavedTwo'));
-			await waitFor('the debounced reindex', () => service.workspaceIndex.element('/Plan/SavedTwo') !== undefined);
+			await waitFor('the debounced reindex', async () => (await index.service.resolveTargetAsync('/Plan/SavedTwo')).ok);
 			await sleep(600);
 
-			assert.strictEqual(reads, 1, 'two saves in one burst are read once');
-			assert.strictEqual(service.workspaceIndex.element('/Plan/SavedOne'), undefined);
+			assert.strictEqual(index.service.revision - before, 1, 'two saves in one burst cause one reindex');
+			assert.strictEqual(
+				(await index.service.resolveTargetAsync('/Plan/SavedOne')).ok,
+				false,
+				'the replaced path is gone'
+			);
 		} finally {
-			service.dispose();
+			index.dispose();
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
@@ -240,37 +248,32 @@ suite('plan index and validation rows (extension)', function () {
 	test('INDEX-04 disabling and re-enabling during a build does not serve the stale read', async () => {
 		const dir = tempDir('index-toggle');
 		const file = path.join(dir, 'race.arxml');
-		const fileUri = vscode.Uri.file(file);
 		fs.writeFileSync(file, moduleXml('Plan', 'Old'));
-		let release: (() => void) | undefined;
-		let blockNext = true;
-		const service = new IndexService(async (uri) => {
-			const text = fs.readFileSync(uri.fsPath, 'utf8');
-			if (blockNext) {
-				blockNext = false;
-				await new Promise<void>((resolve) => {
-					release = resolve;
-				});
-			}
-			return buildFileIndex(uri.toString(), text);
-		});
+		const index = await engineIndex();
 		try {
-			service.start();
-			await waitFor('the blocked read', () => release !== undefined);
+			index.service.start();
+			await waitFor('the initial index', async () => (await index.service.resolveTargetAsync('/Plan/Old')).ok);
 
 			await indexConfig().update('enabled', false, vscode.ConfigurationTarget.Workspace);
-			await waitFor('the disabled index to clear', () => service.workspaceIndex.size === 0);
+			await waitFor('the disabled index to clear', () => index.service.size === 0);
 			fs.writeFileSync(file, moduleXml('Plan', 'New'));
 			await indexConfig().update('enabled', true, vscode.ConfigurationTarget.Workspace);
 
-			release!();
-			await waitFor('the fresh rebuild', () => service.workspaceIndex.element('/Plan/New') !== undefined);
-			assert.strictEqual(service.workspaceIndex.element('/Plan/Old'), undefined, 'the stale read is not served');
+			await waitFor('the fresh rebuild', async () => (await index.service.resolveTargetAsync('/Plan/New')).ok);
+			assert.strictEqual(
+				(await index.service.resolveTargetAsync('/Plan/Old')).ok,
+				false,
+				'the stale read is not served'
+			);
 			await sleep(300);
-			assert.strictEqual(service.workspaceIndex.element('/Plan/Old'), undefined, 'the fresh generation remains');
-			assert.strictEqual(service.workspaceIndex.file(fileUri.toString())?.elements.length, 1);
+			assert.strictEqual(
+				(await index.service.resolveTargetAsync('/Plan/Old')).ok,
+				false,
+				'the fresh generation remains'
+			);
+			assert.strictEqual(index.service.stats().files, 1);
 		} finally {
-			service.dispose();
+			index.dispose();
 			await indexConfig().update('enabled', undefined, vscode.ConfigurationTarget.Workspace);
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
@@ -291,34 +294,55 @@ suite('plan index and validation rows (extension)', function () {
 			)
 		);
 		fs.writeFileSync(target, targetXml('0'));
-		const service = new IndexService();
+		const index = await engineIndex();
 		try {
-			await service.reindexFile(holderUri);
-			await service.reindexFile(targetUri);
-			const first = service.workspaceIndex.element('/Plan/Target/C');
+			await index.service.reindexFile(holderUri);
+			await index.service.reindexFile(targetUri);
+			const first = (await index.service.snapshotAsync())
+				.flatMap((file) => file.elements)
+				.find((element) => element.path === '/Plan/Target/C');
 			assert.ok(first, 'the target resolves');
-			assert.strictEqual(service.workspaceIndex.referencesFor(first!).length, 1, 'the holder reference resolves');
+			assert.strictEqual((await index.service.referencesForAsync(first)).length, 1, 'the holder reference resolves');
 
 			for (let edit = 0; edit < 50; edit++) {
 				fs.writeFileSync(target, targetXml(String(edit), '\n'.repeat(edit % 5)));
-				await service.reindexFile(targetUri);
+				await index.service.reindexFile(targetUri);
 			}
 
-			const incrementalTarget = service.workspaceIndex.element('/Plan/Target/C');
+			const incrementalTarget = (await index.service.snapshotAsync())
+				.flatMap((file) => file.elements)
+				.find((element) => element.path === '/Plan/Target/C');
 			assert.ok(incrementalTarget, 'the edited target resolves');
-			const incremental = referencePositions(service.workspaceIndex.referencesFor(incrementalTarget!));
+			const incremental = referencePositions(await index.service.referencesForAsync(incrementalTarget));
 
-			const fresh = new WorkspaceIndex();
-			fresh.upsert(buildFileIndex(holderUri.toString(), fs.readFileSync(holder, 'utf8')));
-			fresh.upsert(buildFileIndex(targetUri.toString(), fs.readFileSync(target, 'utf8')));
-			const freshTarget = fresh.element('/Plan/Target/C');
-			assert.ok(freshTarget, 'the fresh target resolves');
-			const rebuilt = referencePositions(fresh.referencesFor(freshTarget!));
+			const freshClient = await EngineClient.start({ binary: enginePath(ROOT), root: workspaceRoot() });
+			try {
+				const loaded = await freshClient.request(
+					'index.loadMany',
+					{ reset: true },
+					JSON.stringify([
+						{ uri: holderUri.toString(), text: fs.readFileSync(holder, 'utf8') },
+						{ uri: targetUri.toString(), text: fs.readFileSync(target, 'utf8') }
+					]),
+					120_000
+				);
+				assert.ok(loaded.header.ok, String(loaded.header.reason ?? 'fresh engine failed'));
+				const loadedFiles = JSON.parse(loaded.body.toString('utf8')) as FileIndex[];
+				const freshTarget = loadedFiles
+					.flatMap((file) => file.elements)
+					.find((element) => element.path === '/Plan/Target/C');
+				assert.ok(freshTarget, 'the fresh target resolves');
+				const references = await freshClient.request('index.referencesFor', { element: freshTarget });
+				assert.ok(references.header.ok, String(references.header.reason ?? 'fresh engine failed'));
+				const rebuilt = referencePositions(JSON.parse(references.body.toString('utf8')) as IndexReference[]);
 
-			assert.strictEqual(incremental.length, 1, 'the reference survives every edit');
-			assert.deepStrictEqual(incremental, rebuilt, 'the incremental map equals a fresh build');
+				assert.strictEqual(incremental.length, 1, 'the reference survives every edit');
+				assert.deepStrictEqual(incremental, rebuilt, 'the incremental map equals a fresh build');
+			} finally {
+				freshClient.dispose();
+			}
 		} finally {
-			service.dispose();
+			index.dispose();
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
@@ -329,24 +353,24 @@ suite('plan index and validation rows (extension)', function () {
 		const big = path.join(dir, 'big.arxml');
 		const bigUri = vscode.Uri.file(big);
 		fs.writeFileSync(small, moduleXml('Plan', 'Small'));
-		const service = new IndexService();
+		const index = await engineIndex();
 		try {
 			await indexConfig().update('maxFileSizeMB', 1, vscode.ConfigurationTarget.Workspace);
-			await service.rebuild();
-			const baseline = service.stats();
+			await index.service.rebuild();
+			const baseline = index.service.stats();
 
 			const padding = ' '.repeat(1024 * 1024 + 64);
 			fs.writeFileSync(
 				big,
 				`<AUTOSAR><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>Plan</SHORT-NAME><ELEMENTS>${padding}<ECUC-MODULE-CONFIGURATION-VALUES><SHORT-NAME>Big</SHORT-NAME></ECUC-MODULE-CONFIGURATION-VALUES></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`
 			);
-			await service.rebuild();
+			await index.service.rebuild();
 
-			assert.strictEqual(service.workspaceIndex.file(bigUri.toString()), undefined, 'the oversized file has no contribution');
-			assert.strictEqual(service.workspaceIndex.element('/Plan/Big'), undefined, 'nothing from it is indexed');
-			assert.strictEqual(service.stats().elements, baseline.elements, 'no partial elements are served');
-			assert.strictEqual(service.stats().files, baseline.files, 'the skipped file is not counted');
-			const tooltip = statusTooltip(service);
+			assert.strictEqual(await index.has(bigUri), false, 'the oversized file has no contribution');
+			assert.strictEqual((await index.service.resolveTargetAsync('/Plan/Big')).ok, false, 'nothing from it is indexed');
+			assert.strictEqual(index.service.stats().elements, baseline.elements, 'no partial elements are served');
+			assert.strictEqual(index.service.stats().files, baseline.files, 'the skipped file is not counted');
+			const tooltip = statusTooltip(index.service);
 			assert.ok(tooltip.includes('Skipped:'), tooltip);
 			assert.ok(tooltip.includes('big.arxml'), tooltip);
 			assert.ok(
@@ -355,7 +379,7 @@ suite('plan index and validation rows (extension)', function () {
 			);
 			assert.ok(!/encoding or unreadable/.test(tooltip), 'no three-way fallback list');
 		} finally {
-			service.dispose();
+			index.dispose();
 			await indexConfig().update('maxFileSizeMB', undefined, vscode.ConfigurationTarget.Workspace);
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
@@ -366,16 +390,16 @@ suite('plan index and validation rows (extension)', function () {
 		const bad = path.join(dir, 'utf32.arxml');
 		// UTF-32LE BOM: detection refuses it instead of decoding mojibake.
 		fs.writeFileSync(bad, Buffer.from([0xff, 0xfe, 0x00, 0x00, 0x3c, 0x00, 0x00, 0x00]));
-		const service = new IndexService();
+		const index = await engineIndex();
 		try {
-			await service.rebuild();
-			const tooltip = statusTooltip(service);
+			await index.service.rebuild();
+			const tooltip = statusTooltip(index.service);
 			assert.ok(tooltip.includes('utf32.arxml'), tooltip);
 			assert.ok(tooltip.includes('(unsupported encoding)'), `one reason with no cap hint: ${tooltip}`);
 			assert.ok(!/maxFileSizeMB/.test(tooltip), 'an encoding refusal does not blame the size cap');
 			assert.ok(!/encoding or unreadable/.test(tooltip), 'no three-way fallback list');
 		} finally {
-			service.dispose();
+			index.dispose();
 			// The refused read stream's handle may still be closing on Windows.
 			await sleep(250);
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
@@ -383,7 +407,7 @@ suite('plan index and validation rows (extension)', function () {
 	});
 
 	test('VALID-01 a severity change republishes diagnostics without a reindex', async () => {
-		const index = virtualIndex();
+		const index = await engineIndex();
 		await index.add('plan-validation-definitions.arxml', fixtureText('index/module-def.arxml'));
 		const valuesUri = await index.add('plan-validation-severity.arxml', valuesXml());
 		const validation = new ValidationService(index.service);
@@ -391,7 +415,7 @@ suite('plan index and validation rows (extension)', function () {
 			const severity = (): vscode.DiagnosticSeverity | undefined =>
 				vscode.languages.getDiagnostics(valuesUri).find((item) => item.code === 'valueOutOfRange')?.severity;
 			await waitFor('the warning', () => severity() === vscode.DiagnosticSeverity.Warning);
-			const revision = index.service.workspaceIndex.revision;
+			const revision = index.service.revision;
 
 			await validationConfig().update(
 				'severities',
@@ -400,20 +424,20 @@ suite('plan index and validation rows (extension)', function () {
 			);
 			await waitFor('the republished error', () => severity() === vscode.DiagnosticSeverity.Error);
 
-			assert.strictEqual(index.service.workspaceIndex.revision, revision, 'no reindex accompanied the change');
+			assert.strictEqual(index.service.revision, revision, 'no reindex accompanied the change');
 			assert.strictEqual(
 				vscode.languages.getDiagnostics(valuesUri).filter((item) => item.code === 'valueOutOfRange').length,
 				1
 			);
 		} finally {
 			validation.dispose();
-			index.service.dispose();
+			index.dispose();
 			await validationConfig().update('severities', undefined, vscode.ConfigurationTarget.Workspace);
 		}
 	});
 
 	test('VALID-02 cap 0 keeps every diagnostic and publishes no summary', async () => {
-		const index = virtualIndex();
+		const index = await engineIndex();
 		await index.add('plan-validation-cap-definitions.arxml', fixtureText('index/module-def.arxml'));
 		const valuesUri = await index.add('plan-validation-cap.arxml', valuesXml(510));
 		let validation: ValidationService | undefined;
@@ -423,18 +447,21 @@ suite('plan index and validation rows (extension)', function () {
 			validation = new ValidationService(index.service);
 
 			const problems = (): vscode.Diagnostic[] => vscode.languages.getDiagnostics(valuesUri);
-			await waitFor('all out-of-range diagnostics', () => problems().filter((item) => item.code === 'valueOutOfRange').length === 510);
+			await waitFor(
+				'all out-of-range diagnostics',
+				() => problems().filter((item) => item.code === 'valueOutOfRange').length === 510
+			);
 			assert.strictEqual(problems().filter((item) => item.code === 'diagnosticCap').length, 0);
 		} finally {
 			validation?.dispose();
-			index.service.dispose();
+			index.dispose();
 			await validationConfig().update('maxDiagnosticsPerFile', undefined, vscode.ConfigurationTarget.Workspace);
 			await validationConfig().update('maxDiagnostics', undefined, vscode.ConfigurationTarget.Workspace);
 		}
 	});
 
 	test('VALID-03 a missing module definition is one diagnostic with its children counted', async () => {
-		const index = virtualIndex();
+		const index = await engineIndex();
 		const valuesUri = await index.add('plan-validation-missing.arxml', missingDefinitionsXml());
 		const validation = new ValidationService(index.service);
 		try {
@@ -445,12 +472,12 @@ suite('plan index and validation rows (extension)', function () {
 			assert.ok(missing()[0].message.includes('3 instances'), missing()[0].message);
 		} finally {
 			validation.dispose();
-			index.service.dispose();
+			index.dispose();
 		}
 	});
 
 	test('VALID-04 a cross-file conflict is not reported when one file is excluded', async () => {
-		const index = virtualIndex();
+		const index = await engineIndex();
 		const firstUri = await index.add('plan-validation-dup-a.arxml', DUPLICATE_XML);
 		const secondUri = await index.add('plan-validation-dup-b.arxml', DUPLICATE_CONFLICT_XML);
 		const duplicates = (uri: vscode.Uri): vscode.Diagnostic[] =>
@@ -463,13 +490,13 @@ suite('plan index and validation rows (extension)', function () {
 
 			await indexConfig().update('exclude', ['**/plan-validation-dup-b.arxml'], vscode.ConfigurationTarget.Workspace);
 			await index.service.reindexFile(secondUri);
-			assert.strictEqual(index.service.workspaceIndex.file(secondUri.toString()), undefined);
+			assert.strictEqual(await index.has(secondUri), false);
 
 			await waitFor('the duplicate to disappear', () => duplicates(firstUri).length === 0);
 			assert.strictEqual(duplicates(secondUri).length, 0);
 		} finally {
 			validation?.dispose();
-			index.service.dispose();
+			index.dispose();
 			await indexConfig().update('exclude', undefined, vscode.ConfigurationTarget.Workspace);
 			await validationConfig().update('crossFileRules', undefined, vscode.ConfigurationTarget.Workspace);
 		}

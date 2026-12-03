@@ -39,24 +39,20 @@ import { editorShell } from './webviewShell';
 import { editorMessageType, documentHeader } from '../webviewProtocol';
 import type { EditorWebviewToProvider, MonacoSettings } from '../webviewProtocol';
 import type { ReplaceResult } from '../core/searchModel';
-import type { DefinitionInfo } from '../core/index/definitions';
 import type { IndexElement, IndexReference } from '../core/index/indexModel';
-import type { ElementResolution } from '../core/index/workspaceIndex';
+import type { ElementResolution } from '../core/index/workspaceView';
 import { copyDirty } from './copyDirty';
 
 export const VIEW_TYPE = 'vscode-arxml-scope.ecucEditor';
 
 /**
  * The index surface the provider needs. `IndexService` implements it; the
- * provider stays independent of the host service's lifecycle.
+ * provider stays independent of the host service's lifecycle. Every answer is
+ * engine-backed: rows arriving from `doc.rows` carry their own definition data.
  */
 export interface DefinitionSource {
-	definition(definitionRef: string): DefinitionInfo | undefined;
-	definitionCandidateCount?(definitionRef: string): number;
 	subscribe(listener: () => void): { dispose(): void };
-	resolveTarget?(targetPath: string, targetDest?: string, sourceFile?: string): ElementResolution;
-	referencesFor?(target: IndexElement): IndexReference[];
-	/** Navigation through the engine index; preferred over the synchronous pair above. */
+	/** Navigation through the engine workspace index. */
 	resolveTargetAsync?(
 		targetPath: string,
 		targetDest?: string,
@@ -268,18 +264,23 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		return parseConditionEntries(this.conditionEntries).values;
 	}
 
-	/** The row-build options for one panel: settings, conditions and the index when present. */
-	private rowOptions(key: string): RowBuildOptions {
-		const base: RowBuildOptions = { ...editorSettings(), conditions: this.conditionValues() };
-		const source = this.definitionSource;
-		if (source === undefined) {
-			return base;
+	/** The row-build options for one panel: settings and conditions. */
+	private rowOptions(_key: string): RowBuildOptions {
+		return { ...editorSettings(), conditions: this.conditionValues() };
+	}
+
+	/** Engine-built rows, annotated from its own workspace instead of a host lookup. */
+	private async engineRows(session: EditorSession): Promise<ReturnType<typeof buildRows>['rows']> {
+		const engine = this.engine;
+		if (engine === undefined || session.engineDocId === undefined) {
+			throw new Error('no engine document');
 		}
-		return {
-			...base,
-			definitions: (ref: string) => source.definition(ref),
-			...definitionExtras(source, key),
-		};
+		const settings = editorSettings();
+		return engine.documentRows(session.engineDocId, {
+			sort: settings.sort,
+			sortExcept: settings.sortExcept,
+			conditions: Object.fromEntries(this.conditionValues())
+		});
 	}
 
 	public resolveCustomTextEditor(
@@ -333,20 +334,39 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			if (state.stale) {
 				rescanModel();
 			}
+			const revision = document.version;
 			const current = this.selections.get(key);
-			const rowDocument = buildRows(model, this.rowOptions(key));
-			// The page owns the row store; a re-scan replaces it without markup.
-			void panel.webview.postMessage({
-				type: 'document',
-				document: {
-					rows: rowDocument.rows,
-					selectedId: current,
-					header: documentHeader(model),
-					settings: monacoSettings(),
-					revision: document.version,
-					dirty: document.isDirty
-				},
-			});
+			const post = (rows: ReturnType<typeof buildRows>['rows']): void => {
+				// The page owns the row store; a re-scan replaces it without markup.
+				void panel.webview.postMessage({
+					type: 'document',
+					document: {
+						rows,
+						selectedId: current,
+						header: documentHeader(model),
+						settings: monacoSettings(),
+						revision,
+						dirty: document.isDirty
+					},
+				});
+			};
+			const active = bootSession;
+			const localRows = buildRows(model, this.rowOptions(key)).rows;
+			post(localRows);
+			const engineSession = this.activeEngineSession(active);
+			if (engineSession !== undefined) {
+				void this.engineRows(engineSession)
+					.then((rows) => {
+						// A reply computed from an older engine document must not overwrite
+						// the newer local rows; the page only drops a lower revision.
+						if (document.version === revision) {
+							post(rows);
+						}
+					})
+					.catch((error) => {
+						this.log(`[engine] rows failed: ${error instanceof Error ? error.message : String(error)}`);
+					});
+			}
 			this.updateTitle(session);
 		};
 
@@ -1042,10 +1062,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		targetDest: string | undefined
 	): Promise<ElementResolution | undefined> {
 		const source = this.definitionSource;
-		if (source?.resolveTargetAsync !== undefined) {
-			return source.resolveTargetAsync(raw, targetDest, document.uri.toString());
-		}
-		return source?.resolveTarget?.(raw, targetDest, document.uri.toString());
+		return source?.resolveTargetAsync?.(raw, targetDest, document.uri.toString());
 	}
 
 	/** True when the workspace resolution owns the outcome, including a refusal notice. */
@@ -1197,17 +1214,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	/** The index's reference lookup bound to its service, or nothing when unavailable. */
 	private referenceLookup(): ReferenceLookup | undefined {
 		const source = this.definitionSource;
-		if (source === undefined) {
-			return undefined;
-		}
-		if (source.referencesForAsync !== undefined) {
-			return source.referencesForAsync.bind(source);
-		}
-		if (source.referencesFor === undefined) {
-			return undefined;
-		}
-		const lookup = source.referencesFor.bind(source);
-		return async (target) => lookup(target);
+		return source?.referencesForAsync?.bind(source);
 	}
 
 	/** Shows the reference list and opens the chosen range. */
@@ -1491,7 +1498,17 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		session.quarantined = false;
 	}
 
-	/** Opens the engine handle for a panel; failures leave the TypeScript path in place. */
+	/** The session whose engine document can answer rows, if one is open. */
+	private activeEngineSession(session: EditorSession | undefined): EditorSession | undefined {
+		if (session === undefined) {
+			return undefined;
+		}
+		if (session.engineDocId === undefined || this.engine === undefined) {
+			return undefined;
+		}
+		return session;
+	}
+
 	private async openEngineDocument(session: EditorSession): Promise<void> {
 		const engine = this.engine;
 		if (engine === undefined || session.quarantined) {
@@ -1506,6 +1523,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 				sortExcept: settings.sortExcept,
 				conditions
 			});
+			session.push();
 		} catch {
 			session.engineDocId = undefined;
 			this.noteEngineQuarantine(session);
@@ -1813,42 +1831,6 @@ function resolvedExtensionUri(explicit?: vscode.Uri): vscode.Uri {
 
 function packagedExtensionUri(): vscode.Uri | undefined {
 	return vscode.extensions.getExtension('deviousprophet.vscode-arxml-scope')?.extensionUri;
-}
-
-type ResolveTarget = NonNullable<DefinitionSource['resolveTarget']>;
-
-/** The optional definition count/resolver options, for a provider with an index. */
-function definitionExtras(source: DefinitionSource, key: string): Partial<RowBuildOptions> {
-	const candidateCount = source.definitionCandidateCount?.bind(source);
-	const resolveTarget = source.resolveTarget?.bind(source);
-	return { ...candidateCountOption(candidateCount), ...resolverOption(resolveTarget, key) };
-}
-
-function candidateCountOption(candidateCount: ((definitionRef: string) => number) | undefined): Partial<RowBuildOptions> {
-	if (candidateCount === undefined) {
-		return {};
-	}
-	return { ambiguousDefinitions: candidateCount };
-}
-
-function resolverOption(resolveTarget: ResolveTarget | undefined, key: string): Partial<RowBuildOptions> {
-	if (resolveTarget === undefined) {
-		return {};
-	}
-	return {
-		referenceResolver: (targetPath, targetDest) =>
-			followableTarget(resolveTarget(targetPath, targetDest, key), targetPath),
-	};
-}
-
-function followableTarget(
-	resolution: ElementResolution,
-	targetPath: string
-): { followable: boolean; reason?: string } {
-	if (resolution.ok) {
-		return { followable: true };
-	}
-	return { followable: false, reason: refusalReason(resolution, targetPath) };
 }
 
 /** A Details notice shown beside the edited field rather than only in the toolbar. */

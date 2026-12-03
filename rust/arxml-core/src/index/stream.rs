@@ -2,312 +2,425 @@
 //!
 //! A port of `src/core/index/xmlStream.ts`. The index builder must read files
 //! that do not fit comfortably in memory, so the parser is event based and
-//! keeps only the prefix between consumed constructs and the next text run.
-//! Events carry absolute UTF-16 offsets, matching VS Code's `Position` and the
-//! TypeScript oracle; the buffer itself stores UTF-16 code units so chunk
-//! boundaries are unobservable even inside a surrogate pair.
+//! consumes one decoded text chunk at a time.
+//!
+//! The scanner works on UTF-8 bytes, so tag, attribute and text spans are
+//! borrowed slices of the input. Offsets in events are UTF-16 code units (the
+//! unit every index range uses); the mapping is advanced monotonically while
+//! scanning, so non-ASCII text costs one extra pass over its own bytes.
 
-use crate::ecuc::text::{markup_declaration_end, strip_xml_prefix};
+use std::borrow::Cow;
+use std::rc::Rc;
 
-const CDATA_OPEN: &[u16] = &[
-    b'<' as u16,
-    b'!' as u16,
-    b'[' as u16,
-    b'C' as u16,
-    b'D' as u16,
-    b'A' as u16,
-    b'T' as u16,
-    b'A' as u16,
-    b'[' as u16,
-];
-const CDATA_CLOSE: &[u16] = &[b']' as u16, b']' as u16, b'>' as u16];
-const COMMENT_OPEN: &[u16] = &[b'<' as u16, b'!' as u16, b'-' as u16, b'-' as u16];
-const COMMENT_CLOSE: &[u16] = &[b'-' as u16, b'-' as u16, b'>' as u16];
+use super::fast_hash::FastMap;
 
-/// One stream event. The builder drains these after each chunk.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum XmlEvent {
+use crate::ecuc::text::{is_xml_whitespace, markup_declaration_end, strip_xml_prefix};
+
+const CDATA_OPEN: &[u8] = b"<![CDATA[";
+const CDATA_CLOSE: &[u8] = b"]]>";
+const COMMENT_OPEN: &[u8] = b"<!--";
+const COMMENT_CLOSE: &[u8] = b"-->";
+
+/// An interned XML tag name. Cloning shares the text; comparisons with string
+/// literals stay allocation-free.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Name(Rc<str>);
+
+impl Name {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for Name {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for Name {
+    fn from(value: &str) -> Self {
+        Name(Rc::from(value))
+    }
+}
+
+impl PartialEq<&str> for Name {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<str> for Name {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl std::fmt::Display for Name {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// One raw attribute (`name` has its namespace prefix stripped, `value` is the
+/// undecoded text between the quotes).
+#[derive(Clone, Copy)]
+pub struct Attribute<'a> {
+    pub name: &'a str,
+    pub value: &'a str,
+}
+
+const EMPTY_ATTRIBUTE: Attribute<'static> = Attribute {
+    name: "",
+    value: "",
+};
+
+/// Attributes of one tag. Tags in practice carry a handful, so the common case
+/// fills a fixed array; a vector is only allocated beyond that.
+pub struct Attributes<'a> {
+    items: [Attribute<'a>; 4],
+    len: usize,
+    overflow: Vec<Attribute<'a>>,
+}
+
+impl<'a> Attributes<'a> {
+    fn new() -> Self {
+        Self {
+            items: [EMPTY_ATTRIBUTE; 4],
+            len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, attribute: Attribute<'a>) {
+        if self.len < self.items.len() {
+            self.items[self.len] = attribute;
+            self.len += 1;
+            return;
+        }
+        if self.overflow.is_empty() {
+            self.overflow.extend_from_slice(&self.items);
+        }
+        self.overflow.push(attribute);
+    }
+
+    fn as_slice(&self) -> &[Attribute<'a>] {
+        if self.overflow.is_empty() {
+            &self.items[..self.len]
+        } else {
+            &self.overflow
+        }
+    }
+}
+
+/// One stream event. Spans borrow the chunk buffer, so the sink must consume the
+/// event before the parser is used again.
+pub enum XmlEvent<'a> {
     /// An opening tag. `offset` is the `<`.
     Open {
-        name: String,
-        attrs: Vec<(String, String)>,
+        name: Name,
+        attrs: &'a [Attribute<'a>],
         offset: usize,
     },
     /// A closing tag. `offset` is just past the `>` of `</…>`.
-    Close { name: String, offset: usize },
-    /// Character data between tags. Offsets bound the raw text.
+    Close { name: Name, offset: usize },
+    /// Character data between tags. `text` is borrowed when the run was one
+    /// contiguous slice, owned when it spanned several.
     Text {
-        text: String,
+        text: Cow<'a, str>,
         start: usize,
         end: usize,
     },
 }
 
-struct TagScan {
-    name: String,
-    cursor: usize,
-    closing: bool,
-}
-
-struct AttributeScan {
-    name: String,
-    value: String,
-    next: usize,
-    assign: bool,
-}
-
+/// Streaming XML tokenizer.
 pub struct XmlStreamParser {
-    buffer: Vec<u16>,
-    /// Absolute UTF-16 offset of `buffer[0]`.
-    consumed: usize,
-    text_buffer: Vec<u16>,
-    text_start: isize,
-    text_end: isize,
-    events: Vec<XmlEvent>,
+    buffer: Vec<u8>,
+    /// UTF-16 offset of `buffer[0]`.
+    base_u16: usize,
+    /// Cached mapping cursor: buffer index and its absolute UTF-16 offset.
+    map_byte: usize,
+    map_u16: usize,
+    names: FastMap<u64, Vec<Name>>,
+    text_start: Option<usize>,
+    text_end: usize,
+    text_slice: Option<(usize, usize)>,
+    text_owned: String,
+    text_parts: usize,
+    /// All input so far is ASCII, so byte and UTF-16 offsets coincide.
+    ascii: bool,
 }
 
 impl XmlStreamParser {
     pub fn new() -> Self {
         Self {
             buffer: Vec::new(),
-            consumed: 0,
-            text_buffer: Vec::new(),
-            text_start: -1,
-            text_end: -1,
-            events: Vec::new(),
+            base_u16: 0,
+            map_byte: 0,
+            map_u16: 0,
+            names: FastMap::default(),
+            text_start: None,
+            text_end: 0,
+            text_slice: None,
+            text_owned: String::new(),
+            text_parts: 0,
+            ascii: true,
         }
+    }
+
+    /// UTF-16 offset of buffer index `at`. Calls must move forward.
+    fn offset(&mut self, at: usize) -> usize {
+        if self.ascii {
+            self.map_byte = at;
+            return self.base_u16 + at;
+        }
+        if at < self.map_byte {
+            self.map_byte = 0;
+            self.map_u16 = self.base_u16;
+        }
+        for &byte in &self.buffer[self.map_byte..at] {
+            if byte & 0xC0 != 0x80 {
+                self.map_u16 += if byte >= 0xF0 { 2 } else { 1 };
+            }
+        }
+        self.map_byte = at;
+        self.map_u16
+    }
+
+    fn drain(&mut self, at: usize) {
+        if at == 0 {
+            return;
+        }
+        if self.ascii {
+            self.base_u16 += at;
+        } else {
+            self.offset(at);
+            self.base_u16 = self.map_u16;
+        }
+        self.buffer.drain(..at);
+        self.map_byte = 0;
     }
 
     /// Feeds one decoded text chunk.
-    pub fn write(&mut self, chunk: &str) {
+    pub fn write(&mut self, chunk: &str, sink: &mut impl FnMut(XmlEvent<'_>)) {
         if chunk.is_empty() {
             return;
         }
-        self.buffer.extend(chunk.encode_utf16());
-        self.consume(false);
-    }
-
-    /// Ends the stream: any complete tail is consumed, an unterminated construct is dropped.
-    pub fn end(&mut self) {
-        self.consume(true);
-        self.flush_text();
-        self.buffer.clear();
-    }
-
-    /// Takes the events emitted so far, in document order.
-    pub fn drain(&mut self) -> Vec<XmlEvent> {
-        std::mem::take(&mut self.events)
-    }
-
-    fn consume(&mut self, final_chunk: bool) {
-        let at = self.consume_range(final_chunk);
-        if at > 0 {
-            self.consumed += at;
-            self.buffer.drain(..at);
+        if !chunk.is_ascii() {
+            self.ascii = false;
         }
+        self.buffer.extend_from_slice(chunk.as_bytes());
+        self.consume(false, sink);
     }
 
-    /// Consumes every complete construct; returns the buffer prefix length to drop.
-    fn consume_range(&mut self, final_chunk: bool) -> usize {
+    /// Ends the stream: consumes the complete tail, drops an unterminated construct.
+    pub fn end(&mut self, sink: &mut impl FnMut(XmlEvent<'_>)) {
+        self.consume(true, sink);
+        self.flush_text(sink);
+    }
+
+    fn consume(&mut self, final_chunk: bool, sink: &mut impl FnMut(XmlEvent<'_>)) {
+        let at = self.consume_range(final_chunk, sink);
+        self.drain(at);
+    }
+
+    fn consume_range(&mut self, final_chunk: bool, sink: &mut impl FnMut(XmlEvent<'_>)) -> usize {
         let mut at = 0;
         while at < self.buffer.len() {
-            let step = self.consume_step(at, final_chunk);
-            if step.1 < 0 {
-                return self.stopped_at(step.0, final_chunk);
+            let Some(lt) = find_byte(&self.buffer, b'<', at) else {
+                if final_chunk {
+                    self.append_text(at, self.buffer.len(), sink);
+                    self.flush_text(sink);
+                    return self.buffer.len();
+                }
+                return at;
+            };
+            if lt > at {
+                self.append_text(at, lt, sink);
             }
-            at = step.1 as usize;
+            self.flush_text(sink);
+            match self.read_construct(lt, final_chunk, sink) {
+                Some(end) => at = end,
+                None => return lt,
+            }
         }
         at
     }
 
-    /// The prefix to drop when a construct is incomplete: all of it at end-of-stream.
-    fn stopped_at(&self, at: usize, final_chunk: bool) -> usize {
-        if final_chunk {
-            self.buffer.len()
-        } else {
-            at
-        }
-    }
-
-    /// Consumes the text and one construct at `at`; `end` is -1 when incomplete.
-    fn consume_step(&mut self, at: usize, final_chunk: bool) -> (usize, isize) {
-        let lt = index_of(&self.buffer, b'<' as u16, at);
-        let Some(lt) = lt else {
-            self.emit_text(at, self.buffer.len());
-            return (self.buffer.len(), self.buffer.len() as isize);
-        };
-        if lt > at {
-            self.emit_text(at, lt);
-        }
-        // A construct always ends a text run: flush before parsing it, so a text run
-        // split by the chunk boundary is still emitted as one event.
-        self.flush_text();
-        (lt, self.read_construct(lt, final_chunk))
-    }
-
-    fn emit_text(&mut self, from: usize, to: usize) {
+    fn append_text(&mut self, from: usize, to: usize, sink: &mut impl FnMut(XmlEvent<'_>)) {
         if to <= from {
             return;
         }
-        if self.breaks_text_run(from) {
-            self.flush_text();
-        }
-        self.append_text(from, to);
-    }
-
-    /// True when the run so far ended before this range, so it must be flushed first.
-    fn breaks_text_run(&self, from: usize) -> bool {
-        self.text_start >= 0 && self.consumed + from != self.text_end as usize
-    }
-
-    fn append_text(&mut self, from: usize, to: usize) {
-        if self.text_start < 0 {
-            self.text_start = (self.consumed + from) as isize;
-        }
-        self.text_buffer.extend_from_slice(&self.buffer[from..to]);
-        self.text_end = (self.consumed + to) as isize;
-    }
-
-    fn flush_text(&mut self) {
-        if self.text_start < 0 || self.text_buffer.is_empty() {
-            self.text_start = -1;
-            self.text_end = -1;
-            self.text_buffer.clear();
+        let start = self.offset(from);
+        let end = self.offset(to);
+        if self.text_start.is_none() {
+            if self.buffer[from..to]
+                .iter()
+                .all(|byte| is_xml_whitespace(*byte))
+            {
+                return;
+            }
+            self.text_start = Some(start);
+            self.text_end = end;
+            self.text_slice = Some((from, to));
+            self.text_parts = 1;
             return;
         }
-        let text = String::from_utf16_lossy(&self.text_buffer);
-        let start = self.text_start as usize;
-        let end = self.text_end as usize;
-        self.text_start = -1;
-        self.text_end = -1;
-        self.text_buffer.clear();
-        self.events.push(XmlEvent::Text { text, start, end });
-    }
-
-    /// Consumes one construct at `at`; returns the index past it, or -1 when incomplete.
-    fn read_construct(&mut self, at: usize, final_chunk: bool) -> isize {
-        match self.skip_markup(at, final_chunk) {
-            Some(end) => end,
-            None => self.read_tag(at),
+        if self.text_end != start {
+            self.flush_text(sink);
+            self.append_text(from, to, sink);
+            return;
         }
+        if self.text_parts == 1 {
+            if let Some((first, last)) = self.text_slice.take() {
+                self.text_owned.push_str(
+                    std::str::from_utf8(&self.buffer[first..last]).expect("chunk bytes are UTF-8"),
+                );
+            }
+        }
+        self.text_owned
+            .push_str(std::str::from_utf8(&self.buffer[from..to]).expect("chunk bytes are UTF-8"));
+        self.text_parts += 1;
+        self.text_end = end;
     }
 
-    /// Skips a comment, CDATA, PI or declaration at `at`; `None` when a tag starts there.
-    fn skip_markup(&mut self, at: usize, final_chunk: bool) -> Option<isize> {
+    fn flush_text(&mut self, sink: &mut impl FnMut(XmlEvent<'_>)) {
+        let Some(start) = self.text_start.take() else {
+            return;
+        };
+        let end = self.text_end;
+        let owned = std::mem::take(&mut self.text_owned);
+        let text = match self.text_slice.take() {
+            Some((from, to)) if self.text_parts == 1 => Cow::Borrowed(
+                std::str::from_utf8(&self.buffer[from..to]).expect("chunk bytes are UTF-8"),
+            ),
+            _ => Cow::Owned(owned),
+        };
+        self.text_parts = 0;
+        sink(XmlEvent::Text { text, start, end });
+    }
+
+    /// Consumes one construct at `at`; returns the byte index past it, or `None`
+    /// when it is incomplete and more input may arrive.
+    fn read_construct(
+        &mut self,
+        at: usize,
+        final_chunk: bool,
+        sink: &mut impl FnMut(XmlEvent<'_>),
+    ) -> Option<usize> {
         if starts_with(&self.buffer, at, COMMENT_OPEN) {
-            return Some(self.advance_past(at + COMMENT_OPEN.len(), COMMENT_CLOSE, final_chunk));
+            return self.skip_until(at, COMMENT_OPEN.len(), COMMENT_CLOSE, final_chunk);
         }
         if starts_with(&self.buffer, at, CDATA_OPEN) {
-            return self.read_cdata(at, final_chunk);
+            let content = at + CDATA_OPEN.len();
+            let close = find_slice(&self.buffer, CDATA_CLOSE, content)?;
+            self.append_text(content, close, sink);
+            self.flush_text(sink);
+            return Some(close + CDATA_CLOSE.len());
         }
-        if starts_with(&self.buffer, at, &[b'<' as u16, b'?' as u16]) {
-            return Some(self.advance_past(at + 2, &[b'?' as u16, b'>' as u16], final_chunk));
-        }
-        self.skip_declaration_tag(at, final_chunk)
-    }
-
-    fn read_cdata(&mut self, at: usize, final_chunk: bool) -> Option<isize> {
-        if !starts_with(&self.buffer, at, CDATA_OPEN) {
-            return None;
-        }
-        let content_start = at + CDATA_OPEN.len();
-        match index_of_slice(&self.buffer, CDATA_CLOSE, content_start) {
-            Some(close) => {
-                self.emit_text(content_start, close);
-                Some((close + CDATA_CLOSE.len()) as isize)
+        if starts_with(&self.buffer, at, b"<!") || starts_with(&self.buffer, at, b"<?") {
+            let source = std::str::from_utf8(&self.buffer[at..]).expect("chunk bytes are UTF-8");
+            let end = markup_declaration_end(source, 0);
+            if end == usize::MAX {
+                return if final_chunk {
+                    Some(self.buffer.len())
+                } else {
+                    None
+                };
             }
-            None => Some(self.incomplete_end(final_chunk)),
+            return Some(at + end);
+        }
+        self.read_tag(at, final_chunk, sink)
+    }
+
+    fn skip_until(&self, at: usize, from: usize, close: &[u8], final_chunk: bool) -> Option<usize> {
+        match find_slice(&self.buffer, close, at + from) {
+            Some(end) => Some(end + close.len()),
+            None if final_chunk => Some(self.buffer.len()),
+            None => None,
         }
     }
 
-    fn skip_declaration_tag(&mut self, at: usize, final_chunk: bool) -> Option<isize> {
-        if !starts_with(&self.buffer, at, &[b'<' as u16, b'!' as u16]) {
-            return None;
-        }
-        Some(self.skip_declaration(at, final_chunk))
+    fn read_tag(
+        &mut self,
+        at: usize,
+        final_chunk: bool,
+        sink: &mut impl FnMut(XmlEvent<'_>),
+    ) -> Option<usize> {
+        let gt = match find_tag_close(&self.buffer, at) {
+            Some(gt) => gt,
+            None if final_chunk => return Some(self.buffer.len()),
+            None => return None,
+        };
+        self.emit_tag(at, gt, sink);
+        Some(gt + 1)
     }
 
-    /// The cursor past `close_token`, or the incomplete marker at end-of-stream.
-    fn advance_past(&mut self, from: usize, close_token: &[u16], final_chunk: bool) -> isize {
-        match index_of_slice(&self.buffer, close_token, from) {
-            Some(close) => (close + close_token.len()) as isize,
-            None => self.incomplete_end(final_chunk),
-        }
-    }
-
-    fn incomplete_end(&self, final_chunk: bool) -> isize {
-        if final_chunk {
-            self.buffer.len() as isize
-        } else {
-            -1
-        }
-    }
-
-    /// Reads one start/end/self-closing tag.
-    fn read_tag(&mut self, at: usize) -> isize {
-        let gt = self.tag_end(at);
-        if gt < 0 {
-            return -1;
-        }
-        let gt = gt as usize;
-        let raw = self.buffer[at..=gt].to_vec();
-        self.emit_tag(&raw, at, gt);
-        (gt + 1) as isize
-    }
-
-    fn emit_tag(&mut self, raw: &[u16], at: usize, gt: usize) {
-        let tag = scan_tag(raw);
-        if tag.name.is_empty() {
+    fn emit_tag(&mut self, at: usize, gt: usize, sink: &mut impl FnMut(XmlEvent<'_>)) {
+        let closing = self.buffer.get(at + 1) == Some(&b'/');
+        let name_start = if closing { at + 2 } else { at + 1 };
+        let name_end = name_start
+            + self.buffer[name_start..gt]
+                .iter()
+                .position(|byte| is_tag_name_end(*byte))
+                .unwrap_or(gt - name_start);
+        if name_end == name_start {
             return;
         }
-        if tag.closing {
-            self.events.push(XmlEvent::Close {
-                name: tag.name,
-                offset: self.consumed + gt + 1,
+        let name = {
+            let raw_name =
+                std::str::from_utf8(&self.buffer[name_start..name_end]).expect("UTF-8 chunk");
+            intern_name(&mut self.names, strip_xml_prefix(raw_name))
+        };
+        let offset = self.offset(at);
+        let close_offset = self.offset(gt + 1);
+        if closing {
+            sink(XmlEvent::Close {
+                name,
+                offset: close_offset,
             });
             return;
         }
-        let attrs = read_attributes(raw, tag.cursor);
-        self.events.push(XmlEvent::Open {
-            name: tag.name.clone(),
-            attrs,
-            offset: self.consumed + at,
-        });
-        if ends_with(raw, &[b'/' as u16, b'>' as u16]) {
-            self.events.push(XmlEvent::Close {
-                name: tag.name,
-                offset: self.consumed + gt + 1,
+        let attrs = read_attributes(&self.buffer[at..gt + 1], name_end - at);
+        let self_closing = gt > at && self.buffer[gt - 1] == b'/';
+        if self_closing {
+            sink(XmlEvent::Open {
+                name: name.clone(),
+                attrs: attrs.as_slice(),
+                offset,
+            });
+            sink(XmlEvent::Close {
+                name,
+                offset: close_offset,
+            });
+        } else {
+            sink(XmlEvent::Open {
+                name,
+                attrs: attrs.as_slice(),
+                offset,
             });
         }
     }
+}
 
-    /// The offset of the `>` that ends the tag at `at`, quote-aware.
-    fn tag_end(&self, at: usize) -> isize {
-        let mut quote: Option<u16> = None;
-        for j in at + 1..self.buffer.len() {
-            let character = self.buffer[j];
-            quote = next_quote(quote, character);
-            if is_tag_close(quote, character) {
-                return j as isize;
+fn intern_name(names: &mut FastMap<u64, Vec<Name>>, raw: &str) -> Name {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in raw.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    if let Some(bucket) = names.get(&hash) {
+        for name in bucket {
+            if name.as_str() == raw {
+                return name.clone();
             }
         }
-        -1
     }
-
-    /// Skips `<!DOCTYPE …>` including an internal subset in brackets.
-    fn skip_declaration(&self, at: usize, final_chunk: bool) -> isize {
-        let source = String::from_utf16_lossy(&self.buffer[at..]);
-        let end = markup_declaration_end(&source, 0);
-        if end != usize::MAX && end > 0 {
-            let prefix = utf16_len(&source[..end]);
-            return (at + prefix) as isize;
-        }
-        if final_chunk {
-            self.buffer.len() as isize
-        } else {
-            -1
-        }
-    }
+    let name = Name::from(raw);
+    names.entry(hash).or_default().push(name.clone());
+    name
 }
 
 impl Default for XmlStreamParser {
@@ -316,186 +429,122 @@ impl Default for XmlStreamParser {
     }
 }
 
-fn next_quote(quote: Option<u16>, character: u16) -> Option<u16> {
-    if let Some(open) = quote {
-        return if character == open { None } else { Some(open) };
+fn read_attributes(raw: &[u8], mut cursor: usize) -> Attributes<'_> {
+    let mut attrs = Attributes::new();
+    loop {
+        cursor = skip_whitespace(raw, cursor);
+        match raw.get(cursor) {
+            None | Some(b'>') | Some(b'/') => return attrs,
+            _ => {}
+        }
+        let name_end = scan_attribute_name(raw, cursor);
+        let after_name = skip_whitespace(raw, name_end);
+        if raw.get(after_name) != Some(&b'=') {
+            attrs.push(Attribute {
+                name: strip_xml_prefix(
+                    std::str::from_utf8(&raw[cursor..name_end]).expect("chunk bytes are UTF-8"),
+                ),
+                value: "",
+            });
+            cursor = after_name;
+            continue;
+        }
+        let value_start = skip_whitespace(raw, after_name + 1);
+        let (value, next) = scan_attribute_value(raw, value_start);
+        attrs.push(Attribute {
+            name: strip_xml_prefix(
+                std::str::from_utf8(&raw[cursor..name_end]).expect("chunk bytes are UTF-8"),
+            ),
+            value,
+        });
+        cursor = next;
     }
-    if is_quote(character) {
-        Some(character)
-    } else {
-        None
-    }
 }
 
-fn is_quote(character: u16) -> bool {
-    character == b'"' as u16 || character == b'\'' as u16
-}
-
-fn is_tag_close(quote: Option<u16>, character: u16) -> bool {
-    quote.is_none() && character == b'>' as u16
-}
-
-fn scan_tag(raw: &[u16]) -> TagScan {
-    let closing = raw.get(1) == Some(&(b'/' as u16));
-    let start = if closing { 2 } else { 1 };
-    let cursor = scan_tag_name(raw, start);
-    let name = String::from_utf16_lossy(&raw[start..cursor]);
-    TagScan {
-        name: strip_xml_prefix(&name).to_string(),
-        cursor,
-        closing,
-    }
-}
-
-fn scan_tag_name(raw: &[u16], from: usize) -> usize {
+fn scan_attribute_name(raw: &[u8], from: usize) -> usize {
     let mut cursor = from;
-    while cursor < raw.len() && !is_tag_name_terminator(raw[cursor]) {
+    while cursor < raw.len() {
+        let byte = raw[cursor];
+        if is_xml_whitespace(byte) || byte == b'=' || byte == b'/' || byte == b'>' {
+            break;
+        }
         cursor += 1;
     }
     cursor
 }
 
-fn is_tag_name_terminator(character: u16) -> bool {
-    character == b'>' as u16 || character == b'/' as u16 || is_xml_whitespace(character)
-}
-
-fn read_attributes(raw: &[u16], from: usize) -> Vec<(String, String)> {
-    let mut attrs = Vec::new();
-    let mut at = from;
-    while at < raw.len() {
-        at = skip_whitespace(raw, at);
-        if is_attribute_list_end(raw.get(at).copied()) {
-            break;
+fn scan_attribute_value(raw: &[u8], from: usize) -> (&str, usize) {
+    match raw.get(from) {
+        Some(quote @ (b'"' | b'\'')) => {
+            let close = find_byte(raw, *quote, from + 1).unwrap_or(raw.len());
+            let value = std::str::from_utf8(&raw[from + 1..close]).expect("chunk bytes are UTF-8");
+            (value, (close + 1).min(raw.len()))
         }
-        let attribute = scan_attribute(raw, at);
-        if attribute.assign {
-            attrs.push((attribute.name, attribute.value));
+        _ => {
+            let mut cursor = from;
+            while cursor < raw.len() && !is_unquoted_value_end(raw[cursor]) {
+                cursor += 1;
+            }
+            (
+                std::str::from_utf8(&raw[from..cursor]).expect("chunk bytes are UTF-8"),
+                cursor,
+            )
         }
-        at = attribute.next;
-    }
-    attrs
-}
-
-fn scan_attribute(raw: &[u16], from: usize) -> AttributeScan {
-    let name_end = scan_attribute_name(raw, from);
-    let name = String::from_utf16_lossy(&raw[from..name_end]);
-    let name = strip_xml_prefix(&name).to_string();
-    let after_name = skip_whitespace(raw, name_end);
-    if raw.get(after_name) != Some(&(b'=' as u16)) {
-        return AttributeScan {
-            assign: !name.is_empty(),
-            name,
-            value: String::new(),
-            next: after_name,
-        };
-    }
-    let value = scan_attribute_value(raw, skip_whitespace(raw, after_name + 1));
-    AttributeScan {
-        name,
-        value: value.0,
-        next: value.1,
-        assign: true,
     }
 }
 
-fn scan_attribute_name(raw: &[u16], from: usize) -> usize {
-    let mut at = from;
-    while at < raw.len() && !is_attribute_name_end(raw[at]) {
-        at += 1;
+fn is_unquoted_value_end(byte: u8) -> bool {
+    is_xml_whitespace(byte) || byte == b'>' || byte == b'/'
+}
+
+fn is_tag_name_end(byte: u8) -> bool {
+    byte == b'>' || byte == b'/' || is_xml_whitespace(byte)
+}
+
+fn skip_whitespace(raw: &[u8], mut from: usize) -> usize {
+    while from < raw.len() && is_xml_whitespace(raw[from]) {
+        from += 1;
     }
-    at
+    from
 }
 
-fn is_attribute_name_end(character: u16) -> bool {
-    character == b'=' as u16
-        || character == b'>' as u16
-        || character == b'/' as u16
-        || is_xml_whitespace(character)
-}
-
-fn scan_attribute_value(raw: &[u16], from: usize) -> (String, usize) {
-    if from >= raw.len() {
-        return (String::new(), from);
+/// Finds the `>` that closes a tag, ignoring quoted `>` characters.
+fn find_tag_close(raw: &[u8], at: usize) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    let mut cursor = at + 1;
+    while cursor < raw.len() {
+        let byte = raw[cursor];
+        if let Some(open) = quote {
+            if byte == open {
+                quote = None;
+            }
+        } else if byte == b'"' || byte == b'\'' {
+            quote = Some(byte);
+        } else if byte == b'>' {
+            return Some(cursor);
+        }
+        cursor += 1;
     }
-    let quote = raw[from];
-    if is_quote(quote) {
-        let close = scan_until(raw, from + 1, quote);
-        return (
-            String::from_utf16_lossy(&raw[from + 1..close]),
-            after_close(raw, close),
-        );
-    }
-    let end = scan_unquoted(raw, from);
-    (String::from_utf16_lossy(&raw[from..end]), end)
+    None
 }
 
-fn scan_until(raw: &[u16], from: usize, character: u16) -> usize {
-    let mut at = from;
-    while at < raw.len() && raw[at] != character {
-        at += 1;
-    }
-    at
+fn starts_with(buffer: &[u8], at: usize, token: &[u8]) -> bool {
+    buffer.len() >= at + token.len() && &buffer[at..at + token.len()] == token
 }
 
-fn after_close(raw: &[u16], close: usize) -> usize {
-    if close < raw.len() {
-        close + 1
-    } else {
-        close
-    }
-}
-
-fn scan_unquoted(raw: &[u16], from: usize) -> usize {
-    let mut at = from;
-    while at < raw.len() && !is_unquoted_value_end(raw[at]) {
-        at += 1;
-    }
-    at
-}
-
-fn is_unquoted_value_end(character: u16) -> bool {
-    character == b'>' as u16 || is_xml_whitespace(character)
-}
-
-fn is_attribute_list_end(character: Option<u16>) -> bool {
-    character.is_none() || character == Some(b'>' as u16) || character == Some(b'/' as u16)
-}
-
-fn is_xml_whitespace(character: u16) -> bool {
-    matches!(character, 0x20 | 0x09 | 0x0a | 0x0d)
-}
-
-fn skip_whitespace(buffer: &[u16], from: usize) -> usize {
-    let mut at = from;
-    while at < buffer.len() && is_xml_whitespace(buffer[at]) {
-        at += 1;
-    }
-    at
-}
-
-fn starts_with(buffer: &[u16], at: usize, token: &[u16]) -> bool {
-    at + token.len() <= buffer.len() && &buffer[at..at + token.len()] == token
-}
-
-fn ends_with(buffer: &[u16], token: &[u16]) -> bool {
-    buffer.len() >= token.len() && &buffer[buffer.len() - token.len()..] == token
-}
-
-fn index_of(buffer: &[u16], character: u16, from: usize) -> Option<usize> {
-    buffer[from..]
+fn find_byte(buffer: &[u8], byte: u8, from: usize) -> Option<usize> {
+    buffer[from.min(buffer.len())..]
         .iter()
-        .position(|candidate| *candidate == character)
-        .map(|offset| from + offset)
+        .position(|candidate| *candidate == byte)
+        .map(|index| index + from)
 }
 
-fn index_of_slice(buffer: &[u16], token: &[u16], from: usize) -> Option<usize> {
-    if token.is_empty() || from > buffer.len() {
+fn find_slice(buffer: &[u8], token: &[u8], from: usize) -> Option<usize> {
+    if token.is_empty() || buffer.len() < from + token.len() {
         return None;
     }
-    let end = buffer.len().saturating_sub(token.len());
-    (from..=end).find(|at| &buffer[*at..*at + token.len()] == token)
-}
-
-fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
+    buffer[from..]
+        .windows(token.len())
+        .position(|window| window == token)
+        .map(|index| index + from)
 }

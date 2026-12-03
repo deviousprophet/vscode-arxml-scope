@@ -35,7 +35,7 @@ non-zero on a placement violation.
 |---|---|
 | `core/ecuc/*` | core scanner/rows/order/validate suites, row parity (`src/test/parity`), `ecucLargeFile`, `engineEdit` |
 | `core/diff/*` | `diffModel` (43 tests), `wordDiff`, `diffSemantic`, `renameScale`, `diffPage`; the `diffCodeParity` source contract when the Monaco surface changes ([diff-parity.md](../../.trellis/spec/frontend/diff-parity.md)) |
-| `core/index/*`, `host/indexService` | `indexBuilder`, `workspaceIndex`, `index` (extension), `indexBenchmark`, `validation` |
+| `core/index/*`, `host/indexService` | engine window, `IndexService` race/rebuild, golden index parity, `validation` |
 | `host/ecucEdit`, `host/ecucStructureEdit` | `editing`, `structureEdit`, `rescan`, `planMerge` |
 | `host/engine/*`, `rust/*` | `engine` suites, `engine:smoke`, row parity (`src/test/parity`), `engineEdit` |
 | `webview/*` | page + component suites for the touched component, `protocol`; the `ux-review` Preview mode for layout changes |
@@ -209,8 +209,8 @@ Covered: drafts, save/cancel, duplicates, invalid names, clear, discovery, persi
 
 ## INDEX — workspace index
 
-Covered: upsert/remove, split packages, ambiguity, globs, max size, encodings, watcher,
-rebuild race, 200k elements, reverse map invalidation.
+Covered: load/remove, split packages, ambiguity, globs, max size, encodings, watcher,
+rebuild race, reverse map invalidation, replay after an engine restart.
 
 | ID | Case | Expected |
 |---|---|---|

@@ -2,68 +2,91 @@
  * Owns the workspace index lifecycle: discovery, streamed reads, the file
  * watcher, the status bar item and the rebuild command behind it.
  *
- * Reads use a Node read stream plus a streaming `TextDecoder`, so a large ARXML
- * never has to be materialized as one string. Nothing is written to disk; the
- * index is rebuilt from the workspace on activation.
+ * The engine owns parsing, workspace state and every lookup. This service only
+ * feeds it text, tracks which files were handed over, and mirrors the engine's
+ * answers. Nothing is written to disk; the engine is rebuilt from the workspace
+ * on activation.
  */
 import { createReadStream, promises as fs } from 'fs';
 import * as vscode from 'vscode';
-import { IndexBuilder } from '../core/index/indexBuilder';
 import { compileExcludes } from '../core/index/glob';
 import { RebuildGuard } from '../core/index/rebuildGuard';
 import { detectEncoding } from '../core/text/encoding';
 import type {
+	DefinitionInfo,
 	FileIndex,
 	IndexDefinition,
 	IndexElement,
 	IndexReference,
 	IndexStats
 } from '../core/index/indexModel';
-import { resolveDefinition } from '../core/index/definitions';
-import type { DefinitionInfo } from '../core/index/definitions';
-import { WorkspaceIndex } from '../core/index/workspaceIndex';
-import type { ElementResolution, IndexSubscription } from '../core/index/workspaceIndex';
+import type { ElementResolution, IndexSubscription } from '../core/index/workspaceView';
 import { EngineWorkspace, type WorkspaceEngine } from './engine/engineWorkspace';
 import type { DefinitionSource } from './ecucEditorProvider';
 
 const DEBOUNCE_MS = 250;
 /** How long a save may claim its index projection is unchanged; the watcher fire is ~250 ms. */
 const STABLE_SAVE_MS = 2000;
-/** Read chunk; large enough to keep syscall overhead low, small enough to stay responsive. */
-const CHUNK_BYTES = 64 * 1024;
+
+/** One indexed file's metadata, mirrored from the engine's `FileIndex` answer. */
+interface IndexedFile {
+	lineStarts: readonly number[];
+	elements: number;
+	references: number;
+	definitions: number;
+	packages: readonly string[];
+}
 
 interface IndexSettings {
 	enabled: boolean;
+	exclude: readonly string[];
 	maxBytes: number;
-	exclude: string[];
 }
 
-/** Reads the index settings with the documented defaults. */
+function readExcludes(config: vscode.WorkspaceConfiguration): string[] {
+	const raw = config.get<unknown>('exclude', []);
+	if (Array.isArray(raw)) {
+		return raw.filter((entry): entry is string => typeof entry === 'string');
+	}
+	return typeof raw === 'string' ? [raw] : [];
+}
+
+function readMaxMegabytes(config: vscode.WorkspaceConfiguration): number {
+	const raw = config.get<unknown>('maxFileSizeMB', 50);
+	if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+		return 50;
+	}
+	return Math.max(1, raw);
+}
+
 export function indexSettings(): IndexSettings {
 	const config = vscode.workspace.getConfiguration('arxmlScope.index');
-	const enabled = config.get<boolean>('enabled', true);
-	const megabytes = config.get<number>('maxFileSizeMB', 50);
-	const safeMegabytes = typeof megabytes === 'number' && Number.isFinite(megabytes) ? Math.max(1, megabytes) : 50;
-	const rawExclude = config.get<unknown>('exclude', []);
-	const exclude = Array.isArray(rawExclude) ? rawExclude.filter((entry): entry is string => typeof entry === 'string') : [];
-	return { enabled, maxBytes: safeMegabytes * 1024 * 1024, exclude };
+	const maxBytes = readMaxMegabytes(config) * 1024 * 1024;
+	return {
+		enabled: config.get<unknown>('enabled', true) === true,
+		exclude: readExcludes(config),
+		maxBytes
+	};
 }
 
-/** True when this document belongs to a workspace folder and is not excluded. */
 export function isIndexableUri(uri: vscode.Uri): boolean {
 	if (vscode.workspace.getWorkspaceFolder(uri) === undefined) {
+		return false;
+	}
+	if (uri.scheme !== 'file') {
 		return false;
 	}
 	const relative = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
 	return !compileExcludes(indexSettings().exclude)(relative);
 }
 
-/** True when this file should be represented in the index at all. */
 function indexesFile(uri: vscode.Uri, settings: IndexSettings): boolean {
-	return settings.enabled && isIndexableUri(uri);
+	if (!settings.enabled) {
+		return false;
+	}
+	return isIndexableUri(uri);
 }
 
-/** True when a discovery hit is outside a workspace folder or excluded by settings. */
 function isExcludedUri(uri: vscode.Uri, exclude: (relative: string) => boolean): boolean {
 	if (vscode.workspace.getWorkspaceFolder(uri) === undefined) {
 		return true;
@@ -72,36 +95,25 @@ function isExcludedUri(uri: vscode.Uri, exclude: (relative: string) => boolean):
 	return exclude(relative);
 }
 
-/** `N file` / `N files`; one owner for the status bar and its tooltip. */
 function fileCountText(count: number): string {
 	return `${count} file${count === 1 ? '' : 's'}`;
 }
 
-/** The cross-file rule mode; `auto` needs at least one indexed definition. */
 export function crossFileRulesSetting(): 'auto' | 'always' | 'never' {
 	const value = vscode.workspace.getConfiguration('arxmlScope.validation').get<string>('crossFileRules', 'auto');
 	return value === 'always' || value === 'never' ? value : 'auto';
 }
 
-/** The status bar label for one index state. */
 function statusBarText(stats: IndexStats, building: boolean, modeLabel?: string): string {
 	if (building) {
 		return '$(sync~spin) ARXML Scope: indexing…';
 	}
-	const suffix = modeLabel === undefined ? '' : ` · ${modeLabel}`;
+	const suffix = modeLabel === undefined ? '' : ` (${modeLabel})`;
 	return `$(database) ARXML Scope: ${fileCountText(stats.files)} indexed${suffix}`;
 }
 
-/** The streaming decoder state for one file read. */
-interface FileDecoding {
-	decoder?: TextDecoder;
-	head: Buffer;
-}
-
-/** Why one discovered file never reached the index. */
 type IndexSkipReason = 'too-large' | 'unsupported-encoding' | 'unreadable';
 
-/** A reader refusal that knows its reason; anything else counts as unreadable. */
 class IndexSkipError extends Error {
 	constructor(readonly reason: Exclude<IndexSkipReason, 'unreadable'>) {
 		super(reason);
@@ -113,97 +125,84 @@ function skipReasonOf(error: unknown): IndexSkipReason {
 	return error instanceof IndexSkipError ? error.reason : 'unreadable';
 }
 
-/** Reads one ARXML file and returns its index contribution. */
-async function readFileIndex(uri: vscode.Uri, maxBytes: number): Promise<FileIndex | undefined> {
-	const stat = await fs.stat(uri.fsPath);
-	if (!stat.isFile()) {
-		return undefined;
+/** Starts the decoder once the head has enough bytes to identify the encoding. */
+function startDecoder(decoding: FileDecoding, parts: string[]): void {
+	const detected = detectEncoding(decoding.head);
+	if (detected === undefined) {
+		throw new IndexSkipError('unsupported-encoding');
 	}
+	decoding.decoder = new TextDecoder(detected.label);
+	parts.push(decoding.decoder.decode(decoding.head.subarray(detected.bomBytes), { stream: true }));
+	decoding.head = Buffer.alloc(0);
+}
+
+function finishDecoding(decoding: FileDecoding, parts: string[]): string {
+	if (decoding.decoder === undefined) {
+		throw new IndexSkipError('unsupported-encoding');
+	}
+	parts.push(decoding.decoder.decode());
+	return parts.join('');
+}
+
+function consumeChunk(decoding: FileDecoding, chunk: Buffer, parts: string[]): void {
+	if (decoding.decoder === undefined) {
+		decoding.head = Buffer.concat([decoding.head, chunk]);
+		if (decoding.head.length < 3) {
+			return;
+		}
+		startDecoder(decoding, parts);
+		return;
+	}
+	parts.push(decoding.decoder.decode(chunk, { stream: true }));
+}
+
+/** Reads one ARXML file as text for the engine to parse and index. */
+async function readSourceText(uri: vscode.Uri, maxBytes: number): Promise<string> {
+	const stat = await fs.stat(uri.fsPath);
 	if (stat.size > maxBytes) {
 		throw new IndexSkipError('too-large');
 	}
-	const builder = new IndexBuilder(uri.toString());
+	if (stat.size === 0) {
+		return '';
+	}
 	const decoding: FileDecoding = { head: Buffer.alloc(0) };
-	await feedFile(builder, decoding, uri);
-	finishDecoding(builder, decoding);
-	return builder.finish();
-}
-
-/** Streams the whole file into the builder, refusing an encoding the index cannot read. */
-async function feedFile(builder: IndexBuilder, decoding: FileDecoding, uri: vscode.Uri): Promise<void> {
+	const parts: string[] = [];
 	for await (const chunk of createReadStream(uri.fsPath, { highWaterMark: CHUNK_BYTES })) {
-		if (!writeChunk(builder, decoding, chunk)) {
-			throw new IndexSkipError('unsupported-encoding');
-		}
+		consumeChunk(decoding, chunk, parts);
 	}
+	return finishDecoding(decoding, parts);
 }
 
-/** Feeds one stream chunk through the decoder, detecting the encoding on the head. */
-function writeChunk(builder: IndexBuilder, decoding: FileDecoding, chunk: Buffer): boolean {
-	if (!Buffer.isBuffer(chunk)) {
-		return true;
-	}
-	if (decoding.decoder !== undefined) {
-		builder.write(decoding.decoder.decode(chunk, { stream: true }));
-		return true;
-	}
-	decoding.head = Buffer.concat([decoding.head, chunk]);
-	if (decoding.head.length < 3) {
-		return true;
-	}
-	return startDecoding(builder, decoding);
-}
-
-/** Creates the decoder once the first bytes identify the encoding; false on failure. */
-function startDecoding(builder: IndexBuilder, decoding: FileDecoding): boolean {
-	const detected = detectEncoding(decoding.head);
-	if (detected === undefined) {
-		return false;
-	}
-	decoding.decoder = new TextDecoder(detected.label);
-	builder.write(decoding.decoder.decode(decoding.head.subarray(detected.bomBytes), { stream: true }));
-	return true;
-}
-
-/** Flushes the decoder's pending bytes at end of stream. */
-function finishDecoding(builder: IndexBuilder, decoding: FileDecoding): void {
-	if (decoding.decoder !== undefined) {
-		builder.write(decoding.decoder.decode());
-	}
+/** The stream decoder state while one file is read. */
+interface FileDecoding {
+	head: Buffer;
+	decoder?: TextDecoder;
 }
 
 export class IndexService implements vscode.Disposable, DefinitionSource {
-	private readonly index = new WorkspaceIndex();
-	private readonly status: vscode.StatusBarItem;
+	/** Metadata for the URIs the engine currently holds; no contents, no lookups. */
+	private readonly indexedFiles = new Map<string, IndexedFile>();
+	private readonly listeners = new Set<() => void>();
+	private readonly skipped = new Map<string, IndexSkipReason>();
 	private readonly disposables: vscode.Disposable[] = [];
 	private readonly pending = new Map<string, ReturnType<typeof setTimeout>>();
-	/** Invalidates a file read that started before the current rebuild. */
 	private readonly guard = new RebuildGuard();
-	/** Files the watcher touched while a rebuild was reading; drained after `replaceAll`. */
 	private readonly dirtyDuringBuild = new Set<string>();
-	/** Why each skipped file was dropped; reported in the tooltip only. */
-	private readonly skipped = new Map<string, IndexSkipReason>();
-	/** Files dropped by `arxmlScope.index.exclude` during the last rebuild. */
-	private excludedCount = 0;
+	private readonly engineWorkspace: EngineWorkspace;
+	private readonly status: vscode.StatusBarItem;
 	private watcher?: vscode.FileSystemWatcher;
-	private building = false;
 	private started = false;
+	private building = false;
+	private excludedCount = 0;
+	private revisionValue = 0;
 	private lastIndexedAt?: number;
+	private lastBuildError?: string;
 	private rebuildPromise?: Promise<void>;
 	private rebuildQueued = false;
-	/** Saves whose edit could not change the index projection; one watcher fire each. */
 	private readonly stableUntil = new Map<string, number>();
-	/** The engine-owned index; `index` above stays the fallback until B3 parity. */
-	private readonly engineWorkspace?: EngineWorkspace;
-	private fallbackWarningLogged = false;
 
-	constructor(
-		private readonly reader: (uri: vscode.Uri, maxBytes: number) => Promise<FileIndex | undefined> = readFileIndex,
-		private readonly projection?: (uri: vscode.Uri) => Promise<FileIndex | undefined>,
-		engine?: WorkspaceEngine
-	) {
-		this.engineWorkspace =
-			engine === undefined ? undefined : new EngineWorkspace(engine, () => this.index.fileList());
+	constructor(engine: WorkspaceEngine) {
+		this.engineWorkspace = new EngineWorkspace(engine, (uris) => this.reloadTexts(uris));
 		this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
 		this.status.command = 'vscode-arxml-scope.cycleCrossFileRules';
 		this.disposables.push(this.status);
@@ -220,7 +219,10 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		this.disposables.push(
 			vscode.workspace.onDidChangeConfiguration((event) => {
 				if (event.affectsConfiguration('arxmlScope.index')) {
-					void this.onConfigurationChanged();
+					void this.onConfigurationChanged().catch(() => {
+						this.building = false;
+						this.updateStatus();
+					});
 				} else if (event.affectsConfiguration('arxmlScope.validation')) {
 					this.updateStatus();
 				}
@@ -237,58 +239,71 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		});
 	}
 
-	/** The current index, for the editor provider and the extension API. */
-	get workspaceIndex(): WorkspaceIndex {
-		return this.index;
+	/** Monotonic engine-mirror revision; providers use it only as a cache key. */
+	get revision(): number {
+		return this.revisionValue;
+	}
+
+	lineStartsFor(file: string): readonly number[] | undefined {
+		return this.indexedFiles.get(file)?.lineStarts;
+	}
+
+	/** The current index counts, for the status bar and the extension API. */
+	stats(): IndexStats {
+		let elements = 0;
+		let references = 0;
+		let definitions = 0;
+		const packages = new Set<string>();
+		for (const file of this.indexedFiles.values()) {
+			elements += file.elements;
+			references += file.references;
+			definitions += file.definitions;
+			for (const path of file.packages) {
+				packages.add(path);
+			}
+		}
+		return { files: this.indexedFiles.size, elements, references, definitions, packages: packages.size };
+	}
+
+	/** Number of URIs the engine currently holds. */
+	get size(): number {
+		return this.indexedFiles.size;
 	}
 
 	/**
-	 * The next watcher change for `uri` cannot alter its index projection (a parameter value
-	 * edit), so skip that one reindex. Unknown or still-building files always reindex.
+	 * Marks a save whose projection is already current; the watcher fire for the
+	 * same save is then ignored.
 	 */
 	markProjectionStable(uri: vscode.Uri): void {
 		this.stableUntil.set(uri.toString(), Date.now() + STABLE_SAVE_MS);
 	}
 
-	/** The raw status bar text (empty while the item is hidden). */
 	statusText(): string {
 		return this.status.text;
 	}
 
-	stats(): IndexStats {
-		return this.index.stats();
-	}
-
-	/** Resolves a `DEFINITION-REF` to the display shape, or nothing when absent/ambiguous. */
-	definition(definitionRef: string): DefinitionInfo | undefined {
-		return resolveDefinition(this.index, definitionRef);
-	}
-
-	/** How many definition bodies share this path (0, 1 or N). */
-	definitionCandidateCount(definitionRef: string): number {
-		return this.index.definitionCandidateCount(definitionRef);
-	}
-
-	/** Resolves a reference target across the workspace, with the reason kept. */
-	resolveTarget(targetPath: string, targetDest?: string, sourceFile?: string): ElementResolution {
-		return this.index.resolveTarget(targetPath, targetDest, sourceFile);
-	}
-
-	/** References that resolve to the given element, across every indexed file. */
-	referencesFor(target: IndexElement): IndexReference[] {
-		return this.index.referencesFor(target);
-	}
-
-	/**
-	 * The engine answers below; the synchronous methods above stay the fallback
-	 * until B3 proves parity. A missing engine, a rejected request or an engine
-	 * without the workspace ops all fall back to the local index.
-	 */
+	/** Engine-only: unavailable always means no answer, never a local fallback. */
 	async definitionEntryAsync(rawPath: string): Promise<IndexDefinition | undefined> {
-		return this.engineAnswer(
-			(workspace: EngineWorkspace) => workspace.definitionEntry(rawPath),
-			() => this.index.definitionEntry(rawPath)
-		);
+		return this.engineWorkspace.definitionEntry(rawPath);
+	}
+
+	/** The engine's definition display shape. */
+	async definitionAsync(definitionRef: string): Promise<DefinitionInfo | undefined> {
+		return this.engineWorkspace.definition(definitionRef);
+	}
+
+	async definitionCandidateCountAsync(definitionRef: string): Promise<number> {
+		return this.engineWorkspace.definitionCandidateCount(definitionRef);
+	}
+
+	/** The engine workspace snapshot, read-only for validation. */
+	async snapshotAsync(): Promise<readonly FileIndex[]> {
+		return this.engineWorkspace.snapshot();
+	}
+
+	/** Parses an open document through the engine. */
+	async fileIndexAsync(uri: vscode.Uri, text: string): Promise<FileIndex> {
+		return this.engineWorkspace.parse(uri.toString(), text);
 	}
 
 	async resolveTargetAsync(
@@ -296,71 +311,20 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		targetDest?: string,
 		sourceFile?: string
 	): Promise<ElementResolution> {
-		return this.engineAnswer(
-			(workspace: EngineWorkspace) => workspace.resolveTarget(targetPath, targetDest, sourceFile),
-			() => this.index.resolveTarget(targetPath, targetDest, sourceFile)
-		);
+		return this.engineWorkspace.resolveTarget(targetPath, targetDest, sourceFile);
 	}
 
 	async referencesForAsync(target: IndexElement): Promise<IndexReference[]> {
-		return this.engineAnswer(
-			(workspace: EngineWorkspace) => workspace.referencesFor(target),
-			() => this.index.referencesFor(target)
-		);
+		return this.engineWorkspace.referencesFor(target);
 	}
 
-	async definitionUsersAsync(
-		definitionPath: string
-	): Promise<Array<IndexElement | IndexReference>> {
-		return this.engineAnswer(
-			(workspace: EngineWorkspace) => workspace.definitionUsers(definitionPath),
-			() => this.index.definitionUsers(definitionPath)
-		);
+	async definitionUsersAsync(definitionPath: string): Promise<Array<IndexElement | IndexReference>> {
+		return this.engineWorkspace.definitionUsers(definitionPath);
 	}
 
 	/** Resolves after every queued engine workspace operation has run. */
 	async whenEngineIndexSynced(): Promise<void> {
-		await this.engineWorkspace?.whenIdle();
-	}
-
-	private async engineAnswer<T>(
-		run: (workspace: EngineWorkspace) => Promise<T>,
-		fallback: () => T
-	): Promise<T> {
-		if (this.engineWorkspace === undefined) {
-			return fallback();
-		}
-		try {
-			return await run(this.engineWorkspace);
-		} catch (error) {
-			// The engine may be restarting or lack the op; the local index is the
-			// declared fallback until the parity gate retires it.
-			if (!this.fallbackWarningLogged) {
-				this.fallbackWarningLogged = true;
-				console.warn('[arxml] engine workspace unavailable; using the in-process index', error);
-			}
-			return fallback();
-		}
-	}
-
-	/** Mirrors one fresh read into the engine index; the local index already has it. */
-	private pushToEngine(file: FileIndex): void {
-		void this.engineWorkspace?.upsert(file).catch(() => {
-			// The state listener replays the whole snapshot on the next request.
-		});
-	}
-
-	private removeFromEngine(uri: vscode.Uri): void {
-		void this.engineWorkspace?.remove(uri.toString()).catch(() => {
-			// The state listener replays the whole snapshot on the next request.
-		});
-	}
-
-	/** Replays the local snapshot, which stays the fallback and the rebuild source. */
-	private replaceEngineIndex(): void {
-		void this.engineWorkspace?.replaceAll(this.index.fileList()).catch(() => {
-			// A failed replay keeps the engine stale; the next request retries.
-		});
+		await this.engineWorkspace.whenIdle();
 	}
 
 	/** Rebuilds every file. Concurrent calls share one build chain. */
@@ -400,31 +364,63 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		}
 	}
 
-	/** The open-document projection, else the streamed disk read. */
-	private async readIndex(uri: vscode.Uri, maxBytes: number): Promise<FileIndex | undefined> {
-		let file: FileIndex | undefined;
-		try {
-			file = await this.projection?.(uri);
-		} catch {
-			file = undefined;
+	/** The open document's text, else the file read from disk. */
+	private async readIndex(uri: vscode.Uri, maxBytes: number): Promise<FileIndex> {
+		const text = await this.readText(uri, maxBytes);
+		return this.engineWorkspace.load(uri.toString(), text);
+	}
+
+	/** Reads one indexed file's text; an open document wins over the saved copy. */
+	private async readText(uri: vscode.Uri, maxBytes: number): Promise<string> {
+		const open = vscode.workspace.textDocuments.find((document) => document.uri.toString() === uri.toString());
+		if (open !== undefined) {
+			// A deleted file must not be resurrected from a lingering editor buffer.
+			await fs.stat(uri.fsPath);
+			const text = open.getText();
+			if (Buffer.byteLength(text) > maxBytes) {
+				throw new IndexSkipError('too-large');
+			}
+			return text;
 		}
-		return file ?? (await this.reader(uri, maxBytes));
+		return readSourceText(uri, maxBytes);
+	}
+
+	/** Re-reads indexed URIs after an engine restart; unreadable files are dropped. */
+	private async reloadTexts(uris: readonly string[]): Promise<Array<{ uri: string; text: string }>> {
+		const settings = indexSettings();
+		const texts: Array<{ uri: string; text: string }> = [];
+		let dropped = false;
+		for (const uri of uris) {
+			try {
+				texts.push({ uri, text: await this.readText(vscode.Uri.parse(uri), settings.maxBytes) });
+			} catch {
+				this.dropIndexed(uri);
+				dropped = true;
+			}
+		}
+		if (dropped) {
+			this.notify();
+		}
+		return texts;
 	}
 
 	/** Not indexable: drop any stale entry and publish only when it existed. */
 	private dropUnindexed(uri: vscode.Uri, publish: boolean): void {
-		if (this.index.remove(uri.toString())) {
-			this.removeFromEngine(uri);
-			if (publish) {
-				this.publish();
-			}
+		const key = uri.toString();
+		if (!this.indexedFiles.has(key) && !this.skipped.has(key)) {
+			return;
+		}
+		this.dropIndexed(key);
+		void this.engineWorkspace.remove(key);
+		if (publish) {
+			this.publish();
 		}
 	}
 
 	/** Stores a fresh read; `false` when a rebuild superseded it. */
 	private applyReadResult(
 		uri: vscode.Uri,
-		file: FileIndex | undefined,
+		file: FileIndex,
 		generation: number,
 		publish: boolean
 	): boolean {
@@ -457,16 +453,10 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		}
 	}
 
-	private storeReadResult(uri: vscode.Uri, file: FileIndex | undefined): void {
-		if (file === undefined) {
-			this.skipped.set(uri.toString(), 'unreadable');
-			this.index.remove(uri.toString());
-			this.removeFromEngine(uri);
-		} else {
-			this.skipped.delete(uri.toString());
-			this.index.upsert(file);
-			this.pushToEngine(file);
-		}
+	private storeReadResult(uri: vscode.Uri, file: FileIndex): void {
+		this.skipped.delete(uri.toString());
+		this.recordFile(file);
+		this.notify();
 	}
 
 	/**
@@ -480,8 +470,8 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		} else {
 			this.skipped.set(uri.toString(), skipReasonOf(error));
 		}
-		this.index.remove(uri.toString());
-		this.removeFromEngine(uri);
+		this.dropIndexed(uri.toString());
+		void this.engineWorkspace.remove(uri.toString());
 	}
 
 	private finishReindex(publish: boolean): void {
@@ -493,7 +483,8 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 
 	/** Subscribes to index changes without exposing the `vscode.EventEmitter`. */
 	subscribe(listener: () => void): IndexSubscription {
-		return this.index.onDidChange(listener);
+		this.listeners.add(listener);
+		return { dispose: () => this.listeners.delete(listener) };
 	}
 
 	dispose(): void {
@@ -501,40 +492,54 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 			clearTimeout(timer);
 		}
 		this.pending.clear();
-		this.engineWorkspace?.dispose();
+		this.engineWorkspace.dispose();
 		for (const disposable of this.disposables) {
 			disposable.dispose();
 		}
 		this.disposables.length = 0;
 	}
 
+	private async rebuildWith(settings: IndexSettings): Promise<void> {
+		const snapshot = await this.collectRebuildFiles(settings);
+		if (!indexSettings().enabled) {
+			// A disable that landed while discovery was running owns the final state.
+			await this.clearDisabledIndex();
+			return;
+		}
+		this.applyRebuildSnapshot(snapshot);
+		await this.drainDirtyDuringBuild(false);
+		this.lastBuildError = undefined;
+	}
+
 	private async runRebuild(): Promise<void> {
 		const settings = indexSettings();
 		if (!settings.enabled) {
-			this.clearDisabledIndex();
+			await this.clearDisabledIndex();
 			return;
 		}
 		this.beginBuilding();
 		try {
-			this.applyRebuildSnapshot(await this.collectRebuildFiles(settings));
-			await this.drainDirtyDuringBuild(false);
-			this.replaceEngineIndex();
-		} catch {
-			// Discovery or a surprising read failure keeps the previous index. The
-			// finally block still clears the busy state and publishes the status.
+			await this.rebuildWith(settings);
+		} catch (error) {
+			// Discovery or an engine read failure keeps the previous index and reports
+			// the outage; the finally block clears the busy state and publishes it.
+			this.lastBuildError = error instanceof Error ? error.message : String(error);
 		} finally {
 			this.finishBuilding();
 		}
 	}
 
 	/** The disabled index is empty and publishes that state immediately. */
-	private clearDisabledIndex(): void {
-		this.index.clear();
-		this.skipped.clear();
-		this.excludedCount = 0;
+	private async clearDisabledIndex(): Promise<void> {
+		for (const timer of this.pending.values()) {
+			clearTimeout(timer);
+		}
+		this.pending.clear();
+		this.lastBuildError = undefined;
+		this.resetIndex();
 		this.building = false;
-		this.replaceEngineIndex();
 		this.publish();
+		await this.engineWorkspace.loadMany([]);
 	}
 
 	private beginBuilding(): void {
@@ -544,42 +549,44 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	}
 
 	/** Discovers and reads every indexable file without touching the live index. */
-	private async collectRebuildFiles(
-		settings: IndexSettings
-	): Promise<{ files: FileIndex[]; skipped: Map<string, IndexSkipReason>; excluded: number }> {
+	private async collectRebuildFiles(settings: IndexSettings): Promise<{
+		files: FileIndex[];
+		skipped: Map<string, IndexSkipReason>;
+		excluded: number;
+	}> {
 		const uris = await vscode.workspace.findFiles('**/*.arxml');
 		uris.sort((left, right) => left.toString().localeCompare(right.toString()));
-		const files: FileIndex[] = [];
 		const skipped = new Map<string, IndexSkipReason>();
 		const exclude = compileExcludes(settings.exclude);
 		let excluded = 0;
+		const readable: vscode.Uri[] = [];
 		for (const uri of uris) {
 			if (isExcludedUri(uri, exclude)) {
 				excluded++;
 				continue;
 			}
-			await this.readRebuildFile(uri, settings.maxBytes, skipped, files);
+			readable.push(uri);
 		}
+		const texts = await this.readRebuildTexts(readable, settings.maxBytes, skipped);
+		const files = await this.engineWorkspace.loadMany(texts);
 		return { files, skipped, excluded };
 	}
 
-	/** Reads one discovery hit; an unreadable file is skipped, never fatal. */
-	private async readRebuildFile(
-		uri: vscode.Uri,
+	/** Reads the discovery hits as text; unreadable files stay skipped. */
+	private async readRebuildTexts(
+		uris: readonly vscode.Uri[],
 		maxBytes: number,
-		skipped: Map<string, IndexSkipReason>,
-		files: FileIndex[]
-	): Promise<void> {
-		try {
-			const file = await this.reader(uri, maxBytes);
-			if (file === undefined) {
-				skipped.set(uri.toString(), 'unreadable');
-			} else {
-				files.push(file);
+		skipped: Map<string, IndexSkipReason>
+	): Promise<Array<{ uri: string; text: string }>> {
+		const texts: Array<{ uri: string; text: string }> = [];
+		for (const uri of uris) {
+			try {
+				texts.push({ uri: uri.toString(), text: await readSourceText(uri, maxBytes) });
+			} catch (error) {
+				skipped.set(uri.toString(), skipReasonOf(error));
 			}
-		} catch (error) {
-			skipped.set(uri.toString(), skipReasonOf(error));
 		}
+		return texts;
 	}
 
 	/** Swaps in the collected snapshot, then reports exactly its skipped files. */
@@ -589,16 +596,21 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		excluded: number;
 	}): void {
 		this.excludedCount = snapshot.excluded;
-		this.index.replaceAll(snapshot.files);
+		this.indexedFiles.clear();
+		for (const file of snapshot.files) {
+			this.recordFile(file);
+		}
+		this.revisionValue++;
 		this.skipped.clear();
 		for (const [uri, reason] of snapshot.skipped) {
 			this.skipped.set(uri, reason);
 		}
+		this.notify();
 	}
 
 	/**
-	 * Saves that landed while the rebuild was reading must not be lost to
-	 * `replaceAll`; apply those files on top of the fresh snapshot.
+	 * Saves that landed while the rebuild was reading must not be lost to the
+	 * fresh snapshot; apply those files on top of it.
 	 */
 	private async drainDirtyDuringBuild(publish: boolean): Promise<void> {
 		const dirty = [...this.dirtyDuringBuild];
@@ -643,7 +655,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 			return false;
 		}
 		this.stableUntil.delete(key);
-		return !this.building && until >= Date.now() && this.index.file(key) !== undefined;
+		return !this.building && until >= Date.now() && this.indexedFiles.has(key);
 	}
 
 	private schedule(uri: vscode.Uri): void {
@@ -680,7 +692,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		this.markDirtyDuringBuild(key);
 		this.clearPendingTimer(key);
 		if (this.discardIndexedFile(key)) {
-			this.removeFromEngine(uri);
+			void this.engineWorkspace.remove(key);
 			this.lastIndexedAt = Date.now();
 			this.publish();
 		}
@@ -704,25 +716,51 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	/** Removes the file from both the index and the skipped list; true when either held it. */
 	private discardIndexedFile(key: string): boolean {
 		const wasSkipped = this.skipped.delete(key);
-		const removed = this.index.remove(key);
+		const removed = this.indexedFiles.delete(key);
+		if (removed) {
+			this.revisionValue++;
+			this.notify();
+		}
 		return removed || wasSkipped;
 	}
 
 	private async onConfigurationChanged(): Promise<void> {
 		const settings = indexSettings();
 		if (!settings.enabled) {
-			for (const timer of this.pending.values()) {
-				clearTimeout(timer);
-			}
-			this.pending.clear();
-			this.index.clear();
-			this.skipped.clear();
-			this.replaceEngineIndex();
-			this.publish();
+			await this.clearDisabledIndex();
 			return;
 		}
 		this.startWatcher();
 		await this.rebuild();
+	}
+
+	private notify(): void {
+		for (const listener of this.listeners) {
+			listener();
+		}
+	}
+
+	private resetIndex(): void {
+		this.indexedFiles.clear();
+		this.skipped.clear();
+		this.excludedCount = 0;
+		this.revisionValue++;
+		this.notify();
+	}
+
+	private recordFile(file: FileIndex): void {
+		this.indexedFiles.set(file.uri, {
+			lineStarts: file.lineStarts ?? [],
+			elements: file.elements.length,
+			references: file.references.length,
+			definitions: file.definitions.length,
+			packages: file.packages
+		});
+		this.revisionValue++;
+	}
+
+	private dropIndexed(key: string): void {
+		this.discardIndexedFile(key);
 	}
 
 	private publish(): void {
@@ -731,7 +769,13 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 
 	private updateStatus(): void {
 		const settings = indexSettings();
-		const stats = this.index.stats();
+		const stats = this.stats();
+		if (this.lastBuildError !== undefined && !this.building) {
+			this.status.text = '$(warning) ARXML Scope: index unavailable';
+			this.status.tooltip = `The Rust engine could not build the workspace index: ${this.lastBuildError}\nClick to cycle cross-file checks; run ARXML Scope: Rebuild Workspace Index to retry.`;
+			this.status.show();
+			return;
+		}
 		if (this.shouldHideStatus(settings, stats)) {
 			this.status.hide();
 			this.status.text = '';
@@ -787,6 +831,8 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		}
 	}
 }
+
+const CHUNK_BYTES = 64 * 1024;
 
 function workspaceFoldersExist(): boolean {
 	return (vscode.workspace.workspaceFolders?.length ?? 0) > 0;

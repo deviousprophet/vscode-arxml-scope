@@ -115,3 +115,24 @@ export interface IndexStats {
 	definitions: number;
 	packages: number;
 }
+
+/** One resolved definition, in the shape the row/details model consumes. */
+export interface DefinitionInfo {
+	/** The definition element tag, e.g. `ECUC-INTEGER-PARAM-DEF`. */
+	kind: string;
+	/** The normalized display type, e.g. `Integer`. */
+	type: string;
+	range?: string;
+	defaultValue?: string;
+	multiplicity?: string;
+	/** The destination type (`DESTINATION-REF`'s `DEST`) when declared. */
+	destination?: string;
+	literals?: string[];
+	description?: string;
+	/** The definition file's URI. */
+	file: string;
+	/** The definition file's last path segment, for the Details row. */
+	fileName: string;
+}
+
+export type DefinitionLookup = (definitionRef: string) => DefinitionInfo | undefined;

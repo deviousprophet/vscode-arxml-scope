@@ -43,13 +43,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 	context.subscriptions.push({ dispose: () => resolvedEngine.dispose() });
 	registerEngineStatus(context, resolvedEngine);
 
-	// The workspace index is in memory only. It starts in the background so a large
+	// The engine owns the workspace index. It starts in the background so a large
 	// workspace never delays activation.
-	const indexService = new IndexService(
-		undefined,
-		async (uri) => resolvedEngine.projectionFor?.(uri.toString()),
-		resolvedEngine
-	);
+	const indexService = new IndexService(resolvedEngine);
 	context.subscriptions.push(indexService);
 	indexService.start();
 	const validationService = new ValidationService(indexService);

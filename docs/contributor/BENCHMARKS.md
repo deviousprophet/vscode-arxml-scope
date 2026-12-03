@@ -12,10 +12,9 @@ npm run benchmark:index                      # small and large release-size case
 npm run benchmark:index -- --smoke           # compile-and-run check, small case only
 ```
 
-`npm run benchmark` still runs the TypeScript benchmark suite, including
-`indexBenchmark` for the TypeScript oracle. `npm run benchmark:index` runs the
-Rust benchmark directly against `arxml-core`; it does not start the engine or
-serialise `FileIndex` JSON.
+`npm run benchmark` runs the TypeScript benchmark suite; the TypeScript index benchmark was retired
+with the index fallback. `npm run benchmark:index` runs the Rust benchmark directly against
+`arxml-core`; it does not start the engine or serialise `FileIndex` JSON.
 
 Each run prints one JSON record per stage. `retainedMiB` is the live Rust heap
 over the pre-fixture baseline after the source text is dropped, measured with a
@@ -43,26 +42,31 @@ Node 26.13.1, rustc 1.97.1, `cargo bench` (`bench` profile, optimized), 3 Dec 20
 
 | Metric | Case | Release target | Measured | Status |
 |---|---|---:|---:|---|
-| Index build (parse + workspace + lookups) | small | — | 32.6 ms | ok |
-| Index build (parse + workspace + lookups) | large | ≤ 400 ms at 54 MiB | 2,151 ms (parse 1,967 ms, lookups 184 ms) | over target |
-| Retained index heap | small | — | 3.15 MiB | ok |
-| Retained index heap | large | ≤ 36 MiB | 164.12 MiB | over target |
-| Peak Rust heap during the run | large | — | 385.51 MiB | — |
-| Element hit / miss lookup | large | — | 0.0006 / 0.0012 ms | trend |
-| Definition lookup | large | — | 0.0005 ms | trend |
-| First reverse map build | large | — | 299.80 ms | trend |
-| Warm reverse lookup | large | — | 0.0008 ms | trend |
+| Index build (parse + workspace + lookups) | small | — | 6.1 ms | ok |
+| Index build (parse + workspace + lookups) | large | ≤ 400 ms at 54 MiB | 89.5 ms (parse 80.4 ms, lookups 9.1 ms) | ok |
+| Retained index heap | small | — | 0.84 MiB | ok |
+| Retained index heap | large | ≤ 36 MiB | 29.37 MiB | ok |
+| Peak Rust heap during the run | large | — | 138.59 MiB | — |
+| Element hit / miss lookup | large | — | 0.0003 / 0.0006 ms | trend |
+| Definition lookup | large | — | 0.0003 ms | trend |
+| First reverse map build | large | — | 23.69 ms | trend |
+| Warm reverse lookup | large | — | 0.0006 ms | trend |
 | Reference resolution | large | — | 0.0014 ms | trend |
-| One-file save (rebuild + upsert) | large | — | 70.37 ms | trend |
+| One-file save (rebuild + upsert) | large | — | 11.10 ms | trend |
 
-The small case measured 32.6 ms build, 3.15 MiB retained and 10.0 ms per save.
+The small case measured 6.1 ms build, 0.84 MiB retained and 2.2 ms per save.
 
-The large build and retained numbers miss the release targets from the feature
-plan. The parse dominates the build (2.0 s of 2.2 s), and the workspace keeps
-the `FileIndex` values plus cloned path-lookup entries for every element. This
-release records the numbers rather than changing index behaviour in B4; the
-in-process index remains the declared fallback, and closing this gap is required
-before that fallback can be removed.
+Both release targets now pass. The workspace parses straight into the compact
+per-file store: the tokenizer scans UTF-8 bytes, hands borrowed tag, attribute
+and text spans to the builder, and the builder writes fixed-size rows with
+interned path components and a dense value arena, so no owned `IndexElement`
+tree is produced for a workspace build. The owned model remains only for the
+single-file/diagnostic builder and is covered by a test that compares it with the
+compact path on every golden fixture. A bulk workspace build parses independent
+files across the available cores and reassembles them in input order; lookup
+construction is 9 ms of the 89.5 ms build. The same build on one worker measured
+360–410 ms across repeated runs on this machine; the bulk path keeps a wide
+margin for the gate.
 
 ## Native memory in engine status
 

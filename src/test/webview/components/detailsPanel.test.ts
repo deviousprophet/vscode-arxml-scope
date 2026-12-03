@@ -4,7 +4,7 @@ import {
 	definitionRows,
 	inspectorFields,
 } from '../../../webview/components/sidebar/detailsPanel/detailsPanel';
-import type { DefinitionInfo } from '../../../core/index/definitions';
+import type { DefinitionInfo } from '../../../core/index/indexModel';
 import type { EcucRow } from '../../../core/ecuc/renderRows';
 
 const DEFINITION: DefinitionInfo = {

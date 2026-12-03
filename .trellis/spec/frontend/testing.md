@@ -77,14 +77,13 @@ not keep a second gate table. The agent rules that go with them are:
 - Touch the engine or the protocol: run `engine:smoke`, `rust:test` and `npm test` (the row
   parity suite lives in `src/test/parity`). There is no
   TypeScript core fallback; a panel without an engine handle stays on the host row path only.
-- Touch the engine index or its TypeScript oracle: run `npm run parity:index`. It compares the
-  Rust engine with the TypeScript oracle over the committed golden set for index elements,
+- Touch the engine index: run `npm run parity:index`. It compares the
+  Rust engine with the committed golden answers over index elements,
   definitions, copy-aware resolution, the reverse map and navigation. An unrecorded difference
   fails the gate; a reviewed exception goes in
   [`src/test/parity/intentional-differences.json`](../../src/test/parity/intentional-differences.json)
-  with a reason, and the Rust golden tests read the same file. The TypeScript index
-  (`src/core/index`) may only be removed after this gate passes on the golden set; it is not
-  removed in 0.15.0.
+  with a reason, and the Rust golden tests read the same file. The engine is the only
+  workspace index owner; there is no TypeScript index to remove.
 - A docs-only change does not run the product suites. It must resolve every relative link, keep
   UTF-8 without replacement characters and leave the tree clean under `git diff --check`; run the
   design lint only when `DESIGN.md` changed.
@@ -259,9 +258,10 @@ stage, for example:
 {"_type":"large-file-summary","concurrentRetainedMiB":339,"documents":["left.arxml","right.arxml"]}
 ```
 
-`indexBenchmark.ts` builds a ~54 MiB synthetic ECUC file with 217k indexed elements, then resolves an
-element and a definition through `WorkspaceIndex`. It is the regression evidence for the array-spread
-lookup crash: the build and lookup stages must not exceed the shared retained-memory or time limits.
+`npm run benchmark:index` runs the Rust index bench (`arxml-core/benches/index_bench.rs`), which
+builds the large synthetic ECUC workspace and measures parse, workspace build and lookup. It is the
+regression evidence for the compact store and the row-parity cutover; the TypeScript index benchmark
+was retired with the fallback. Rust benchmarks are recorded in `docs/contributor/BENCHMARKS.md`.
 
 The CT `Benchmarks` job runs `npm run benchmark -- --continue`, uploads the log and renders it through
 `.github/scripts/summarize-tests.mjs`; `Finalize` requires both the UT and benchmark jobs. To add a
