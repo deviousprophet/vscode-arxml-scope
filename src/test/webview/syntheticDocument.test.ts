@@ -818,6 +818,124 @@ suite('synthetic ECUC document', () => {
 		);
 	});
 
+	/**
+	 * Three sibling containers. The middle one exists on the left only, so its
+	 * removal sits between two containers that exist on both sides.
+	 */
+	function adjacentDiffDocument(): DiffDocument {
+		const module = { ...moduleRow(), id: 'module:m#0', subtreeSize: 6 };
+		const first: EcucRow = {
+			...containerRow(),
+			id: 'container:m#0/first#0',
+			label: 'First',
+			shortName: 'First',
+			definitionRef: '/P/First',
+			title: '/P/First',
+			meta: [{ cls: 'short', text: '"First"', title: 'First' }]
+		};
+		const firstValue: EcucRow = {
+			...parameterRow(),
+			id: 'container:m#0/first#0/param:FirstValue#0',
+			parentId: first.id,
+			label: 'FirstValue'
+		};
+		const second: EcucRow = {
+			...containerRow(),
+			id: 'container:m#0/second#0',
+			label: 'Second',
+			shortName: 'Second',
+			definitionRef: '/P/Second',
+			title: '/P/Second',
+			meta: [{ cls: 'short', text: '"Second"', title: 'Second' }]
+		};
+		const secondValue: EcucRow = {
+			...parameterRow(),
+			id: 'container:m#0/second#0/param:SecondValue#0',
+			parentId: second.id,
+			label: 'SecondValue'
+		};
+		const third: EcucRow = {
+			...containerRow(),
+			id: 'container:m#0/third#0',
+			label: 'Third',
+			shortName: 'Third',
+			definitionRef: '/P/Third',
+			title: '/P/Third',
+			meta: [{ cls: 'short', text: '"Third"', title: 'Third' }]
+		};
+		const thirdValue: EcucRow = {
+			...parameterRow(),
+			id: 'container:m#0/third#0/param:ThirdValue#0',
+			parentId: third.id,
+			label: 'ThirdValue'
+		};
+		return {
+			left: { name: 'left.arxml', path: 'left.arxml' },
+			right: { name: 'right.arxml', path: 'right.arxml' },
+			leftHeader: { packages: ['P.Preview'] },
+			rightHeader: { packages: ['P.Preview'] },
+			labels: ['left.arxml', 'right.arxml'],
+			rows: [
+				diffRow(module, 'unchanged', module.id),
+				diffRow(first, 'unchanged', first.id),
+				diffRow(firstValue, 'changed', firstValue.id),
+				oneSidedDiffRow(second, 'removed', second.id, 'left'),
+				oneSidedDiffRow(secondValue, 'removed', secondValue.id, 'left'),
+				diffRow(third, 'unchanged', third.id),
+				diffRow(thirdValue, 'unchanged', thirdValue.id)
+			],
+			summary: { changed: 1, added: 0, removed: 2, unchanged: 4, renamed: 0 },
+			semanticSkipped: 0
+		};
+	}
+
+	test('a sibling container boundary leaves one unchanged blank anchor for the line diff', () => {
+		const perSide = buildDiffSyntheticDocuments(adjacentDiffDocument());
+		const left = perSide.left.text.split('\n');
+		const right = perSide.right.text.split('\n');
+
+		const firstClose = left.indexOf('    }');
+		const secondHeader = left.indexOf('    Second "Second"');
+		assert.ok(firstClose >= 0, 'the first container renders');
+		assert.ok(secondHeader > firstClose, 'the removed container follows the first');
+		assert.deepStrictEqual(
+			left.slice(firstClose + 1, secondHeader),
+			[''],
+			'the first and removed containers are separated by one blank anchor on the left'
+		);
+
+		const secondClose = left.indexOf('    }', secondHeader);
+		const thirdHeader = left.indexOf('    Third "Third"');
+		assert.ok(secondClose >= 0, 'the removed container closes');
+		assert.ok(thirdHeader > secondClose, 'the third header follows the removed container');
+		assert.deepStrictEqual(
+			left.slice(secondClose + 1, thirdHeader),
+			[''],
+			'the removed container ends before the next header on the left'
+		);
+
+		const rightFirstClose = right.indexOf('    }');
+		const rightThirdHeader = right.indexOf('    Third "Third"');
+		assert.ok(rightFirstClose >= 0, 'the first container renders on the right');
+		assert.ok(rightThirdHeader > rightFirstClose, 'the third header follows on the right');
+		assert.deepStrictEqual(
+			right.slice(rightFirstClose + 1, rightThirdHeader),
+			['', ''],
+			'the side without the removed container keeps a blank anchor on each side of the gap'
+		);
+
+		for (const [keys, lines] of [
+			[perSide.leftLineKeys, left],
+			[perSide.rightLineKeys, right]
+		] as const) {
+			lines.forEach((text, at) => {
+				if (text === '') {
+					assert.strictEqual(keys[at], undefined, 'a boundary blank belongs to no node');
+				}
+			});
+		}
+	});
+
 	test('a diff row with no label colors its quoted short name as the node label', () => {
 		const rowsModel = [{ ...moduleRow(), subtreeSize: 1 }, noLabelContainerRow()];
 		const document: DiffDocument = {
