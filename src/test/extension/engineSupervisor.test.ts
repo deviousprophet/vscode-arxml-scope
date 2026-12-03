@@ -8,7 +8,7 @@
 import * as assert from 'assert';
 
 import { EngineError, type EngineChunk, type EngineClient, type EngineSpawner } from '../../host/engine/engineClient';
-import { applyTextChanges, createEngineSupervisor, EngineSupervisor } from '../../host/engine/engineSupervisor';
+import { createEngineSupervisor, EngineSupervisor } from '../../host/engine/engineSupervisor';
 import { formatEngineHealth } from '../../host/engine/engineHealth';
 
 const ROW_OPTIONS = { sort: 'all' as const, sortExcept: [] };
@@ -137,7 +137,7 @@ suite('engine supervisor', () => {
 		const { clients, start } = fakeSpawner();
 		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
 		try {
-			const docId = await engine.openDocument('mem://left.arxml', '<A/>', ROW_OPTIONS);
+			const docId = await engine.openDocument('mem://left.arxml', () => '<A/>', ROW_OPTIONS);
 			assert.strictEqual(docId, 1);
 			assert.strictEqual(clients.length, 1);
 
@@ -150,7 +150,7 @@ suite('engine supervisor', () => {
 				text: '<A/>'
 			});
 
-			const second = await engine.openDocument('mem://right.arxml', '<B/>', ROW_OPTIONS);
+			const second = await engine.openDocument('mem://right.arxml', () => '<B/>', ROW_OPTIONS);
 			assert.strictEqual(second, 2, 'host ids are stable across processes');
 			assert.strictEqual((await engine.health?.())?.openDocuments, 2);
 		} finally {
@@ -162,8 +162,8 @@ suite('engine supervisor', () => {
 		const { clients, start } = fakeSpawner();
 		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
 		try {
-			const left = await engine.openDocument('mem://left.arxml', '<A/>', ROW_OPTIONS);
-			const right = await engine.openDocument('mem://right.arxml', '<B/>', ROW_OPTIONS);
+			const left = await engine.openDocument('mem://left.arxml', () => '<A/>', ROW_OPTIONS);
+			const right = await engine.openDocument('mem://right.arxml', () => '<B/>', ROW_OPTIONS);
 
 			clients[0].crashOnUpdate = left;
 			await assert.rejects(
@@ -189,15 +189,28 @@ suite('engine supervisor', () => {
 		}
 	});
 
-	test('replays the edited text, not the original text', async () => {
+	test('replays the text the host has now, not a copy the supervisor kept', async () => {
 		const { clients, start } = fakeSpawner();
 		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
 		try {
-			const docId = await engine.openDocument('mem://left.arxml', 'abcd', ROW_OPTIONS);
+			let text = 'abcd';
+			let reads = 0;
+			const docId = await engine.openDocument(
+				'mem://left.arxml',
+				() => {
+					reads++;
+					return text;
+				},
+				ROW_OPTIONS
+			);
+			assert.strictEqual(reads, 1, 'the text is read once for the open');
 			await engine.updateDocument(docId, [{ start: 1, end: 2, text: 'XY' }]);
+			// The host text moves on, including changes the engine never saw.
+			text = 'aXYcd and more';
 			clients[0].crash();
 			await engine.planEdit(docId, { kind: 'value', nodeId: 'n', value: '2' });
-			assert.strictEqual(clients[1].opened.get(1)?.text, 'aXYcd');
+			assert.strictEqual(reads, 2, 'the replay asks the host instead of a stored copy');
+			assert.strictEqual(clients[1].opened.get(1)?.text, 'aXYcd and more');
 		} finally {
 			engine.dispose();
 		}
@@ -209,7 +222,7 @@ suite('engine supervisor', () => {
 		};
 		const supervisor = new EngineSupervisor({ binary: 'fake', root: '/', start, maxRestarts: 2 });
 		await assert.rejects(() => supervisor.start(), /spawn failed/);
-		await assert.rejects(() => supervisor.openDocument('mem://x.arxml', '', ROW_OPTIONS), /unavailable/);
+		await assert.rejects(() => supervisor.openDocument('mem://x.arxml', () => '', ROW_OPTIONS), /unavailable/);
 		const health = await supervisor.health();
 		assert.strictEqual(health.state, 'failed');
 		assert.match(health.lastError ?? '', /spawn failed/);
@@ -220,7 +233,7 @@ suite('engine supervisor', () => {
 		const { clients, start } = fakeSpawner();
 		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start, maxRestarts: 3 });
 		try {
-			const docId = await engine.openDocument('mem://left.arxml', '<A/>', ROW_OPTIONS);
+			const docId = await engine.openDocument('mem://left.arxml', () => '<A/>', ROW_OPTIONS);
 			clients[0].crash();
 			await waitForClients(clients, 2);
 			await waitForRunning(engine);
@@ -245,7 +258,7 @@ suite('engine supervisor', () => {
 		const { clients, start } = fakeSpawner();
 		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
 		try {
-			const docId = await engine.openDocument('mem://left.arxml', '<A/>', ROW_OPTIONS);
+			const docId = await engine.openDocument('mem://left.arxml', () => '<A/>', ROW_OPTIONS);
 			clients[0].crash();
 			await waitForClients(clients, 2);
 			await waitForRunning(engine);
@@ -262,20 +275,10 @@ suite('engine supervisor', () => {
 	test('dispose stops restarts', async () => {
 		const { clients, start } = fakeSpawner();
 		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
-		await engine.openDocument('mem://left.arxml', '<A/>', ROW_OPTIONS);
+		await engine.openDocument('mem://left.arxml', () => '<A/>', ROW_OPTIONS);
 		engine.dispose();
 		await new Promise((resolve) => setTimeout(resolve, 200));
 		assert.strictEqual(clients.length, 1, 'no process was spawned after dispose');
-	});
-
-	test('applies UTF-16 edits in descending order', () => {
-		assert.strictEqual(
-			applyTextChanges('abcd', [
-				{ start: 0, end: 1, text: 'X' },
-				{ start: 2, end: 3, text: 'YZ' }
-			]),
-			'XbYZd'
-		);
 	});
 
 	test('formats every health field', async () => {

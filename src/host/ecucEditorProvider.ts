@@ -1466,7 +1466,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		const conditions = Object.fromEntries(this.conditionValues());
 		const version = session.document.version;
 		try {
-			const docId = await engine.openDocument(session.document.uri.toString(), session.document.getText(), {
+			const docId = await engine.openDocument(session.document.uri.toString(), () => session.document.getText(), {
 				sort: settings.sort,
 				sortExcept: settings.sortExcept,
 				conditions
