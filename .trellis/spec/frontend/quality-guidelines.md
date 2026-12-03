@@ -151,10 +151,12 @@ that is not obvious from the code.
   referencing file, otherwise returns all copies sorted; multiple local copies with one identity are
   all returned with the earliest local copy first. Differing identities stay ambiguous.
   `definitionCandidateCount` is how the UI says `N definitions found` without choosing one.
-- **Split copies and variants are not duplicates.** `duplicateShortName` suppresses cross-file
-  same-identity copies whose normalized content hashes differ (AUTOSAR split files) and copies whose
-  distinct non-empty `SW-SYSCOND` guards make them alternatives. Byte-identical copies, same-file
-  groups and differing identities stay reported. `multiplicity` counts the lower bound against the
+- **Split copies and condition alternatives are not duplicates.** `duplicateShortName` compares copies
+  only within one effective condition (own `SW-SYSCOND` plus every ancestor's). Cross-file same-identity
+  copies whose normalized content hashes differ (AUTOSAR split files) are suppressed, and copies under
+  different effective conditions are alternatives (unguarded versus guarded is never a conflict).
+  Byte-identical copies, same-file same-condition groups and differing identities stay reported, and a
+  real conflicting copy defaults to `warning`. `multiplicity` counts the lower bound against the
   total but the upper bound per guard, with an unguarded occurrence counted in every guarded bucket.
   `missingRequired` skips a child whose definition carries `withAuto === true`.
 - **Cross-file rules have one mode owner.** `arxmlScope.validation.crossFileRules` is `auto` by

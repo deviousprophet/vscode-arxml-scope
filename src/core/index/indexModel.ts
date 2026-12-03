@@ -30,6 +30,8 @@ export interface IndexElement {
 	contentHash?: number;
 	/** Normalized own `VARIATION-POINT/SW-SYSCOND` text, when present. */
 	syscond?: string;
+	/** Own guard plus every ancestor's, in document order; absent when unguarded. */
+	effectiveSyscond?: string;
 	file: string;
 	range: Range;
 }
@@ -51,6 +53,8 @@ export interface IndexReference {
 	contextPaths: string[];
 	/** Normalized own `VARIATION-POINT/SW-SYSCOND` text, when present. */
 	syscond?: string;
+	/** Own guard plus every ancestor's, in document order; absent when unguarded. */
+	effectiveSyscond?: string;
 	file: string;
 	range: Range;
 }

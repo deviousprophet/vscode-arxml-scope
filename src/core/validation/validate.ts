@@ -308,12 +308,26 @@ function reportDuplicatePath(
 	crossFile: boolean,
 	duplicateContext: DuplicateContext
 ): void {
-	const sorted = sortedElements(group);
-	const kind = duplicateKind(path, sorted, crossFile, duplicateContext);
-	if (kind === 'hidden') {
-		return;
+	for (const copies of conditionGroups(group)) {
+		const sorted = sortedElements(copies);
+		const kind = duplicateKind(path, sorted, crossFile, duplicateContext);
+		if (kind === 'hidden') {
+			continue;
+		}
+		addDuplicateDiagnostic(context, path, sorted, kind === 'conflict');
 	}
-	addDuplicateDiagnostic(context, path, sorted, kind === 'conflict');
+}
+
+/** Copies are only comparable when their own-and-ancestor guards match. */
+function conditionGroups(group: readonly IndexElement[]): IndexElement[][] {
+	const groups = new Map<string, IndexElement[]>();
+	for (const element of group) {
+		const key = element.effectiveSyscond ?? '';
+		const copies = groups.get(key) ?? [];
+		copies.push(element);
+		groups.set(key, copies);
+	}
+	return [...groups.values()];
 }
 
 type DuplicateKind = 'hidden' | 'declaration' | 'conflict';
@@ -419,7 +433,7 @@ function differingEntries<T>(
 }
 
 function parameterKey(element: IndexElement): string {
-	return `${element.definitionRef}\u0000${element.shortName ?? ''}`;
+	return `${element.definitionRef}\u0000${element.shortName ?? ''}\u0000${element.effectiveSyscond ?? ''}`;
 }
 
 function parameterValue(element: IndexElement): string {
@@ -427,7 +441,7 @@ function parameterValue(element: IndexElement): string {
 }
 
 function referenceKey(reference: IndexReference): string {
-	return `${reference.definitionRef ?? ''}\u0000${reference.shortName ?? ''}`;
+	return `${reference.definitionRef ?? ''}\u0000${reference.shortName ?? ''}\u0000${reference.effectiveSyscond ?? ''}`;
 }
 
 function referenceValue(reference: IndexReference): string {
@@ -471,7 +485,7 @@ function sharedByFiles(group: readonly IndexElement[], files: ReadonlySet<string
 }
 /** Identical copies that are mutually exclusive variants are alternatives. */
 function isVariantAlternative(sorted: readonly IndexElement[]): boolean {
-	const guards = new Set(sorted.map((element) => element.syscond ?? ''));
+	const guards = new Set(sorted.map((element) => element.effectiveSyscond ?? ''));
 	return sorted.length > 1 && guards.size === sorted.length && !guards.has('');
 }
 

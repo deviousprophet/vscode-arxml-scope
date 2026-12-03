@@ -147,9 +147,10 @@ starts a fresh one.
 - Broken references are reported only for `DEST`s the index models with a path
   (`ECUC-MODULE-CONFIGURATION-VALUES`, `ECUC-CONTAINER-VALUE`); parameter-value and non-ECUC `DEST`s
   are not judged.
-- Identical cross-file copies are silent. A same-path copy with different content is a
-  `duplicateShortName` error with related locations; same-file duplicates use the configured
-  severity.
+- Identical cross-file copies are silent. Copies are compared only when their effective conditions
+  match (own `SW-SYSCOND` plus every ancestor's); different conditions are alternatives. A same-path
+  copy with different content under the same condition is a `duplicateShortName` warning with related
+  locations; the rule's configured severity applies.
 - Multiplicity counts occurrences under one parent instance. The same definition under different
   parents is not a violation, and a duplicate index declaration of one instance counts once.
 - `ECUC-ADD-INFO-PARAM-DEF` children and required children with a `DEFAULT-VALUE` are not missing.
