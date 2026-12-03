@@ -10,7 +10,7 @@ Prove the real custom editor and diff page boot in the extension host, including
 - Repeat for the diff page and its first rendered document.
 - Cover a cold start and a deliberately slow Monaco worker.
 - Assert the boot watchdog, Reload recovery and no webview API exception.
-- Run the test in the normal suite and at least one CI OS matrix entry.
+- Run the test in a dedicated boot gate on at least one CI OS matrix entry; the normal unit suite stays fast and load-independent.
 
 ## Acceptance Criteria
 

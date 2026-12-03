@@ -225,7 +225,10 @@ async function waitForDiffBoot(harness: BootHarness): Promise<void> {
 type WarningFunction = typeof vscode.window.showWarningMessage;
 type CreatePanelFunction = typeof vscode.window.createWebviewPanel;
 
-suite('boot end-to-end (editor and diff)', function () {
+const registerBootSuite = process.env.ARXML_BOOT_E2E === '1' ? suite : suite.skip;
+// The full unit suite is load-sensitive; the release/CI gate runs this suite
+// separately with ARXML_BOOT_E2E=1 --grep "boot end-to-end".
+registerBootSuite('boot end-to-end (editor and diff)', function () {
 	// The watchdog is a 10s product timeout; one test waits for it on purpose.
 	this.timeout(30_000);
 

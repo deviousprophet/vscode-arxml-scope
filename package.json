@@ -349,6 +349,7 @@
     "lint": "node eslint-rules/require-escaped-html.test.mjs && eslint src && npm run design:lint",
     "design:lint": "npx -y -p @google/design.md@0.4.0 designmd lint DESIGN.md",
     "test": "vscode-test",
+  "test:boot": "vscode-test --grep \"boot end-to-end\"",
     "benchmark": "node src/test/benchmarks/runBenchmark.ts",
     "engine:build": "node scripts/build-engine.mjs",
     "rust:test": "cargo test --manifest-path rust/Cargo.toml --workspace",
