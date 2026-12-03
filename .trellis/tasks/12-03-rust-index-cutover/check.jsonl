@@ -1,3 +1,0 @@
-{"file": ".trellis/spec/frontend/testing.md", "reason": "Check that the parity/removal suite and focused tests cover every surface that loses the TypeScript index."}
-{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Verify no workspace query fallback or second index remains in the host."}
-{"file": "docs/contributor/BENCHMARKS.md", "reason": "Verify the measured build and retained-memory numbers meet the targets."}
