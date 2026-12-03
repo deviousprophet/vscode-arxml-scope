@@ -153,8 +153,8 @@ suite('core engine process', () => {
 		assert.ok(Buffer.byteLength(text) > 64 * 1024 * 1024, 'the fixture exceeds one frame');
 		const engine = await resolveEngine(repoRoot);
 		try {
-			const docId = await engine.openDocument('mem://large.arxml', text, ROW_OPTIONS);
-			const editedId = await engine.openDocument('mem://large-edited.arxml', edited, ROW_OPTIONS);
+			const docId = await engine.openDocument('mem://large.arxml', () => text, ROW_OPTIONS);
+			const editedId = await engine.openDocument('mem://large-edited.arxml', () => edited, ROW_OPTIONS);
 			const left = { docId, name: 'large.arxml', path: 'mem://large.arxml' };
 			const right = { docId: editedId, name: 'large-edited.arxml', path: 'mem://large-edited.arxml' };
 			const document = await engine.computeDiff(left, right, { semanticMatching: false });
@@ -208,8 +208,8 @@ suite('core engine process', () => {
 		const engine = await resolveEngine(repoRoot);
 		try {
 			assert.ok(engine.planCopy, 'the engine plans copies');
-			const targetId = await engine.openDocument('mem://copy-target.arxml', targetText, ROW_OPTIONS);
-			const sourceId = await engine.openDocument('mem://copy-source.arxml', sourceText, ROW_OPTIONS);
+			const targetId = await engine.openDocument('mem://copy-target.arxml', () => targetText, ROW_OPTIONS);
+			const sourceId = await engine.openDocument('mem://copy-source.arxml', () => sourceText, ROW_OPTIONS);
 			const planned = await engine.planCopy({
 				kind: 'copy',
 				targetDocId: targetId,
@@ -240,7 +240,7 @@ suite('core engine process', () => {
 		const engine = await resolveEngine(repoRoot);
 		try {
 			assert.ok(engine.searchDocument && engine.replaceDocument);
-			const docId = await engine.openDocument('mem://search.arxml', text, ROW_OPTIONS);
+			const docId = await engine.openDocument('mem://search.arxml', () => text, ROW_OPTIONS);
 			const found = await engine.searchDocument(docId, 'bee', options);
 			assert.strictEqual(found.total, 1);
 			assert.strictEqual(found.matches[0].field, 'value');
@@ -269,8 +269,8 @@ suite('core engine process', () => {
 		const engine = await resolveEngine(repoRoot);
 		try {
 			assert.ok(engine.searchDiff);
-			const leftId = await engine.openDocument('mem://diff-search-left.arxml', leftText, ROW_OPTIONS);
-			const rightId = await engine.openDocument('mem://diff-search-right.arxml', rightText, ROW_OPTIONS);
+			const leftId = await engine.openDocument('mem://diff-search-left.arxml', () => leftText, ROW_OPTIONS);
+			const rightId = await engine.openDocument('mem://diff-search-right.arxml', () => rightText, ROW_OPTIONS);
 			const left = { docId: leftId, name: 'left.arxml', path: 'mem://diff-search-left.arxml' };
 			const right = { docId: rightId, name: 'right.arxml', path: 'mem://diff-search-right.arxml' };
 			await engine.computeDiff(left, right, { semanticMatching: false });

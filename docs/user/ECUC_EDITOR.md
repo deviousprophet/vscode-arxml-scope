@@ -147,9 +147,10 @@ starts a fresh one.
 - Broken references are reported only for `DEST`s the index models with a path
   (`ECUC-MODULE-CONFIGURATION-VALUES`, `ECUC-CONTAINER-VALUE`); parameter-value and non-ECUC `DEST`s
   are not judged.
-- Identical cross-file copies are silent. A same-path copy with different content is a
-  `duplicateShortName` error with related locations; same-file duplicates use the configured
-  severity.
+- Identical cross-file copies are silent. Copies are compared only when their effective conditions
+  match (own `SW-SYSCOND` plus every ancestor's); different conditions are alternatives. A same-path
+  copy with different content under the same condition is a `duplicateShortName` warning with related
+  locations; the rule's configured severity applies.
 - Multiplicity counts occurrences under one parent instance. The same definition under different
   parents is not a violation, and a duplicate index declaration of one instance counts once.
 - `ECUC-ADD-INFO-PARAM-DEF` children and required children with a `DEFAULT-VALUE` are not missing.
@@ -315,7 +316,7 @@ lookup is also cross-file and updates an open panel when a definition file chang
 |---|---|---|---|
 | `arxmlScope.ecuc.editor.sort` | `all` / `declaration` | `all` | `all` sorts modules, containers, parameters and references by the display rules; `declaration` keeps the file's own order. |
 | `arxmlScope.ecuc.editor.sortExcept` | array of `DEFINITION-REF` tails | the 15-entry legacy list | Rows whose definition tail matches keep declaration order even under `sort: all`. |
-| `arxmlScope.ecuc.editor.revealMode` | `beside` / `focus` / `replace` | `beside` | `beside` opens the source next to the editor and keeps focus in the tree; `focus` also moves focus to the source; `replace` closes the ECUC editor's tab after showing the text editor, so one tab remains. |
+| `arxmlScope.ecuc.editor.revealMode` | `beside` / `focus` / `replace` | `beside` | `beside` opens the source next to the editor and keeps focus in the editor; `focus` also moves focus to the source; `replace` closes the ECUC editor's tab after showing the text editor, so one tab remains. |
 | `arxmlScope.index.enabled` | boolean | `true` | Build the in-memory workspace index used for definition details and the status bar. |
 | `arxmlScope.index.maxFileSizeMB` | number ≥ 1 | `50` | Largest `.arxml` file the index reads. Larger files are skipped; the tooltip names the reason and the threshold (`over arxmlScope.index.maxFileSizeMB = 1 MB`). Unreadable files and files with an unsupported encoding are reported with their own reason. |
 | `arxmlScope.index.exclude` | array of workspace-relative globs | `[]` | Files never indexed, validated or used by navigation or text-editor features. Example: `**/_fwd/**`, `**/_out/**`, `**/_gen/**`. |
@@ -335,6 +336,10 @@ collection is recomputed after every index change.
 - Only AUTOSAR ECUC-Values files are supported by the editor. Other `.arxml` files stay in the text
   editor, but they still contribute packages, elements and definitions to the workspace index and get
   definition symbols, links, hover and references.
+- The editor scans and renders ECUC-Values files up to **20 MiB**. A larger file is refused with a
+  warning and stays in the text editor. The limit keeps the extension host below its 512 MiB memory
+  budget: a 25.9 MiB-per-side pair peaked at about 540 MiB, so 20 MiB per side projects to about
+  476 MiB. Raise it only with a new measurement; it is not a setting.
 - The index is in memory only and is rebuilt on activation. There is no persisted cache.
 - Validation checks ECUC-Values instances against indexed definitions. A definition file is used as
   data; its own schema is not validated.

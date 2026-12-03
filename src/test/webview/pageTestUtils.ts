@@ -6,18 +6,16 @@
  * loaded after the globals exist; `acquireVsCodeApi` is a message recorder so a
  * test can drive the host → page protocol and inspect what the page posts back.
  */
-import * as assert from 'assert';
 import { JSDOM } from 'jsdom';
 import './cssImportHook';
 
 import { editorShell, diffShell } from '../../host/webviewShell';
-import { renderSearchBarHtml } from '../../webview/components/searchBar/searchBar';
 import type { EditorProviderToWebview } from '../../webviewProtocol';
 import type { DiffProviderToWebview } from '../../diffProtocol';
 import { findRanges } from '../../webview/render/searchPattern';
 import type { FindOptions } from '../../core/searchModel';
 
-export interface HostMessageRecorder {
+interface HostMessageRecorder {
 	messages: any[];
 	state: unknown;
 	api: { postMessage(message: any): void; getState(): unknown; setState(state: unknown): void };
@@ -82,17 +80,9 @@ function boundingWidth(element: any): number {
 	return element.clientWidth || Number(element.dataset?.testRectWidth ?? 100);
 }
 
-/** Install jsdom globals and the VS Code API stub for one page. */
+/** Install jsdom globals and the VS Code API stub for one page shell. */
 export function installDom(kind: 'editor' | 'diff'): InstalledDom {
-	// The Monaco shells use Monaco's own find widget. The legacy DOM pages that
-	// these tests still mount need their custom widget markup, injected here so
-	// production markup stays free of it.
-	const search =
-		kind === 'diff'
-			? renderSearchBarHtml('diff-', 'Find in the diff', false)
-			: renderSearchBarHtml('', 'Find in the ECUC tree', true);
-	const html = shell(kind).replace('</body>', `${search}</body>`);
-	return installMarkup(html);
+	return installMarkup(shell(kind));
 }
 
 /** Install jsdom globals for arbitrary page markup. */
@@ -302,49 +292,4 @@ export function installMarkup(html: string): InstalledDom {
 			dom.window.close();
 		},
 	};
-}
-
-/** Load a freshly evaluated copy of an entrypoint module, without its auto-boot. */
-export function loadModule<T>(path: string): T {
-	const resolved = require.resolve(path);
-	delete require.cache[resolved];
-	const globals = globalThis as unknown as Record<string, unknown>;
-	const savedDocument = globals.document;
-	const savedWindow = globals.window;
-	globals.document = undefined;
-	globals.window = undefined;
-	try {
-		return require(resolved) as T;
-	} finally {
-		globals.document = savedDocument;
-		globals.window = savedWindow;
-	}
-}
-
-/** Wait past the search debounce and two chunk timers. */
-export async function settleSearch(): Promise<void> {
-	await new Promise((resolve) => setTimeout(resolve, 220));
-}
-
-/** The rows under one Document tree window. */
-export function treeRows(document: any, selector = '#tree'): any[] {
-	return Array.from(document.querySelectorAll(`${selector} [role="treeitem"]`)) as any[];
-}
-
-/** The visible row labels in order. */
-export function rowLabels(document: any, selector = '#tree'): string[] {
-	return treeRows(document, selector).map((row: any) => row.querySelector('.label')?.textContent ?? '');
-}
-
-/** The posted messages of one type. */
-export function messagesOf(api: HostMessageRecorder, type: string): any[] {
-	return api.messages.filter((message) => message && message.type === type);
-}
-
-/** Assert the page announced a live boot. */
-export function expectReady(api: HostMessageRecorder): void {
-	assert.ok(
-		api.messages.some((message) => message && message.type === 'ready'),
-		'the page posted its ready message'
-	);
 }

@@ -1,0 +1,58 @@
+name: Fuzz
+
+# Scanner/tokenizer fuzzing only. This workflow is not part of the PR gate:
+# it runs on a weekly schedule and on manual dispatch, keeps a bounded runtime
+# and always uploads crash inputs for a follow-up task.
+on:
+  schedule:
+    # Monday 03:17 UTC.
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Fuzz seconds to run
+        required: false
+        default: '300'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  Scan:
+    name: Scan tokenizer
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          # cargo-fuzz builds with a sanitizer, which needs nightly. The repo
+          # pins stable in rust-toolchain.toml, so select nightly explicitly.
+          toolchain: nightly
+          cache-workspaces: rust
+
+      - name: Install cargo-fuzz
+        run: cargo +nightly install cargo-fuzz --locked
+
+      - name: Fuzz scan
+        working-directory: rust
+        run: cargo +nightly fuzz run scan -- -max_total_time=${{ github.event.inputs.seconds || '300' }}
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts-scan
+          path: rust/fuzz/artifacts/scan
+          if-no-files-found: ignore
+          retention-days: 30

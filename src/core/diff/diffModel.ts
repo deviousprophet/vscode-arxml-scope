@@ -17,6 +17,14 @@
 import { Range } from '../ecuc/model';
 import { EcucRow, MetaPart } from '../ecuc/renderRows';
 
+/** The text a cell shows: the formatted display, then the reference target or raw value. */
+export function diffCellValue(cell: DiffCell): string | undefined {
+	if (cell.shownValue !== undefined) {
+		return cell.shownValue;
+	}
+	return cell.kind === 'reference' ? cell.target : cell.value;
+}
+
 /** The displayed subset of one row, projected once per side. */
 export interface DiffCell {
 	kind: EcucRow['kind'];

@@ -5,6 +5,28 @@ All notable changes to the ARXML Scope extension will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - 2026-12-03
+
+### Added
+
+- Compare the current ARXML file with any Git revision, including HEAD, a local branch, a tag or a recent commit; the revision side is read-only
+- Compare two folders of ARXML files and open any changed, added or removed file in the diff
+- Export the active diff summary and changed rows as Markdown or JSON
+- Show Engine Status now reports the native engine's resident memory on Windows and macOS as well as Linux
+
+### Changed
+
+- The ECUC Values editor and diff support documents up to 20 MiB; larger files open in the text editor with a clear message instead of risking extension-host memory exhaustion
+- Editing a large ARXML file retains far less source text and applies edits much faster by replaying the document text on demand
+- The webview loads Monaco from shared ESM chunks, shipping roughly 45% less JavaScript and cutting cold boot by about 215 ms
+- Workspace index storage and cross-file navigation now use the Rust engine when it is available, with the in-process index as fallback
+
+### Fixed
+
+- A document that crashes the engine is quarantined and can be reloaded without closing or invalidating every other open editor
+- Conflicting cross-file ECUC copies are compared only under the same effective system condition, so variant files no longer produce false conflict warnings
+- Boolean and numeric value validation accepts and rejects the same values on the TypeScript and Rust paths
+
 ## [0.14.2] - 2026-12-03
 
 ### Fixed

@@ -9,6 +9,8 @@
 //! operations mark the last frame with `"chunk":{"last":true}`. A malformed frame
 //! is a protocol error: the process exits 1 and the client restarts it.
 
+mod memory;
+
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -19,6 +21,9 @@ use arxml_core::diff::{
     build_diff_document, DiffDocument, DiffHeader, DiffOptions, DiffSide, FileLabel,
 };
 use arxml_core::ecuc::{edit, project_index, Document, RowOptions};
+use arxml_core::index::{
+    resolve_definition, DefinitionUser, FileIndex, IndexElement, IndexReference, WorkspaceIndex,
+};
 use arxml_core::search::{plan_replace, search_diff, search_rows, ReplaceRequest, SearchOptions};
 use serde_json::{json, Value};
 
@@ -91,6 +96,12 @@ fn write_frame(out: &mut impl Write, header: &Value, body: &[u8]) -> io::Result<
     out.flush()
 }
 
+/// Writes one successful JSON answer; the value becomes the frame body.
+fn write_json<T: serde::Serialize>(out: &mut impl Write, id: u64, value: &T) -> Result<(), String> {
+    let body = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+    write_frame(out, &json!({"id": id, "ok": true}), &body).map_err(|error| error.to_string())
+}
+
 /// The document `diff.patch` measures against, plus the text lengths it saw.
 struct DiffBaseline {
     left_id: u32,
@@ -109,6 +120,7 @@ struct Engine {
     next_document: u32,
     next_upload: u32,
     last_diff: Option<DiffBaseline>,
+    workspace: WorkspaceIndex,
 }
 
 impl Engine {
@@ -119,6 +131,7 @@ impl Engine {
             next_document: 1,
             next_upload: 1,
             last_diff: None,
+            workspace: WorkspaceIndex::new(),
         }
     }
 
@@ -210,6 +223,16 @@ impl Engine {
                 &[],
             )
             .map_err(|error| error.to_string()),
+            "status" => write_frame(
+                &mut out,
+                &json!({
+                    "id": id,
+                    "ok": true,
+                    "memoryBytes": memory::resident_bytes(),
+                }),
+                &[],
+            )
+            .map_err(|error| error.to_string()),
             "doc.open" => self.open_document(id, &mut out, header, body),
             "doc.open.begin" => self.open_begin(id, &mut out, header),
             "doc.open.chunk" => self.upload_chunk(id, &mut out, header, body),
@@ -226,6 +249,23 @@ impl Engine {
             }
             "doc.rows" => self.rows(id, &mut out, header),
             "doc.index" => self.index(id, &mut out, header),
+            "index.file" => self.index_file(id, &mut out, header, body),
+            "index.replaceAll" => self.workspace_replace_all(id, &mut out, body),
+            "index.upsert" => self.workspace_upsert(id, &mut out, body),
+            "index.remove" => self.workspace_remove(id, &mut out, header),
+            "index.stats" => self.workspace_stats(id, &mut out),
+            "index.fileList" => self.workspace_file_list(id, &mut out),
+            "index.element" => self.workspace_element(id, &mut out, header),
+            "index.resolveTarget" => self.workspace_resolve_target(id, &mut out, header),
+            "index.resolveReference" => self.workspace_resolve_reference(id, &mut out, header),
+            "index.referencesFor" => self.workspace_references_for(id, &mut out, header),
+            "index.definition" => self.workspace_definition(id, &mut out, header),
+            "index.definitionEntry" => self.workspace_definition_entry(id, &mut out, header),
+            "index.definitionCandidateCount" => {
+                self.workspace_definition_candidate_count(id, &mut out, header)
+            }
+            "index.definitionUsers" => self.workspace_definition_users(id, &mut out, header),
+            "index.packageSources" => self.workspace_package_sources(id, &mut out),
             "doc.plan" => self.plan(id, &mut out, header),
             "doc.update" => self.update(id, &mut out, header),
             "doc.resync" => self.resync(id, &mut out, header, body),
@@ -454,6 +494,197 @@ impl Engine {
         let projection = project_index(document.model(), file);
         let body = serde_json::to_vec(&projection).map_err(|error| error.to_string())?;
         write_frame(out, &json!({"id": id, "ok": true}), &body).map_err(|error| error.to_string())
+    }
+
+    fn index_file(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+        body: &[u8],
+    ) -> Result<(), String> {
+        let uri = header.get("uri").and_then(Value::as_str).unwrap_or("");
+        let text = std::str::from_utf8(body).map_err(|_| "index body is not UTF-8")?;
+        let index = arxml_core::index::build_file_index(uri, text);
+        write_json(out, id, &index)
+    }
+
+    fn workspace_replace_all(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        body: &[u8],
+    ) -> Result<(), String> {
+        let files: Vec<FileIndex> = serde_json::from_slice(body)
+            .map_err(|error| format!("workspace files are not valid FileIndex JSON: {error}"))?;
+        self.workspace.replace_all(files);
+        write_json(out, id, &self.workspace.stats())
+    }
+
+    fn workspace_upsert(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        body: &[u8],
+    ) -> Result<(), String> {
+        let file: FileIndex = serde_json::from_slice(body)
+            .map_err(|error| format!("workspace file is not valid FileIndex JSON: {error}"))?;
+        self.workspace.upsert(file);
+        write_json(out, id, &self.workspace.stats())
+    }
+
+    fn workspace_remove(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+    ) -> Result<(), String> {
+        let uri = header
+            .get("uri")
+            .and_then(Value::as_str)
+            .ok_or("uri is required")?;
+        self.workspace.remove(uri);
+        write_json(out, id, &self.workspace.stats())
+    }
+
+    fn workspace_stats(&mut self, id: u64, out: &mut impl Write) -> Result<(), String> {
+        write_json(out, id, &self.workspace.stats())
+    }
+
+    fn workspace_file_list(&mut self, id: u64, out: &mut impl Write) -> Result<(), String> {
+        let files: Vec<&str> = self
+            .workspace
+            .file_list()
+            .into_iter()
+            .map(|file| file.uri.as_str())
+            .collect();
+        write_json(out, id, &files)
+    }
+
+    fn workspace_element(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+    ) -> Result<(), String> {
+        let path = header
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or("path is required")?;
+        let element = self.workspace.element(path);
+        write_json(out, id, &element)
+    }
+
+    fn workspace_resolve_target(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+    ) -> Result<(), String> {
+        let path = header
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or("path is required")?;
+        let dest = header.get("dest").and_then(Value::as_str);
+        let source_file = header.get("sourceFile").and_then(Value::as_str);
+        let resolution = self.workspace.resolve_target(path, dest, source_file);
+        write_json(out, id, &resolution)
+    }
+
+    fn workspace_resolve_reference(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+    ) -> Result<(), String> {
+        let value = header
+            .get("reference")
+            .cloned()
+            .ok_or("reference is required")?;
+        let reference: IndexReference = serde_json::from_value(value)
+            .map_err(|error| format!("reference is not a valid IndexReference: {error}"))?;
+        let resolution = self.workspace.resolve_reference(&reference);
+        write_json(out, id, &resolution)
+    }
+
+    fn workspace_references_for(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+    ) -> Result<(), String> {
+        let value = header
+            .get("element")
+            .cloned()
+            .ok_or("element is required")?;
+        let element: IndexElement = serde_json::from_value(value)
+            .map_err(|error| format!("element is not a valid IndexElement: {error}"))?;
+        let references = self.workspace.references_for(&element);
+        write_json(out, id, &references)
+    }
+
+    fn workspace_definition(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+    ) -> Result<(), String> {
+        let definition_ref = header
+            .get("definitionRef")
+            .and_then(Value::as_str)
+            .ok_or("definitionRef is required")?;
+        let info = resolve_definition(&mut self.workspace, definition_ref);
+        write_json(out, id, &info)
+    }
+
+    fn workspace_definition_entry(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+    ) -> Result<(), String> {
+        let definition_ref = header
+            .get("definitionRef")
+            .and_then(Value::as_str)
+            .ok_or("definitionRef is required")?;
+        let entry = self.workspace.definition_entry(definition_ref);
+        write_json(out, id, &entry)
+    }
+
+    fn workspace_definition_candidate_count(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+    ) -> Result<(), String> {
+        let definition_ref = header
+            .get("definitionRef")
+            .and_then(Value::as_str)
+            .ok_or("definitionRef is required")?;
+        let count = self.workspace.definition_candidate_count(definition_ref);
+        write_json(out, id, &count)
+    }
+
+    fn workspace_definition_users(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+    ) -> Result<(), String> {
+        let definition_path = header
+            .get("definitionPath")
+            .and_then(Value::as_str)
+            .ok_or("definitionPath is required")?;
+        let users: Vec<DefinitionUser> = self.workspace.definition_users(definition_path);
+        write_json(out, id, &users)
+    }
+
+    fn workspace_package_sources(&mut self, id: u64, out: &mut impl Write) -> Result<(), String> {
+        let mut sources: Vec<Value> = Vec::new();
+        for (path, files) in self.workspace.package_sources() {
+            sources.push(json!({"path": path, "files": files}));
+        }
+        write_json(out, id, &sources)
     }
 
     fn plan(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {

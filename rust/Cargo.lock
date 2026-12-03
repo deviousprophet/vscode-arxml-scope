@@ -35,6 +35,7 @@ name = "arxml-engine"
 version = "0.0.0"
 dependencies = [
  "arxml-core",
+ "libc",
  "serde",
  "serde_json",
 ]

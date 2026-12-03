@@ -122,8 +122,8 @@ Rules:
 
 ## Engine Boundary
 
-- The Rust core runs as a **standalone process**; there is no N-API addon, no TypeScript
-  core engine and no runtime fallback. `src/host/engine/coreEngine.ts` owns `CoreEngine`,
+- The Rust core runs as a **standalone process**; there is no N-API addon and no
+  TypeScript document engine. `src/host/engine/coreEngine.ts` owns `CoreEngine`,
   `EngineKind` and `EXPECTED_PROTOCOL` (the process protocol version).
 - `src/host/engine/engineClient.ts` is the only place that knows the framing
   (`u32 LE payload_len`, `u16 LE header_len`, JSON header, raw body). It validates the
@@ -139,8 +139,12 @@ Rules:
 - `EXPECTED_PROTOCOL` in TypeScript must match `ENGINE_PROTOCOL` in
   `rust/arxml-core/src/lib.rs`; a protocol change updates both sides, `engine-smoke` and
   the loader test.
-- The TypeScript side is the VS Code host/UI layer. Do not add a second core
-  implementation, an engine-selection setting, or a runtime fallback.
+- The TypeScript side is the VS Code host/UI layer. Do not add a second document core
+  implementation, an engine-selection setting, or a document-engine runtime fallback.
+- The workspace index is a transitional exception: the in-process `WorkspaceIndex`
+  remains the parity oracle and fallback while the Rust index is proven by
+  `npm run parity:index`. Remove the TypeScript index only after that gate passes;
+  until then the fallback logs once when the engine is unavailable.
 
 ## Numeric and Value Rules
 
@@ -196,8 +200,8 @@ Rules:
 - `npm run lint` — `eslint src` plus the repository's HTML-escape rule test
   (`eslint-rules/require-escaped-html.test.mjs`).
 - Protocol and boundary coverage:
-  - `src/test/webview/page/render.test.ts`, `virtualPage.test.ts`, `diffPage.test.ts` mount the compiled
-    page module in jsdom and drive its own handlers and imported helpers.
+  - `src/test/webview/bootOrder.test.ts`, `editorDisabled.test.ts` and `findBridge.test.ts` exercise
+    the Monaco page entry and its shared helpers.
   - `src/test/extension/editing.test.ts`, `rescan.test.ts`, `structureEdit.test.ts`,
     `conditionValues.test.ts` drive the host boundaries and write plans.
   - `src/test/core/renderRows.test.ts`, `syscond.test.ts` and

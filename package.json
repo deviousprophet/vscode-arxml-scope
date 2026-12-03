@@ -2,7 +2,7 @@
   "name": "vscode-arxml-scope",
   "displayName": "ARXML Scope",
   "description": "Browse and edit AUTOSAR ECUC-Values ARXML files in VS Code.",
-  "version": "0.14.2",
+  "version": "0.15.0",
   "publisher": "deviousprophet",
   "license": "MIT",
   "repository": {
@@ -50,6 +50,21 @@
       {
         "command": "vscode-arxml-scope.compareSelected",
         "title": "Compare Two ARXML Files…",
+        "category": "ARXML Scope"
+      },
+      {
+        "command": "vscode-arxml-scope.compareWithRevision",
+        "title": "Compare with Git Revision…",
+        "category": "ARXML Scope"
+      },
+      {
+        "command": "vscode-arxml-scope.exportDiff",
+        "title": "Export Diff…",
+        "category": "ARXML Scope"
+      },
+      {
+        "command": "vscode-arxml-scope.compareFolders",
+        "title": "Compare Two Folders…",
         "category": "ARXML Scope"
       },
       {
@@ -125,6 +140,11 @@
         {
           "command": "vscode-arxml-scope.compareSelected",
           "when": "resourceExtname == .arxml && listDoubleSelection && explorerViewletFocus",
+          "group": "navigation"
+        },
+        {
+          "command": "vscode-arxml-scope.compareWithRevision",
+          "when": "resourceExtname == .arxml && !listMultiSelection",
           "group": "navigation"
         }
       ]
@@ -329,7 +349,10 @@
     "lint": "node eslint-rules/require-escaped-html.test.mjs && eslint src && npm run design:lint",
     "design:lint": "npx -y -p @google/design.md@0.4.0 designmd lint DESIGN.md",
     "test": "vscode-test",
+    "parity:index": "npm run pretest && vscode-test --grep \"index parity|navigation parity\"",
+    "test:boot": "vscode-test --grep \"boot end-to-end\"",
     "benchmark": "node src/test/benchmarks/runBenchmark.ts",
+    "benchmark:index": "cargo bench --manifest-path rust/Cargo.toml -p arxml-core --bench index_bench --",
     "engine:build": "node scripts/build-engine.mjs",
     "rust:test": "cargo test --manifest-path rust/Cargo.toml --workspace",
     "rust:fmt": "cargo fmt --manifest-path rust/Cargo.toml --all -- --check",

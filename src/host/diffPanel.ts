@@ -100,7 +100,7 @@ async function firstDocument(
 
 /** The engine builds the rows and the diff; the host only uploads text. */
 async function prepareSide(engine: CoreEngine, document: vscode.TextDocument): Promise<PreparedSide> {
-	const docId = await engine.openDocument(document.uri.toString(), document.getText(), {
+	const docId = await engine.openDocument(document.uri.toString(), () => document.getText(), {
 		sort: 'all',
 		sortExcept: SORT_EXCEPTIONS
 	});
@@ -111,7 +111,7 @@ function engineSide(side: PreparedSide, label: FileLabel): EngineDiffSide {
 	return { docId: side.docId, name: label.name, path: label.path };
 }
 
-/** The first refusal reason for either side, or `undefined` when both are ECUC. */
+/** The first refusal reason for either side, or `undefined` when both pass the ECUC gate. */
 function firstGateReason(
 	left: vscode.TextDocument,
 	leftUri: vscode.Uri,
@@ -192,8 +192,47 @@ export async function saveDiffDocument(uri: vscode.Uri): Promise<DiffSaveOutcome
 	return (await document.save()) ? 'saved' : 'refused';
 }
 
+/** Optional overrides for a compare that has no ordinary pair of file labels. */
+interface DiffPanelOptions {
+	/** Pane label for the left side, e.g. `<ref>:<path>` for a Git revision. */
+	leftLabel?: FileLabel;
+	/** Pane label for the right side. */
+	rightLabel?: FileLabel;
+	/** A side whose document is virtual and must never be saved. */
+	readOnlySide?: 'left' | 'right';
+}
+
+interface DiffSnapshot {
+	document: DiffDocument;
+	active: boolean;
+}
+
 export class DiffPanel {
 	public static readonly viewType = 'vscode-arxml-scope.diff';
+	private static readonly panels = new Map<vscode.WebviewPanel, DiffSnapshot>();
+
+	/** The document of the active diff panel, or the most recently updated one. */
+	public static currentDocument(): DiffDocument | undefined {
+		let fallback: DiffDocument | undefined;
+		for (const snapshot of DiffPanel.panels.values()) {
+			fallback = snapshot.document;
+			if (snapshot.active) {
+				return snapshot.document;
+			}
+		}
+		return fallback;
+	}
+
+	private static paneLabels(
+		leftUri: vscode.Uri,
+		rightUri: vscode.Uri,
+		options: DiffPanelOptions
+	): { leftLabel: FileLabel; rightLabel: FileLabel } {
+		return {
+			leftLabel: options.leftLabel ?? label(leftUri),
+			rightLabel: options.rightLabel ?? label(rightUri)
+		};
+	}
 
 	/**
 	 * Reads and validates both sides, then opens the read-only diff panel.
@@ -203,7 +242,8 @@ export class DiffPanel {
 		context: vscode.ExtensionContext,
 		leftUri: vscode.Uri,
 		rightUri: vscode.Uri,
-		engine: CoreEngine
+		engine: CoreEngine,
+		options: DiffPanelOptions = {}
 	): Promise<boolean> {
 		const sides = await readBoth(leftUri, rightUri);
 		if (sides === undefined) {
@@ -215,8 +255,8 @@ export class DiffPanel {
 			return false;
 		}
 
-		const leftLabel = label(leftUri);
-		const rightLabel = label(rightUri);
+		const { leftLabel, rightLabel } = DiffPanel.paneLabels(leftUri, rightUri, options);
+		const readOnlySide = options.readOnlySide;
 		const initial = await firstDocument(engine, sides, leftLabel, rightLabel);
 		if (initial === undefined) {
 			return false;
@@ -233,6 +273,11 @@ export class DiffPanel {
 				localResourceRoots: [context.extensionUri],
 			}
 		);
+		const snapshot: DiffSnapshot = { document: current, active: true };
+		DiffPanel.panels.set(panel, snapshot);
+		panel.onDidChangeViewState(() => {
+			snapshot.active = panel.active;
+		});
 		const disposables: vscode.Disposable[] = [];
 		let disposed = false;
 		let refreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -282,6 +327,7 @@ export class DiffPanel {
 
 		const postDocument = async (): Promise<void> => {
 			current = { ...current, labels: labelsNow() };
+			snapshot.document = current;
 			await panel.webview.postMessage({ type: 'document', document: current, semantic });
 		};
 
@@ -292,6 +338,7 @@ export class DiffPanel {
 			}
 			const labels = labelsNow();
 			current = { ...current, labels };
+			snapshot.document = current;
 			await panel.webview.postMessage({ type: 'labels', labels });
 		};
 
@@ -613,6 +660,7 @@ export class DiffPanel {
 				return false;
 			}
 			current = applyDiffPatch(current, result.patch);
+			snapshot.document = current;
 			await panel.webview.postMessage({ type: 'documentPatch', patch: result.patch });
 			return true;
 		};
@@ -965,12 +1013,23 @@ export class DiffPanel {
 		 */
 		let copyInFlight = false;
 
+		const copyRefusal = (side: 'left' | 'right'): string | undefined => {
+			if (otherSideOf(side) === readOnlySide) {
+				return 'the Git revision side is read-only';
+			}
+			if (copyInFlight) {
+				return 'another copy is still running';
+			}
+			return undefined;
+		};
+
 		const copyRow = async (side: 'left' | 'right', key: string): Promise<void> => {
 			if (!mergeMode) {
 				return;
 			}
-			if (copyInFlight) {
-				await refuseCopy(side, key, 'another copy is still running');
+			const refusal = copyRefusal(side);
+			if (refusal !== undefined) {
+				await refuseCopy(side, key, refusal);
 				return;
 			}
 			const located = locateCopy(side, key);
@@ -1106,9 +1165,16 @@ export class DiffPanel {
 			}
 		};
 
+		const sideName = (side: 'left' | 'right'): string => (side === 'left' ? leftLabel : rightLabel).name;
+		const sideUri = (side: 'left' | 'right'): vscode.Uri => (side === 'left' ? leftUri : rightUri);
+
 		/** Saves one side; a failure keeps the markers and reaches the page's error notice. */
 		const handleSave = async (side: 'left' | 'right'): Promise<void> => {
-			const uri = side === 'left' ? leftUri : rightUri;
+			if (side === readOnlySide) {
+				await postError(`"${sideName(side)}" is a read-only Git revision and cannot be saved.`);
+				return;
+			}
+			const uri = sideUri(side);
 			try {
 				await reportSaveOutcome(uri, await saveDiffDocument(uri));
 			} catch (error) {
@@ -1204,6 +1270,7 @@ export class DiffPanel {
 
 		panel.onDidDispose(() => {
 			disposed = true;
+			DiffPanel.panels.delete(panel);
 			boot.dispose();
 			clearRefreshTimer();
 			void engine.closeDocument(preparedLeft.docId);

@@ -83,7 +83,10 @@ class TextFeatures
 		);
 	}
 
-	provideDefinition(document: vscode.TextDocument, position: vscode.Position): vscode.Location | vscode.Location[] | undefined {
+	async provideDefinition(
+		document: vscode.TextDocument,
+		position: vscode.Position
+	): Promise<vscode.Location | vscode.Location[] | undefined> {
 		if (!this.indexable(document)) {
 			return undefined;
 		}
@@ -97,18 +100,22 @@ class TextFeatures
 		return this.targetLocations(document, token);
 	}
 
-	private definitionLocation(rawPath: string): vscode.Location | undefined {
-		const definition = this.index.workspaceIndex.definitionEntry(rawPath);
+	private async definitionLocation(rawPath: string): Promise<vscode.Location | undefined> {
+		const definition = await this.index.definitionEntryAsync(rawPath);
 		return definition === undefined
 			? undefined
 			: new vscode.Location(vscode.Uri.parse(definition.file), this.rangeFor(definition.file, definition.range));
 	}
 
-	private targetLocations(
+	private async targetLocations(
 		document: vscode.TextDocument,
 		token: RefToken
-	): vscode.Location | vscode.Location[] | undefined {
-		const resolution = this.index.resolveTarget(token.rawPath, token.dest, document.uri.toString());
+	): Promise<vscode.Location | vscode.Location[] | undefined> {
+		const resolution = await this.index.resolveTargetAsync(
+			token.rawPath,
+			token.dest,
+			document.uri.toString()
+		);
 		if (!resolution.ok || resolution.copies.length === 0) {
 			return undefined;
 		}
@@ -116,10 +123,10 @@ class TextFeatures
 		return locations.length === 1 ? locations[0] : locations;
 	}
 
-	provideReferences(
+	async provideReferences(
 		document: vscode.TextDocument,
 		position: vscode.Position
-	): vscode.Location[] {
+	): Promise<vscode.Location[]> {
 		if (!this.indexable(document)) {
 			return [];
 		}
@@ -134,11 +141,11 @@ class TextFeatures
 		return this.fileReferences(data, offset);
 	}
 
-	private modelReferences(
+	private async modelReferences(
 		document: vscode.TextDocument,
 		model: EcucDocumentModel,
 		offset: number
-	): vscode.Location[] {
+	): Promise<vscode.Location[]> {
 		const token = refTokenAt(model, offset);
 		if (token === undefined) {
 			return this.entryReferences(document, model, offset);
@@ -152,29 +159,37 @@ class TextFeatures
 		return this.entryReferences(document, model, offset);
 	}
 
-	private definitionReferences(rawPath: string): vscode.Location[] {
-		return this.index
-			.definitionUsers(rawPath)
-			.map((user) => this.locationFor(user.file, user.range));
-	}
-
-	private targetReferences(document: vscode.TextDocument, token: RefToken): vscode.Location[] {
-		const resolution = this.index.resolveTarget(token.rawPath, token.dest, document.uri.toString());
-		if (!resolution.ok) {
-			return [];
-		}
-		return resolution.copies.flatMap((copy) =>
-			this.index
-				.referencesFor(copy)
-				.map((reference) => this.locationFor(reference.file, reference.range))
+	private async definitionReferences(rawPath: string): Promise<vscode.Location[]> {
+		return (await this.index.definitionUsersAsync(rawPath)).map((user) =>
+			this.locationFor(user.file, user.range)
 		);
 	}
 
-	private entryReferences(
+	private async targetReferences(
+		document: vscode.TextDocument,
+		token: RefToken
+	): Promise<vscode.Location[]> {
+		const resolution = await this.index.resolveTargetAsync(
+			token.rawPath,
+			token.dest,
+			document.uri.toString()
+		);
+		if (!resolution.ok) {
+			return [];
+		}
+		const perCopy = await Promise.all(
+			resolution.copies.map((copy) => this.index.referencesForAsync(copy))
+		);
+		return perCopy.flatMap((references) =>
+			references.map((reference) => this.locationFor(reference.file, reference.range))
+		);
+	}
+
+	private async entryReferences(
 		document: vscode.TextDocument,
 		model: EcucDocumentModel,
 		offset: number
-	): vscode.Location[] {
+	): Promise<vscode.Location[]> {
 		const nodeIndex = buildNodeIndex(model);
 		const entryId = innermostNodeIdAt(nodeIndex, offset);
 		const entry = entryId === undefined ? undefined : nodeIndex.byId.get(entryId);
@@ -184,19 +199,23 @@ class TextFeatures
 		return this.elementReferences(document, entry, entry.path);
 	}
 
-	private elementReferences(document: vscode.TextDocument, entry: NodeEntry, path: string): vscode.Location[] {
+	private async elementReferences(
+		document: vscode.TextDocument,
+		entry: NodeEntry,
+		path: string
+	): Promise<vscode.Location[]> {
 		const target: IndexElement = {
 			kind: entry.kind === 'module' ? 'module' : 'container',
 			path,
 			file: document.uri.toString(),
 			range: entry.range,
 		};
-		return this.index
-			.referencesFor(target)
-			.map((reference) => this.locationFor(reference.file, reference.range));
+		return (await this.index.referencesForAsync(target)).map((reference) =>
+			this.locationFor(reference.file, reference.range)
+		);
 	}
 
-	private fileReferences(data: CachedDocument, offset: number): vscode.Location[] {
+	private async fileReferences(data: CachedDocument, offset: number): Promise<vscode.Location[]> {
 		const definition = data.file === undefined ? undefined : definitionAt(data.file, offset);
 		if (definition !== undefined) {
 			return this.definitionReferences(definition.path);

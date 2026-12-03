@@ -208,6 +208,9 @@ unfold every container; the selection, focus and current match do not change.
 - The comparison itself is read-only. Merge mode is the only write path: with **Merge** off the hunk
   actions are hidden and copies are refused. See [MERGE.md](MERGE.md).
 - Both files must be ECUC-Values `.arxml`; other files are refused.
+- Each side must be **20 MiB or smaller**. A larger ECUC-Values file is refused with a warning and
+  stays in the text editor; the 20 MiB limit keeps two sides plus their rows and diff under the
+  extension host's 512 MiB budget. See the capacity note in [ECUC_EDITOR.md](ECUC_EDITOR.md#limitations).
 - The comparison is over the display model. It does not compare XML comments, unknown elements or
   attributes the scanner does not model.
 - Reference following is a single-file feature; the diff reveals source ranges, it does not build a

@@ -21,6 +21,7 @@ lives in the [`ux-review` Preview mode](../../.agents/skills/ux-review/SKILL.md)
 | Rust core | parse, ids, rows, edit plans, merge index, digests | `cargo test --workspace` |
 | Engine process | protocol, lifecycle, byte-for-byte row parity with the TypeScript oracle | `npm run engine:smoke`, `npm test` (`src/test/parity`) |
 | Performance | ceilings and payload sizes on the 20–26 MiB fixtures | `npm run benchmark` |
+| Rust index performance | build, query, update and retained heap on the synthetic 1 MiB and 54 MiB workspaces | `npm run benchmark:index` (see [BENCHMARKS.md](BENCHMARKS.md)) |
 | Local sample | a real private ARXML, never committed | `ARXML_SCOPE_SAMPLE=… npm run benchmark sampleFile` |
 
 Run order for a change: `check-types` → `lint` → `cargo test`/`clippy`/`fmt` →
@@ -337,6 +338,18 @@ Covered: scan/rows/diff/index/validation/rename/edit-latency.
 | PERF-04 | benchmark on a missing engine | reports `skipped`, exit 0 |
 | PERF-05 | 26 MiB pair: `diffBenchmark` | engine and host numbers recorded; engine stays within 2x the host builder |
 | PERF-06 | 26 MiB copy: `diff.patch` | payload under 1% of the document; latency recorded (411 ms today, gate 50 ms) |
+| PERF-07 | 20 MiB capacity boundary | exactly `MAX_ECUC_DOCUMENT_BYTES` accepted, one byte over refused with the text-editor fallback (`activation` gate test) |
+| PERF-08 | 25.9 MiB per side: `ecucLargeFile` | records `rssMiB`/`heapUsedMiB`; today 492 MiB RSS and 73,884 rows per side in plain Node |
+| PERF-09 | extension-host capacity probe | opt-in `ARXML_SCOPE_CAPACITY=1 ... --fgrep CAPACITY-MEASURE`; about 260 MiB baseline → 540 MiB RSS (280 MiB growth) for the 25.9 MiB pair |
+
+The host capacity cap is 20 MiB of source per document (`MAX_ECUC_DOCUMENT_BYTES`).
+`npm run benchmark ecucLargeFile` measures a 25.9 MiB-per-side pair at 492 MiB RSS
+in plain Node (56 MiB baseline) after two scans, two row builds and one diff. The
+opt-in extension-host probe starts around 260 MiB and peaks at 540 MiB for the same
+pair, a 280 MiB growth. At 20 MiB per side that growth projects to about 476 MiB,
+under the 512 MiB host budget and matching the 20 MiB documents the edit and merge
+benchmarks already target. Above the cap the ECUC editor and diff refuse with a
+warning; the file stays in the text editor.
 
 ## X — cross-cutting
 

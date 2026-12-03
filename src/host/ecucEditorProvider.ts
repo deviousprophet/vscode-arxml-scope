@@ -30,7 +30,7 @@ import {
 	planDuplicate,
 } from './ecucStructureEdit';
 import type { StructureEditRecord } from './ecucStructureEdit';
-import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineRowPatch } from './engine/coreEngine';
+import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineQuarantine, EngineRowOptions, EngineRowPatch } from './engine/coreEngine';
 import { isParameterValuePatch } from './engine/coreEngine';
 import { followReference, nodeIdForRange, revealRangeInTextEditor } from './navigation';
 import { watchBootPhases, type BootPhases } from './bootWatchdog';
@@ -56,6 +56,13 @@ export interface DefinitionSource {
 	subscribe(listener: () => void): { dispose(): void };
 	resolveTarget?(targetPath: string, targetDest?: string, sourceFile?: string): ElementResolution;
 	referencesFor?(target: IndexElement): IndexReference[];
+	/** Navigation through the engine index; preferred over the synchronous pair above. */
+	resolveTargetAsync?(
+		targetPath: string,
+		targetDest?: string,
+		sourceFile?: string
+	): Promise<ElementResolution>;
+	referencesForAsync?(target: IndexElement): Promise<IndexReference[]>;
 }
 
 /** How long a panel may take to start its script before the host warns. */
@@ -93,6 +100,8 @@ interface EditorSession {
 	engineDocId?: number;
 	/** The in-flight open; find/replace wait for it instead of racing the first paint. */
 	engineOpening?: Promise<void>;
+	/** True after a crash quarantined this document; the Reload action clears it. */
+	quarantined: boolean;
 	/** True when the engine moved the text but the TypeScript model has not caught up. */
 	state: { stale: boolean };
 	/** True when the last applied change cannot alter the file's index projection. Starts false. */
@@ -113,9 +122,34 @@ interface PickedReference {
 }
 
 /** A resolved `referencesFor`, or `undefined` when the workspace index is absent. */
-type ReferenceLookup = (target: IndexElement) => IndexReference[];
+type ReferenceLookup = (target: IndexElement) => Promise<IndexReference[]>;
 
 type NavigationMessage = Extract<EditorWebviewToProvider, { type: 'reveal' | 'follow' | 'references' }>;
+
+/**
+ * Largest ECUC source, in bytes, that the host scans and renders.
+ *
+ * Measured on the 25.9 MiB fixture pair. `npm run benchmark ecucLargeFile`
+ * peaks at about 492 MiB RSS in plain Node; the opt-in extension-host probe
+ * starts around 260 MiB and peaks at 540 MiB, a 280 MiB growth for two scans,
+ * two row builds and one diff (73,884 rows per side). Two 20 MiB sides project
+ * to about 476 MiB, under the 512 MiB host budget and matching the 20 MiB
+ * documents the edit and merge benchmarks already target. The text editor
+ * remains the fallback above the limit.
+ *
+ * Deliberately not a setting: the ceiling protects the host process itself.
+ */
+const MAX_ECUC_DOCUMENT_MIB = 20;
+export const MAX_ECUC_DOCUMENT_BYTES = MAX_ECUC_DOCUMENT_MIB * 1024 * 1024;
+
+/** Why a source of `bytes` bytes is too large, or `undefined` when it fits. */
+export function documentSizeReason(bytes: number, name: string): string | undefined {
+	if (bytes <= MAX_ECUC_DOCUMENT_BYTES) {
+		return undefined;
+	}
+	const sizeMiB = (bytes / (1024 * 1024)).toFixed(1);
+	return `"${name}" is ${sizeMiB} MiB; the ECUC Values editor and diff support up to ${MAX_ECUC_DOCUMENT_MIB} MiB. Open it in the text editor instead.`;
+}
 
 /**
  * Why a document cannot be rendered, or `undefined` when it can.
@@ -125,6 +159,10 @@ export function gateReason(text: string, filePath: string): string | undefined {
 	const name = path.basename(filePath);
 	if (!isArxmlPath(filePath)) {
 		return `"${name}" is not an .arxml file, so the ECUC Values editor cannot show it.`;
+	}
+	const tooLarge = documentSizeReason(Buffer.byteLength(text, 'utf8'), name);
+	if (tooLarge) {
+		return tooLarge;
 	}
 	if (!isEcucValues(text, filePath)) {
 		return `"${name}" contains no ECUC values, so the ECUC Values editor cannot show it.`;
@@ -323,6 +361,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			bootStart,
 			state,
 			indexStable: false,
+			quarantined: false,
 			ready: false,
 			editChain: Promise.resolve(),
 			flushes: new Map(),
@@ -648,6 +687,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			const result = await target.engine.searchDocument!(target.docId, message.query, message.options);
 			await session.panel.webview.postMessage({ type: 'findResult', requestId: message.requestId, result });
 		} catch (error) {
+			this.noteEngineQuarantine(session);
 			await this.postFindError(session, message.requestId, describeError(error));
 		}
 	}
@@ -678,6 +718,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		try {
 			await this.performReplace(target.engine, message, session, target.docId);
 		} catch (error) {
+			this.noteEngineQuarantine(session);
 			await this.postReplaceError(session, message.requestId, describeError(error));
 		}
 	}
@@ -986,7 +1027,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		}
 		const reference = entry.node as ReferenceNode;
 		const raw = reference.targetRawPath ?? '';
-		const workspace = this.resolveWorkspaceTarget(document, raw, reference.targetDest);
+		const workspace = await this.resolveWorkspaceTarget(document, raw, reference.targetDest);
 		if (await this.followInWorkspace(document, model, raw, workspace, panel)) {
 			return;
 		}
@@ -995,12 +1036,16 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	}
 
 	/** The workspace resolution for one target, when the host supplies an index. */
-	private resolveWorkspaceTarget(
+	private async resolveWorkspaceTarget(
 		document: vscode.TextDocument,
 		raw: string,
 		targetDest: string | undefined
-	): ElementResolution | undefined {
-		return this.definitionSource?.resolveTarget?.(raw, targetDest, document.uri.toString());
+	): Promise<ElementResolution | undefined> {
+		const source = this.definitionSource;
+		if (source?.resolveTargetAsync !== undefined) {
+			return source.resolveTargetAsync(raw, targetDest, document.uri.toString());
+		}
+		return source?.resolveTarget?.(raw, targetDest, document.uri.toString());
 	}
 
 	/** True when the workspace resolution owns the outcome, including a refusal notice. */
@@ -1129,7 +1174,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			await this.postStructureNotice(panel, 'The workspace index is unavailable; no cross-file references to list.');
 			return;
 		}
-		const references = lookup(indexedTarget(document, targetEntry));
+		const references = await lookup(indexedTarget(document, targetEntry));
 		const picked = await this.pickReferences(references, targetEntry.label, panel);
 		if (picked === undefined) {
 			return;
@@ -1152,11 +1197,17 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	/** The index's reference lookup bound to its service, or nothing when unavailable. */
 	private referenceLookup(): ReferenceLookup | undefined {
 		const source = this.definitionSource;
-		if (source === undefined || source.referencesFor === undefined) {
+		if (source === undefined) {
+			return undefined;
+		}
+		if (source.referencesForAsync !== undefined) {
+			return source.referencesForAsync.bind(source);
+		}
+		if (source.referencesFor === undefined) {
 			return undefined;
 		}
 		const lookup = source.referencesFor.bind(source);
-		return (target) => lookup(target);
+		return async (target) => lookup(target);
 	}
 
 	/** Shows the reference list and opens the chosen range. */
@@ -1381,7 +1432,12 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		if (engine === undefined) {
 			return { reason: 'the engine is not available' };
 		}
-		return acceptPlan(session.panel, await engine.planEdit(docId, planRequest(field, nodeId, value)));
+		try {
+			return acceptPlan(session.panel, await engine.planEdit(docId, planRequest(field, nodeId, value)));
+		} catch (error) {
+			this.noteEngineQuarantine(session);
+			throw error;
+		}
 	}
 
 	/** Verifies the planned bytes and writes them as one `WorkspaceEdit`. */
@@ -1417,31 +1473,98 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		return { ok: false, reason };
 	}
 
+	/** Opens the document and accepts the handle only when the text did not move. */
+	private async openInEngine(
+		engine: CoreEngine,
+		session: EditorSession,
+		version: number,
+		options: EngineRowOptions
+	): Promise<void> {
+		const docId = await engine.openDocument(session.document.uri.toString(), () => session.document.getText(), options);
+		// The text moved while the engine was parsing: its baseline is stale, so the
+		// TypeScript path stays in charge for this panel.
+		if (session.document.version !== version) {
+			await engine.closeDocument(docId);
+			return;
+		}
+		session.engineDocId = docId;
+		session.quarantined = false;
+	}
+
 	/** Opens the engine handle for a panel; failures leave the TypeScript path in place. */
 	private async openEngineDocument(session: EditorSession): Promise<void> {
 		const engine = this.engine;
-		if (engine === undefined) {
+		if (engine === undefined || session.quarantined) {
 			return;
 		}
 		const settings = editorSettings();
 		const conditions = Object.fromEntries(this.conditionValues());
 		const version = session.document.version;
 		try {
-			const docId = await engine.openDocument(session.document.uri.toString(), session.document.getText(), {
+			await this.openInEngine(engine, session, version, {
 				sort: settings.sort,
 				sortExcept: settings.sortExcept,
 				conditions
 			});
-			// The text moved while the engine was parsing: its baseline is stale, so the
-			// TypeScript path stays in charge for this panel.
-			if (session.document.version !== version) {
-				await engine.closeDocument(docId);
-				return;
-			}
-			session.engineDocId = docId;
 		} catch {
 			session.engineDocId = undefined;
+			this.noteEngineQuarantine(session);
 		}
+	}
+
+	/**
+	 * A crash is only reported once per document. The document stays readable through
+	 * the TypeScript path; Reload clears the supervisor quarantine and tries again.
+	 */
+	private noteEngineQuarantine(session: EditorSession): EngineQuarantine | undefined {
+		if (session.quarantined) {
+			return undefined;
+		}
+		const quarantine = this.engine?.quarantineFor?.(session.document.uri.toString());
+		if (quarantine === undefined) {
+			return undefined;
+		}
+		session.quarantined = true;
+		session.engineDocId = undefined;
+		const name = path.basename(session.document.uri.fsPath);
+		const message =
+			`The Rust engine crashed while processing "${name}": ${quarantine.reason}. ` +
+			'This document is quarantined and stays readable; Reload to try it again. ' +
+			'Other documents keep using the engine.';
+		void session.panel.webview.postMessage({ type: 'notice', message, kind: 'warn' });
+		void vscode.window.showWarningMessage(message, 'Reload').then((choice) => {
+			if (choice === 'Reload') {
+				void this.reloadQuarantinedDocument(session);
+			}
+		});
+		return quarantine;
+	}
+
+	private async announceReopened(session: EditorSession): Promise<void> {
+		if (session.engineDocId === undefined) {
+			return;
+		}
+		const name = path.basename(session.document.uri.fsPath);
+		await session.panel.webview.postMessage({
+			type: 'notice',
+			message: `"${name}" is back in the Rust engine.`,
+			kind: 'info'
+		});
+	}
+
+	private async reloadQuarantinedDocument(session: EditorSession): Promise<void> {
+		const engine = this.engine;
+		if (engine === undefined) {
+			return;
+		}
+		if (!session.quarantined) {
+			return;
+		}
+		engine.clearQuarantine?.(session.document.uri.toString());
+		session.quarantined = false;
+		session.engineDocId = undefined;
+		await this.openEngineDocument(session);
+		await this.announceReopened(session);
 	}
 
 	/** One text change through the engine: a one-row patch, or the full re-scan fallback. */
@@ -1487,6 +1610,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 				}))
 			);
 		} catch {
+			this.noteEngineQuarantine(session);
 			return undefined;
 		}
 	}

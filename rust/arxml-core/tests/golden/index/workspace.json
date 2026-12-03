@@ -1,0 +1,4028 @@
+{
+  "fixtures": [
+    {
+      "uri": "file:///values-a.arxml",
+      "fixture": "index/values.arxml"
+    },
+    {
+      "uri": "file:///values-b.arxml",
+      "fixture": "index/values.arxml"
+    },
+    {
+      "uri": "file:///module-def.arxml",
+      "fixture": "index/module-def.arxml"
+    },
+    {
+      "uri": "file:///suffixes.arxml",
+      "fixture": "suffixes.arxml"
+    },
+    {
+      "uri": "file:///references-a.arxml",
+      "fixture": "references.arxml"
+    },
+    {
+      "uri": "file:///references-b.arxml",
+      "fixture": "references.arxml"
+    }
+  ],
+  "mutations": [
+    {
+      "uri": "file:///references-b.arxml",
+      "path": "/P/M/C1",
+      "definitionRef": "/D/C1b"
+    }
+  ],
+  "queries": [
+    {
+      "kind": "element",
+      "path": "/Synthetic/SampleModule/Main/Sub",
+      "result": null
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/Synthetic/SampleModule/Main/Sub",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 1841,
+            "end": 2416
+          },
+          "path": "/Synthetic/SampleModule/Main/Sub",
+          "shortName": "Sub",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+          "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+          "contentHash": 2661269282
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///values-a.arxml",
+            "range": {
+              "start": 1841,
+              "end": 2416
+            },
+            "path": "/Synthetic/SampleModule/Main/Sub",
+            "shortName": "Sub",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 2661269282
+          },
+          {
+            "kind": "container",
+            "file": "file:///values-b.arxml",
+            "range": {
+              "start": 1841,
+              "end": 2416
+            },
+            "path": "/Synthetic/SampleModule/Main/Sub",
+            "shortName": "Sub",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 2661269282
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/Synthetic/SampleModule/Main/Sub",
+      "sourceFile": "file:///values-a.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 1841,
+            "end": 2416
+          },
+          "path": "/Synthetic/SampleModule/Main/Sub",
+          "shortName": "Sub",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+          "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+          "contentHash": 2661269282
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///values-a.arxml",
+            "range": {
+              "start": 1841,
+              "end": 2416
+            },
+            "path": "/Synthetic/SampleModule/Main/Sub",
+            "shortName": "Sub",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 2661269282
+          },
+          {
+            "kind": "container",
+            "file": "file:///values-b.arxml",
+            "range": {
+              "start": 1841,
+              "end": 2416
+            },
+            "path": "/Synthetic/SampleModule/Main/Sub",
+            "shortName": "Sub",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 2661269282
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/Synthetic/SampleModule/Main/Sub",
+      "sourceFile": "file:///values-b.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///values-b.arxml",
+          "range": {
+            "start": 1841,
+            "end": 2416
+          },
+          "path": "/Synthetic/SampleModule/Main/Sub",
+          "shortName": "Sub",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+          "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+          "contentHash": 2661269282
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///values-b.arxml",
+            "range": {
+              "start": 1841,
+              "end": 2416
+            },
+            "path": "/Synthetic/SampleModule/Main/Sub",
+            "shortName": "Sub",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 2661269282
+          },
+          {
+            "kind": "container",
+            "file": "file:///values-a.arxml",
+            "range": {
+              "start": 1841,
+              "end": 2416
+            },
+            "path": "/Synthetic/SampleModule/Main/Sub",
+            "shortName": "Sub",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 2661269282
+          }
+        ]
+      }
+    },
+    {
+      "kind": "element",
+      "path": "/Synthetic/SampleModule/Main",
+      "result": null
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/Synthetic/SampleModule/Main",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 677,
+            "end": 2484
+          },
+          "path": "/Synthetic/SampleModule/Main",
+          "shortName": "Main",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main",
+          "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+          "contentHash": 40876842
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///values-a.arxml",
+            "range": {
+              "start": 677,
+              "end": 2484
+            },
+            "path": "/Synthetic/SampleModule/Main",
+            "shortName": "Main",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 40876842
+          },
+          {
+            "kind": "container",
+            "file": "file:///values-b.arxml",
+            "range": {
+              "start": 677,
+              "end": 2484
+            },
+            "path": "/Synthetic/SampleModule/Main",
+            "shortName": "Main",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 40876842
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/Synthetic/SampleModule/Main",
+      "sourceFile": "file:///values-a.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 677,
+            "end": 2484
+          },
+          "path": "/Synthetic/SampleModule/Main",
+          "shortName": "Main",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main",
+          "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+          "contentHash": 40876842
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///values-a.arxml",
+            "range": {
+              "start": 677,
+              "end": 2484
+            },
+            "path": "/Synthetic/SampleModule/Main",
+            "shortName": "Main",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 40876842
+          },
+          {
+            "kind": "container",
+            "file": "file:///values-b.arxml",
+            "range": {
+              "start": 677,
+              "end": 2484
+            },
+            "path": "/Synthetic/SampleModule/Main",
+            "shortName": "Main",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 40876842
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/Synthetic/SampleModule/Main",
+      "sourceFile": "file:///values-b.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///values-b.arxml",
+          "range": {
+            "start": 677,
+            "end": 2484
+          },
+          "path": "/Synthetic/SampleModule/Main",
+          "shortName": "Main",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main",
+          "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+          "contentHash": 40876842
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///values-b.arxml",
+            "range": {
+              "start": 677,
+              "end": 2484
+            },
+            "path": "/Synthetic/SampleModule/Main",
+            "shortName": "Main",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 40876842
+          },
+          {
+            "kind": "container",
+            "file": "file:///values-a.arxml",
+            "range": {
+              "start": 677,
+              "end": 2484
+            },
+            "path": "/Synthetic/SampleModule/Main",
+            "shortName": "Main",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 40876842
+          }
+        ]
+      }
+    },
+    {
+      "kind": "element",
+      "path": "/Synthetic/SampleModule",
+      "result": null
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/Synthetic/SampleModule",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "module",
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 329,
+            "end": 2552
+          },
+          "path": "/Synthetic/SampleModule",
+          "shortName": "SampleModule",
+          "definitionRef": "/Synthetic/SampleModuleDef",
+          "definitionDest": "ECUC-MODULE-DEF",
+          "uuid": "0f8a6a1e-2a8f-4a2e-9d3b-6f2f0b1c4a10",
+          "contentHash": 2378314144
+        },
+        "copies": [
+          {
+            "kind": "module",
+            "file": "file:///values-a.arxml",
+            "range": {
+              "start": 329,
+              "end": 2552
+            },
+            "path": "/Synthetic/SampleModule",
+            "shortName": "SampleModule",
+            "definitionRef": "/Synthetic/SampleModuleDef",
+            "definitionDest": "ECUC-MODULE-DEF",
+            "uuid": "0f8a6a1e-2a8f-4a2e-9d3b-6f2f0b1c4a10",
+            "contentHash": 2378314144
+          },
+          {
+            "kind": "module",
+            "file": "file:///values-b.arxml",
+            "range": {
+              "start": 329,
+              "end": 2552
+            },
+            "path": "/Synthetic/SampleModule",
+            "shortName": "SampleModule",
+            "definitionRef": "/Synthetic/SampleModuleDef",
+            "definitionDest": "ECUC-MODULE-DEF",
+            "uuid": "0f8a6a1e-2a8f-4a2e-9d3b-6f2f0b1c4a10",
+            "contentHash": 2378314144
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/Synthetic/SampleModule",
+      "sourceFile": "file:///values-a.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "module",
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 329,
+            "end": 2552
+          },
+          "path": "/Synthetic/SampleModule",
+          "shortName": "SampleModule",
+          "definitionRef": "/Synthetic/SampleModuleDef",
+          "definitionDest": "ECUC-MODULE-DEF",
+          "uuid": "0f8a6a1e-2a8f-4a2e-9d3b-6f2f0b1c4a10",
+          "contentHash": 2378314144
+        },
+        "copies": [
+          {
+            "kind": "module",
+            "file": "file:///values-a.arxml",
+            "range": {
+              "start": 329,
+              "end": 2552
+            },
+            "path": "/Synthetic/SampleModule",
+            "shortName": "SampleModule",
+            "definitionRef": "/Synthetic/SampleModuleDef",
+            "definitionDest": "ECUC-MODULE-DEF",
+            "uuid": "0f8a6a1e-2a8f-4a2e-9d3b-6f2f0b1c4a10",
+            "contentHash": 2378314144
+          },
+          {
+            "kind": "module",
+            "file": "file:///values-b.arxml",
+            "range": {
+              "start": 329,
+              "end": 2552
+            },
+            "path": "/Synthetic/SampleModule",
+            "shortName": "SampleModule",
+            "definitionRef": "/Synthetic/SampleModuleDef",
+            "definitionDest": "ECUC-MODULE-DEF",
+            "uuid": "0f8a6a1e-2a8f-4a2e-9d3b-6f2f0b1c4a10",
+            "contentHash": 2378314144
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/Synthetic/SampleModule",
+      "sourceFile": "file:///values-b.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "module",
+          "file": "file:///values-b.arxml",
+          "range": {
+            "start": 329,
+            "end": 2552
+          },
+          "path": "/Synthetic/SampleModule",
+          "shortName": "SampleModule",
+          "definitionRef": "/Synthetic/SampleModuleDef",
+          "definitionDest": "ECUC-MODULE-DEF",
+          "uuid": "0f8a6a1e-2a8f-4a2e-9d3b-6f2f0b1c4a10",
+          "contentHash": 2378314144
+        },
+        "copies": [
+          {
+            "kind": "module",
+            "file": "file:///values-b.arxml",
+            "range": {
+              "start": 329,
+              "end": 2552
+            },
+            "path": "/Synthetic/SampleModule",
+            "shortName": "SampleModule",
+            "definitionRef": "/Synthetic/SampleModuleDef",
+            "definitionDest": "ECUC-MODULE-DEF",
+            "uuid": "0f8a6a1e-2a8f-4a2e-9d3b-6f2f0b1c4a10",
+            "contentHash": 2378314144
+          },
+          {
+            "kind": "module",
+            "file": "file:///values-a.arxml",
+            "range": {
+              "start": 329,
+              "end": 2552
+            },
+            "path": "/Synthetic/SampleModule",
+            "shortName": "SampleModule",
+            "definitionRef": "/Synthetic/SampleModuleDef",
+            "definitionDest": "ECUC-MODULE-DEF",
+            "uuid": "0f8a6a1e-2a8f-4a2e-9d3b-6f2f0b1c4a10",
+            "contentHash": 2378314144
+          }
+        ]
+      }
+    },
+    {
+      "kind": "element",
+      "path": "/P/M/C",
+      "result": {
+        "kind": "container",
+        "file": "file:///suffixes.arxml",
+        "range": {
+          "start": 1398,
+          "end": 2235
+        },
+        "path": "/P/M/C",
+        "shortName": "C",
+        "definitionRef": "/D/C",
+        "contentHash": 548216953,
+        "effectiveSyscond": "(A == B)"
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/C",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///suffixes.arxml",
+          "range": {
+            "start": 1398,
+            "end": 2235
+          },
+          "path": "/P/M/C",
+          "shortName": "C",
+          "definitionRef": "/D/C",
+          "contentHash": 548216953,
+          "effectiveSyscond": "(A == B)"
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///suffixes.arxml",
+            "range": {
+              "start": 1398,
+              "end": 2235
+            },
+            "path": "/P/M/C",
+            "shortName": "C",
+            "definitionRef": "/D/C",
+            "contentHash": 548216953,
+            "effectiveSyscond": "(A == B)"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/C",
+      "sourceFile": "file:///suffixes.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///suffixes.arxml",
+          "range": {
+            "start": 1398,
+            "end": 2235
+          },
+          "path": "/P/M/C",
+          "shortName": "C",
+          "definitionRef": "/D/C",
+          "contentHash": 548216953,
+          "effectiveSyscond": "(A == B)"
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///suffixes.arxml",
+            "range": {
+              "start": 1398,
+              "end": 2235
+            },
+            "path": "/P/M/C",
+            "shortName": "C",
+            "definitionRef": "/D/C",
+            "contentHash": 548216953,
+            "effectiveSyscond": "(A == B)"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/C",
+      "dest": "ECUC-CONTAINER-VALUE",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///suffixes.arxml",
+          "range": {
+            "start": 1398,
+            "end": 2235
+          },
+          "path": "/P/M/C",
+          "shortName": "C",
+          "definitionRef": "/D/C",
+          "contentHash": 548216953,
+          "effectiveSyscond": "(A == B)"
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///suffixes.arxml",
+            "range": {
+              "start": 1398,
+              "end": 2235
+            },
+            "path": "/P/M/C",
+            "shortName": "C",
+            "definitionRef": "/D/C",
+            "contentHash": 548216953,
+            "effectiveSyscond": "(A == B)"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/C",
+      "dest": "ECUC-MODULE-CONFIGURATION-VALUES",
+      "result": {
+        "ok": false,
+        "reason": "dest-mismatch",
+        "path": "/P/M/C",
+        "element": {
+          "kind": "container",
+          "file": "file:///suffixes.arxml",
+          "range": {
+            "start": 1398,
+            "end": 2235
+          },
+          "path": "/P/M/C",
+          "shortName": "C",
+          "definitionRef": "/D/C",
+          "contentHash": 548216953,
+          "effectiveSyscond": "(A == B)"
+        },
+        "actualKind": "container"
+      }
+    },
+    {
+      "kind": "element",
+      "path": "/P/M",
+      "result": null
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "module",
+          "file": "file:///references-a.arxml",
+          "range": {
+            "start": 210,
+            "end": 1412
+          },
+          "path": "/P/M",
+          "shortName": "M",
+          "definitionRef": "/D/M",
+          "contentHash": 3121775114
+        },
+        "copies": [
+          {
+            "kind": "module",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 210,
+              "end": 1412
+            },
+            "path": "/P/M",
+            "shortName": "M",
+            "definitionRef": "/D/M",
+            "contentHash": 3121775114
+          },
+          {
+            "kind": "module",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 210,
+              "end": 1412
+            },
+            "path": "/P/M",
+            "shortName": "M",
+            "definitionRef": "/D/M",
+            "contentHash": 3121775114
+          },
+          {
+            "kind": "module",
+            "file": "file:///suffixes.arxml",
+            "range": {
+              "start": 210,
+              "end": 2303
+            },
+            "path": "/P/M",
+            "shortName": "M",
+            "definitionRef": "/D/M",
+            "contentHash": 1260294201,
+            "syscond": "(A == B)",
+            "effectiveSyscond": "(A == B)"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M",
+      "sourceFile": "file:///suffixes.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "module",
+          "file": "file:///suffixes.arxml",
+          "range": {
+            "start": 210,
+            "end": 2303
+          },
+          "path": "/P/M",
+          "shortName": "M",
+          "definitionRef": "/D/M",
+          "contentHash": 1260294201,
+          "syscond": "(A == B)",
+          "effectiveSyscond": "(A == B)"
+        },
+        "copies": [
+          {
+            "kind": "module",
+            "file": "file:///suffixes.arxml",
+            "range": {
+              "start": 210,
+              "end": 2303
+            },
+            "path": "/P/M",
+            "shortName": "M",
+            "definitionRef": "/D/M",
+            "contentHash": 1260294201,
+            "syscond": "(A == B)",
+            "effectiveSyscond": "(A == B)"
+          },
+          {
+            "kind": "module",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 210,
+              "end": 1412
+            },
+            "path": "/P/M",
+            "shortName": "M",
+            "definitionRef": "/D/M",
+            "contentHash": 3121775114
+          },
+          {
+            "kind": "module",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 210,
+              "end": 1412
+            },
+            "path": "/P/M",
+            "shortName": "M",
+            "definitionRef": "/D/M",
+            "contentHash": 3121775114
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M",
+      "sourceFile": "file:///references-a.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "module",
+          "file": "file:///references-a.arxml",
+          "range": {
+            "start": 210,
+            "end": 1412
+          },
+          "path": "/P/M",
+          "shortName": "M",
+          "definitionRef": "/D/M",
+          "contentHash": 3121775114
+        },
+        "copies": [
+          {
+            "kind": "module",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 210,
+              "end": 1412
+            },
+            "path": "/P/M",
+            "shortName": "M",
+            "definitionRef": "/D/M",
+            "contentHash": 3121775114
+          },
+          {
+            "kind": "module",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 210,
+              "end": 1412
+            },
+            "path": "/P/M",
+            "shortName": "M",
+            "definitionRef": "/D/M",
+            "contentHash": 3121775114
+          },
+          {
+            "kind": "module",
+            "file": "file:///suffixes.arxml",
+            "range": {
+              "start": 210,
+              "end": 2303
+            },
+            "path": "/P/M",
+            "shortName": "M",
+            "definitionRef": "/D/M",
+            "contentHash": 1260294201,
+            "syscond": "(A == B)",
+            "effectiveSyscond": "(A == B)"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M",
+      "sourceFile": "file:///references-b.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "module",
+          "file": "file:///references-b.arxml",
+          "range": {
+            "start": 210,
+            "end": 1412
+          },
+          "path": "/P/M",
+          "shortName": "M",
+          "definitionRef": "/D/M",
+          "contentHash": 3121775114
+        },
+        "copies": [
+          {
+            "kind": "module",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 210,
+              "end": 1412
+            },
+            "path": "/P/M",
+            "shortName": "M",
+            "definitionRef": "/D/M",
+            "contentHash": 3121775114
+          },
+          {
+            "kind": "module",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 210,
+              "end": 1412
+            },
+            "path": "/P/M",
+            "shortName": "M",
+            "definitionRef": "/D/M",
+            "contentHash": 3121775114
+          },
+          {
+            "kind": "module",
+            "file": "file:///suffixes.arxml",
+            "range": {
+              "start": 210,
+              "end": 2303
+            },
+            "path": "/P/M",
+            "shortName": "M",
+            "definitionRef": "/D/M",
+            "contentHash": 1260294201,
+            "syscond": "(A == B)",
+            "effectiveSyscond": "(A == B)"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "element",
+      "path": "/P/M/C1",
+      "result": null
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/C1",
+      "result": {
+        "ok": false,
+        "reason": "ambiguous",
+        "path": "/P/M/C1"
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/C1",
+      "sourceFile": "file:///references-a.arxml",
+      "result": {
+        "ok": false,
+        "reason": "ambiguous",
+        "path": "/P/M/C1"
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/C1",
+      "sourceFile": "file:///references-b.arxml",
+      "result": {
+        "ok": false,
+        "reason": "ambiguous",
+        "path": "/P/M/C1"
+      }
+    },
+    {
+      "kind": "element",
+      "path": "/P/M/X/Dup",
+      "result": null
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/X/Dup",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///references-a.arxml",
+          "range": {
+            "start": 694,
+            "end": 863
+          },
+          "path": "/P/M/X/Dup",
+          "shortName": "Dup",
+          "definitionRef": "/D/X/Dup",
+          "contentHash": 1738214373
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 694,
+              "end": 863
+            },
+            "path": "/P/M/X/Dup",
+            "shortName": "Dup",
+            "definitionRef": "/D/X/Dup",
+            "contentHash": 1738214373
+          },
+          {
+            "kind": "container",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 694,
+              "end": 863
+            },
+            "path": "/P/M/X/Dup",
+            "shortName": "Dup",
+            "definitionRef": "/D/X/Dup",
+            "contentHash": 1738214373
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/X/Dup",
+      "sourceFile": "file:///references-a.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///references-a.arxml",
+          "range": {
+            "start": 694,
+            "end": 863
+          },
+          "path": "/P/M/X/Dup",
+          "shortName": "Dup",
+          "definitionRef": "/D/X/Dup",
+          "contentHash": 1738214373
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 694,
+              "end": 863
+            },
+            "path": "/P/M/X/Dup",
+            "shortName": "Dup",
+            "definitionRef": "/D/X/Dup",
+            "contentHash": 1738214373
+          },
+          {
+            "kind": "container",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 694,
+              "end": 863
+            },
+            "path": "/P/M/X/Dup",
+            "shortName": "Dup",
+            "definitionRef": "/D/X/Dup",
+            "contentHash": 1738214373
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/X/Dup",
+      "sourceFile": "file:///references-b.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///references-b.arxml",
+          "range": {
+            "start": 694,
+            "end": 863
+          },
+          "path": "/P/M/X/Dup",
+          "shortName": "Dup",
+          "definitionRef": "/D/X/Dup",
+          "contentHash": 1738214373
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 694,
+              "end": 863
+            },
+            "path": "/P/M/X/Dup",
+            "shortName": "Dup",
+            "definitionRef": "/D/X/Dup",
+            "contentHash": 1738214373
+          },
+          {
+            "kind": "container",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 694,
+              "end": 863
+            },
+            "path": "/P/M/X/Dup",
+            "shortName": "Dup",
+            "definitionRef": "/D/X/Dup",
+            "contentHash": 1738214373
+          }
+        ]
+      }
+    },
+    {
+      "kind": "element",
+      "path": "/P/M/X",
+      "result": null
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/X",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///references-a.arxml",
+          "range": {
+            "start": 531,
+            "end": 931
+          },
+          "path": "/P/M/X",
+          "shortName": "X",
+          "definitionRef": "/D/X",
+          "contentHash": 4121776188
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 531,
+              "end": 931
+            },
+            "path": "/P/M/X",
+            "shortName": "X",
+            "definitionRef": "/D/X",
+            "contentHash": 4121776188
+          },
+          {
+            "kind": "container",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 531,
+              "end": 931
+            },
+            "path": "/P/M/X",
+            "shortName": "X",
+            "definitionRef": "/D/X",
+            "contentHash": 4121776188
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/X",
+      "sourceFile": "file:///references-a.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///references-a.arxml",
+          "range": {
+            "start": 531,
+            "end": 931
+          },
+          "path": "/P/M/X",
+          "shortName": "X",
+          "definitionRef": "/D/X",
+          "contentHash": 4121776188
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 531,
+              "end": 931
+            },
+            "path": "/P/M/X",
+            "shortName": "X",
+            "definitionRef": "/D/X",
+            "contentHash": 4121776188
+          },
+          {
+            "kind": "container",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 531,
+              "end": 931
+            },
+            "path": "/P/M/X",
+            "shortName": "X",
+            "definitionRef": "/D/X",
+            "contentHash": 4121776188
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/X",
+      "sourceFile": "file:///references-b.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///references-b.arxml",
+          "range": {
+            "start": 531,
+            "end": 931
+          },
+          "path": "/P/M/X",
+          "shortName": "X",
+          "definitionRef": "/D/X",
+          "contentHash": 4121776188
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 531,
+              "end": 931
+            },
+            "path": "/P/M/X",
+            "shortName": "X",
+            "definitionRef": "/D/X",
+            "contentHash": 4121776188
+          },
+          {
+            "kind": "container",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 531,
+              "end": 931
+            },
+            "path": "/P/M/X",
+            "shortName": "X",
+            "definitionRef": "/D/X",
+            "contentHash": 4121776188
+          }
+        ]
+      }
+    },
+    {
+      "kind": "element",
+      "path": "/P/M/Y/Dup",
+      "result": null
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/Y/Dup",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///references-a.arxml",
+          "range": {
+            "start": 1107,
+            "end": 1276
+          },
+          "path": "/P/M/Y/Dup",
+          "shortName": "Dup",
+          "definitionRef": "/D/Y/Dup",
+          "contentHash": 2919149942
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 1107,
+              "end": 1276
+            },
+            "path": "/P/M/Y/Dup",
+            "shortName": "Dup",
+            "definitionRef": "/D/Y/Dup",
+            "contentHash": 2919149942
+          },
+          {
+            "kind": "container",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 1107,
+              "end": 1276
+            },
+            "path": "/P/M/Y/Dup",
+            "shortName": "Dup",
+            "definitionRef": "/D/Y/Dup",
+            "contentHash": 2919149942
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/Y/Dup",
+      "sourceFile": "file:///references-a.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///references-a.arxml",
+          "range": {
+            "start": 1107,
+            "end": 1276
+          },
+          "path": "/P/M/Y/Dup",
+          "shortName": "Dup",
+          "definitionRef": "/D/Y/Dup",
+          "contentHash": 2919149942
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 1107,
+              "end": 1276
+            },
+            "path": "/P/M/Y/Dup",
+            "shortName": "Dup",
+            "definitionRef": "/D/Y/Dup",
+            "contentHash": 2919149942
+          },
+          {
+            "kind": "container",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 1107,
+              "end": 1276
+            },
+            "path": "/P/M/Y/Dup",
+            "shortName": "Dup",
+            "definitionRef": "/D/Y/Dup",
+            "contentHash": 2919149942
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/Y/Dup",
+      "sourceFile": "file:///references-b.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///references-b.arxml",
+          "range": {
+            "start": 1107,
+            "end": 1276
+          },
+          "path": "/P/M/Y/Dup",
+          "shortName": "Dup",
+          "definitionRef": "/D/Y/Dup",
+          "contentHash": 2919149942
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 1107,
+              "end": 1276
+            },
+            "path": "/P/M/Y/Dup",
+            "shortName": "Dup",
+            "definitionRef": "/D/Y/Dup",
+            "contentHash": 2919149942
+          },
+          {
+            "kind": "container",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 1107,
+              "end": 1276
+            },
+            "path": "/P/M/Y/Dup",
+            "shortName": "Dup",
+            "definitionRef": "/D/Y/Dup",
+            "contentHash": 2919149942
+          }
+        ]
+      }
+    },
+    {
+      "kind": "element",
+      "path": "/P/M/Y",
+      "result": null
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/Y",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///references-a.arxml",
+          "range": {
+            "start": 944,
+            "end": 1344
+          },
+          "path": "/P/M/Y",
+          "shortName": "Y",
+          "definitionRef": "/D/Y",
+          "contentHash": 4177123505
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 944,
+              "end": 1344
+            },
+            "path": "/P/M/Y",
+            "shortName": "Y",
+            "definitionRef": "/D/Y",
+            "contentHash": 4177123505
+          },
+          {
+            "kind": "container",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 944,
+              "end": 1344
+            },
+            "path": "/P/M/Y",
+            "shortName": "Y",
+            "definitionRef": "/D/Y",
+            "contentHash": 4177123505
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/Y",
+      "sourceFile": "file:///references-a.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///references-a.arxml",
+          "range": {
+            "start": 944,
+            "end": 1344
+          },
+          "path": "/P/M/Y",
+          "shortName": "Y",
+          "definitionRef": "/D/Y",
+          "contentHash": 4177123505
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 944,
+              "end": 1344
+            },
+            "path": "/P/M/Y",
+            "shortName": "Y",
+            "definitionRef": "/D/Y",
+            "contentHash": 4177123505
+          },
+          {
+            "kind": "container",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 944,
+              "end": 1344
+            },
+            "path": "/P/M/Y",
+            "shortName": "Y",
+            "definitionRef": "/D/Y",
+            "contentHash": 4177123505
+          }
+        ]
+      }
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/P/M/Y",
+      "sourceFile": "file:///references-b.arxml",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///references-b.arxml",
+          "range": {
+            "start": 944,
+            "end": 1344
+          },
+          "path": "/P/M/Y",
+          "shortName": "Y",
+          "definitionRef": "/D/Y",
+          "contentHash": 4177123505
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///references-b.arxml",
+            "range": {
+              "start": 944,
+              "end": 1344
+            },
+            "path": "/P/M/Y",
+            "shortName": "Y",
+            "definitionRef": "/D/Y",
+            "contentHash": 4177123505
+          },
+          {
+            "kind": "container",
+            "file": "file:///references-a.arxml",
+            "range": {
+              "start": 944,
+              "end": 1344
+            },
+            "path": "/P/M/Y",
+            "shortName": "Y",
+            "definitionRef": "/D/Y",
+            "contentHash": 4177123505
+          }
+        ]
+      }
+    },
+    {
+      "kind": "element",
+      "path": "Main/Sub",
+      "result": null
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "Main/Sub",
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 1841,
+            "end": 2416
+          },
+          "path": "/Synthetic/SampleModule/Main/Sub",
+          "shortName": "Sub",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+          "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+          "contentHash": 2661269282
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///values-a.arxml",
+            "range": {
+              "start": 1841,
+              "end": 2416
+            },
+            "path": "/Synthetic/SampleModule/Main/Sub",
+            "shortName": "Sub",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 2661269282
+          },
+          {
+            "kind": "container",
+            "file": "file:///values-b.arxml",
+            "range": {
+              "start": 1841,
+              "end": 2416
+            },
+            "path": "/Synthetic/SampleModule/Main/Sub",
+            "shortName": "Sub",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 2661269282
+          }
+        ]
+      }
+    },
+    {
+      "kind": "definitionEntry",
+      "path": "Main/Sub",
+      "result": null
+    },
+    {
+      "kind": "definitionCandidateCount",
+      "path": "Main/Sub",
+      "result": 0
+    },
+    {
+      "kind": "element",
+      "path": "C1",
+      "result": null
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "C1",
+      "result": {
+        "ok": false,
+        "reason": "ambiguous",
+        "path": "C1"
+      }
+    },
+    {
+      "kind": "definitionEntry",
+      "path": "C1",
+      "result": null
+    },
+    {
+      "kind": "definitionCandidateCount",
+      "path": "C1",
+      "result": 0
+    },
+    {
+      "kind": "element",
+      "path": "SampleModuleDef",
+      "result": null
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "SampleModuleDef",
+      "result": {
+        "ok": false,
+        "reason": "absent",
+        "path": "SampleModuleDef"
+      }
+    },
+    {
+      "kind": "definitionEntry",
+      "path": "SampleModuleDef",
+      "result": {
+        "path": "/Synthetic/SampleModuleDef",
+        "kind": "ECUC-MODULE-DEF",
+        "shortName": "SampleModuleDef",
+        "file": "file:///module-def.arxml",
+        "range": {
+          "start": 329,
+          "end": 3947
+        },
+        "description": "Synthetic module used by the index tests.",
+        "lowerMultiplicity": "0",
+        "upperMultiplicity": "1"
+      }
+    },
+    {
+      "kind": "definitionCandidateCount",
+      "path": "SampleModuleDef",
+      "result": 1
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "C1",
+      "sourceFile": "file:///references-a.arxml",
+      "result": {
+        "ok": false,
+        "reason": "ambiguous",
+        "path": "C1"
+      }
+    },
+    {
+      "kind": "element",
+      "path": "/Nope/Nope",
+      "result": null
+    },
+    {
+      "kind": "resolveTarget",
+      "path": "/Nope/Nope",
+      "result": {
+        "ok": false,
+        "reason": "absent",
+        "path": "/Nope/Nope"
+      }
+    },
+    {
+      "kind": "resolveReferenceAt",
+      "uri": "file:///values-a.arxml",
+      "index": 0,
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 1841,
+            "end": 2416
+          },
+          "path": "/Synthetic/SampleModule/Main/Sub",
+          "shortName": "Sub",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+          "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+          "contentHash": 2661269282
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///values-a.arxml",
+            "range": {
+              "start": 1841,
+              "end": 2416
+            },
+            "path": "/Synthetic/SampleModule/Main/Sub",
+            "shortName": "Sub",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 2661269282
+          },
+          {
+            "kind": "container",
+            "file": "file:///values-b.arxml",
+            "range": {
+              "start": 1841,
+              "end": 2416
+            },
+            "path": "/Synthetic/SampleModule/Main/Sub",
+            "shortName": "Sub",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 2661269282
+          }
+        ],
+        "reference": {
+          "kind": "reference",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/PeerRef",
+          "definitionDest": "ECUC-REFERENCE-DEF",
+          "targetRawPath": "/Synthetic/SampleModule/Main/Sub",
+          "targetDest": "ECUC-CONTAINER-VALUE",
+          "contextPaths": [],
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 1478,
+            "end": 1759
+          },
+          "sourcePath": "/Synthetic/SampleModule/Main"
+        }
+      }
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-a.arxml",
+      "index": 0,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-a.arxml",
+      "index": 0,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-a.arxml",
+      "index": 1,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-a.arxml",
+      "index": 1,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-a.arxml",
+      "index": 2,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-a.arxml",
+      "index": 2,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-a.arxml",
+      "index": 3,
+      "result": [
+        {
+          "kind": "reference",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/PeerRef",
+          "definitionDest": "ECUC-REFERENCE-DEF",
+          "targetRawPath": "/Synthetic/SampleModule/Main/Sub",
+          "targetDest": "ECUC-CONTAINER-VALUE",
+          "contextPaths": [],
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 1478,
+            "end": 1759
+          },
+          "sourcePath": "/Synthetic/SampleModule/Main"
+        }
+      ]
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-a.arxml",
+      "index": 3,
+      "clone": true,
+      "result": [
+        {
+          "kind": "reference",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/PeerRef",
+          "definitionDest": "ECUC-REFERENCE-DEF",
+          "targetRawPath": "/Synthetic/SampleModule/Main/Sub",
+          "targetDest": "ECUC-CONTAINER-VALUE",
+          "contextPaths": [],
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 1478,
+            "end": 1759
+          },
+          "sourcePath": "/Synthetic/SampleModule/Main"
+        }
+      ]
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-a.arxml",
+      "index": 4,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-a.arxml",
+      "index": 4,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-a.arxml",
+      "index": 5,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-a.arxml",
+      "index": 5,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "resolveReferenceAt",
+      "uri": "file:///values-b.arxml",
+      "index": 0,
+      "result": {
+        "ok": true,
+        "element": {
+          "kind": "container",
+          "file": "file:///values-b.arxml",
+          "range": {
+            "start": 1841,
+            "end": 2416
+          },
+          "path": "/Synthetic/SampleModule/Main/Sub",
+          "shortName": "Sub",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+          "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+          "contentHash": 2661269282
+        },
+        "copies": [
+          {
+            "kind": "container",
+            "file": "file:///values-b.arxml",
+            "range": {
+              "start": 1841,
+              "end": 2416
+            },
+            "path": "/Synthetic/SampleModule/Main/Sub",
+            "shortName": "Sub",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 2661269282
+          },
+          {
+            "kind": "container",
+            "file": "file:///values-a.arxml",
+            "range": {
+              "start": 1841,
+              "end": 2416
+            },
+            "path": "/Synthetic/SampleModule/Main/Sub",
+            "shortName": "Sub",
+            "definitionRef": "/Synthetic/SampleModuleDef/Main/Sub",
+            "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+            "contentHash": 2661269282
+          }
+        ],
+        "reference": {
+          "kind": "reference",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/PeerRef",
+          "definitionDest": "ECUC-REFERENCE-DEF",
+          "targetRawPath": "/Synthetic/SampleModule/Main/Sub",
+          "targetDest": "ECUC-CONTAINER-VALUE",
+          "contextPaths": [],
+          "file": "file:///values-b.arxml",
+          "range": {
+            "start": 1478,
+            "end": 1759
+          },
+          "sourcePath": "/Synthetic/SampleModule/Main"
+        }
+      }
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-b.arxml",
+      "index": 0,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-b.arxml",
+      "index": 0,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-b.arxml",
+      "index": 1,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-b.arxml",
+      "index": 1,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-b.arxml",
+      "index": 2,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-b.arxml",
+      "index": 2,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-b.arxml",
+      "index": 3,
+      "result": [
+        {
+          "kind": "reference",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/PeerRef",
+          "definitionDest": "ECUC-REFERENCE-DEF",
+          "targetRawPath": "/Synthetic/SampleModule/Main/Sub",
+          "targetDest": "ECUC-CONTAINER-VALUE",
+          "contextPaths": [],
+          "file": "file:///values-b.arxml",
+          "range": {
+            "start": 1478,
+            "end": 1759
+          },
+          "sourcePath": "/Synthetic/SampleModule/Main"
+        }
+      ]
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-b.arxml",
+      "index": 3,
+      "clone": true,
+      "result": [
+        {
+          "kind": "reference",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/PeerRef",
+          "definitionDest": "ECUC-REFERENCE-DEF",
+          "targetRawPath": "/Synthetic/SampleModule/Main/Sub",
+          "targetDest": "ECUC-CONTAINER-VALUE",
+          "contextPaths": [],
+          "file": "file:///values-b.arxml",
+          "range": {
+            "start": 1478,
+            "end": 1759
+          },
+          "sourcePath": "/Synthetic/SampleModule/Main"
+        }
+      ]
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-b.arxml",
+      "index": 4,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-b.arxml",
+      "index": 4,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-b.arxml",
+      "index": 5,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///values-b.arxml",
+      "index": 5,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///suffixes.arxml",
+      "index": 0,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///suffixes.arxml",
+      "index": 0,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///suffixes.arxml",
+      "index": 1,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///suffixes.arxml",
+      "index": 1,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///suffixes.arxml",
+      "index": 2,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///suffixes.arxml",
+      "index": 2,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-a.arxml",
+      "index": 0,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-a.arxml",
+      "index": 0,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-a.arxml",
+      "index": 1,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-a.arxml",
+      "index": 1,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-a.arxml",
+      "index": 2,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-a.arxml",
+      "index": 2,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-a.arxml",
+      "index": 3,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-a.arxml",
+      "index": 3,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-a.arxml",
+      "index": 4,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-a.arxml",
+      "index": 4,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-a.arxml",
+      "index": 5,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-a.arxml",
+      "index": 5,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-b.arxml",
+      "index": 0,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-b.arxml",
+      "index": 0,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-b.arxml",
+      "index": 1,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-b.arxml",
+      "index": 1,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-b.arxml",
+      "index": 2,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-b.arxml",
+      "index": 2,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-b.arxml",
+      "index": 3,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-b.arxml",
+      "index": 3,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-b.arxml",
+      "index": 4,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-b.arxml",
+      "index": 4,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-b.arxml",
+      "index": 5,
+      "result": []
+    },
+    {
+      "kind": "referencesForAt",
+      "uri": "file:///references-b.arxml",
+      "index": 5,
+      "clone": true,
+      "result": []
+    },
+    {
+      "kind": "definitionEntry",
+      "path": "/Synthetic/SampleModuleDef/Main/TimeoutSeconds",
+      "result": {
+        "path": "/Synthetic/SampleModuleDef/Main/TimeoutSeconds",
+        "kind": "ECUC-INTEGER-PARAM-DEF",
+        "shortName": "TimeoutSeconds",
+        "file": "file:///module-def.arxml",
+        "range": {
+          "start": 996,
+          "end": 1379
+        },
+        "description": "Timeout in seconds.",
+        "lowerLimit": "0",
+        "upperLimit": "65535",
+        "defaultValue": "30"
+      }
+    },
+    {
+      "kind": "definitionCandidateCount",
+      "path": "/Synthetic/SampleModuleDef/Main/TimeoutSeconds",
+      "result": 1
+    },
+    {
+      "kind": "definitionUsers",
+      "path": "/Synthetic/SampleModuleDef/Main/TimeoutSeconds",
+      "result": [
+        {
+          "kind": "parameter",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/TimeoutSeconds",
+          "definitionDest": "ECUC-INTEGER-PARAM-DEF",
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 909,
+            "end": 1147
+          },
+          "sourcePath": "/Synthetic/SampleModule/Main",
+          "value": "42"
+        },
+        {
+          "kind": "parameter",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/TimeoutSeconds",
+          "definitionDest": "ECUC-INTEGER-PARAM-DEF",
+          "file": "file:///values-b.arxml",
+          "range": {
+            "start": 909,
+            "end": 1147
+          },
+          "sourcePath": "/Synthetic/SampleModule/Main",
+          "value": "42"
+        }
+      ]
+    },
+    {
+      "kind": "definitionEntry",
+      "path": "/Synthetic/SampleModuleDef/Main/SampleRate",
+      "result": {
+        "path": "/Synthetic/SampleModuleDef/Main/SampleRate",
+        "kind": "ECUC-FLOAT-PARAM-DEF",
+        "shortName": "SampleRate",
+        "file": "file:///module-def.arxml",
+        "range": {
+          "start": 1396,
+          "end": 1631
+        },
+        "minValue": "0.5",
+        "maxValue": "100",
+        "defaultValue": "1.5"
+      }
+    },
+    {
+      "kind": "definitionCandidateCount",
+      "path": "/Synthetic/SampleModuleDef/Main/SampleRate",
+      "result": 1
+    },
+    {
+      "kind": "definitionUsers",
+      "path": "/Synthetic/SampleModuleDef/Main/SampleRate",
+      "result": []
+    },
+    {
+      "kind": "definitionEntry",
+      "path": "/Synthetic/SampleModuleDef/Main/Enabled",
+      "result": {
+        "path": "/Synthetic/SampleModuleDef/Main/Enabled",
+        "kind": "ECUC-BOOLEAN-PARAM-DEF",
+        "shortName": "Enabled",
+        "file": "file:///module-def.arxml",
+        "range": {
+          "start": 1648,
+          "end": 1819
+        },
+        "defaultValue": "true"
+      }
+    },
+    {
+      "kind": "definitionCandidateCount",
+      "path": "/Synthetic/SampleModuleDef/Main/Enabled",
+      "result": 1
+    },
+    {
+      "kind": "definitionUsers",
+      "path": "/Synthetic/SampleModuleDef/Main/Enabled",
+      "result": []
+    },
+    {
+      "kind": "definitionEntry",
+      "path": "/Synthetic/SampleModuleDef/Main/Greeting",
+      "result": {
+        "path": "/Synthetic/SampleModuleDef/Main/Greeting",
+        "kind": "ECUC-STRING-PARAM-DEF",
+        "shortName": "Greeting",
+        "file": "file:///module-def.arxml",
+        "range": {
+          "start": 1836,
+          "end": 2098
+        },
+        "minLength": "1",
+        "maxLength": "32",
+        "defaultValue": "hello"
+      }
+    },
+    {
+      "kind": "definitionCandidateCount",
+      "path": "/Synthetic/SampleModuleDef/Main/Greeting",
+      "result": 1
+    },
+    {
+      "kind": "definitionUsers",
+      "path": "/Synthetic/SampleModuleDef/Main/Greeting",
+      "result": [
+        {
+          "kind": "parameter",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/Greeting",
+          "definitionDest": "ECUC-STRING-PARAM-DEF",
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 1164,
+            "end": 1394
+          },
+          "sourcePath": "/Synthetic/SampleModule/Main",
+          "value": "hello"
+        },
+        {
+          "kind": "parameter",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/Greeting",
+          "definitionDest": "ECUC-STRING-PARAM-DEF",
+          "file": "file:///values-b.arxml",
+          "range": {
+            "start": 1164,
+            "end": 1394
+          },
+          "sourcePath": "/Synthetic/SampleModule/Main",
+          "value": "hello"
+        }
+      ]
+    },
+    {
+      "kind": "definitionEntry",
+      "path": "/Synthetic/SampleModuleDef/Main/Mode",
+      "result": {
+        "path": "/Synthetic/SampleModuleDef/Main/Mode",
+        "kind": "ECUC-ENUMERATION-PARAM-DEF",
+        "shortName": "Mode",
+        "file": "file:///module-def.arxml",
+        "range": {
+          "start": 2115,
+          "end": 2877
+        },
+        "description": "Operating mode.",
+        "defaultValue": "FAST",
+        "literals": [
+          "FAST",
+          "SLOW"
+        ]
+      }
+    },
+    {
+      "kind": "definitionCandidateCount",
+      "path": "/Synthetic/SampleModuleDef/Main/Mode",
+      "result": 1
+    },
+    {
+      "kind": "definitionUsers",
+      "path": "/Synthetic/SampleModuleDef/Main/Mode",
+      "result": []
+    },
+    {
+      "kind": "definitionEntry",
+      "path": "/Synthetic/SampleModuleDef/Main/EntryPoint",
+      "result": {
+        "path": "/Synthetic/SampleModuleDef/Main/EntryPoint",
+        "kind": "ECUC-FUNCTION-NAME-DEF",
+        "shortName": "EntryPoint",
+        "file": "file:///module-def.arxml",
+        "range": {
+          "start": 2894,
+          "end": 3014
+        }
+      }
+    },
+    {
+      "kind": "definitionCandidateCount",
+      "path": "/Synthetic/SampleModuleDef/Main/EntryPoint",
+      "result": 1
+    },
+    {
+      "kind": "definitionUsers",
+      "path": "/Synthetic/SampleModuleDef/Main/EntryPoint",
+      "result": []
+    },
+    {
+      "kind": "definitionEntry",
+      "path": "/Synthetic/SampleModuleDef/Main/BufferSymbol",
+      "result": {
+        "path": "/Synthetic/SampleModuleDef/Main/BufferSymbol",
+        "kind": "ECUC-LINKER-SYMBOL-DEF",
+        "shortName": "BufferSymbol",
+        "file": "file:///module-def.arxml",
+        "range": {
+          "start": 3031,
+          "end": 3153
+        }
+      }
+    },
+    {
+      "kind": "definitionCandidateCount",
+      "path": "/Synthetic/SampleModuleDef/Main/BufferSymbol",
+      "result": 1
+    },
+    {
+      "kind": "definitionUsers",
+      "path": "/Synthetic/SampleModuleDef/Main/BufferSymbol",
+      "result": []
+    },
+    {
+      "kind": "definitionEntry",
+      "path": "/Synthetic/SampleModuleDef/Main/PeerRef",
+      "result": {
+        "path": "/Synthetic/SampleModuleDef/Main/PeerRef",
+        "kind": "ECUC-REFERENCE-DEF",
+        "shortName": "PeerRef",
+        "file": "file:///module-def.arxml",
+        "range": {
+          "start": 3225,
+          "end": 3573
+        },
+        "destinationRef": "/Synthetic/Other",
+        "destinationDest": "ECUC-REFERENCE-DEF",
+        "lowerMultiplicity": "0",
+        "upperMultiplicityInfinite": true
+      }
+    },
+    {
+      "kind": "definitionCandidateCount",
+      "path": "/Synthetic/SampleModuleDef/Main/PeerRef",
+      "result": 1
+    },
+    {
+      "kind": "definitionUsers",
+      "path": "/Synthetic/SampleModuleDef/Main/PeerRef",
+      "result": [
+        {
+          "kind": "reference",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/PeerRef",
+          "definitionDest": "ECUC-REFERENCE-DEF",
+          "targetRawPath": "/Synthetic/SampleModule/Main/Sub",
+          "targetDest": "ECUC-CONTAINER-VALUE",
+          "contextPaths": [],
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 1478,
+            "end": 1759
+          },
+          "sourcePath": "/Synthetic/SampleModule/Main"
+        },
+        {
+          "kind": "reference",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main/PeerRef",
+          "definitionDest": "ECUC-REFERENCE-DEF",
+          "targetRawPath": "/Synthetic/SampleModule/Main/Sub",
+          "targetDest": "ECUC-CONTAINER-VALUE",
+          "contextPaths": [],
+          "file": "file:///values-b.arxml",
+          "range": {
+            "start": 1478,
+            "end": 1759
+          },
+          "sourcePath": "/Synthetic/SampleModule/Main"
+        }
+      ]
+    },
+    {
+      "kind": "definitionEntry",
+      "path": "/Synthetic/SampleModuleDef/Main/PeerIref",
+      "result": {
+        "path": "/Synthetic/SampleModuleDef/Main/PeerIref",
+        "kind": "ECUC-INSTANCE-REFERENCE-DEF",
+        "shortName": "PeerIref",
+        "file": "file:///module-def.arxml",
+        "range": {
+          "start": 3590,
+          "end": 3823
+        },
+        "destinationRef": "/Synthetic/SampleModule",
+        "destinationDest": "ECUC-CONTAINER-VALUE"
+      }
+    },
+    {
+      "kind": "definitionCandidateCount",
+      "path": "/Synthetic/SampleModuleDef/Main/PeerIref",
+      "result": 1
+    },
+    {
+      "kind": "definitionUsers",
+      "path": "/Synthetic/SampleModuleDef/Main/PeerIref",
+      "result": []
+    },
+    {
+      "kind": "definitionEntry",
+      "path": "/Synthetic/SampleModuleDef/Main",
+      "result": {
+        "path": "/Synthetic/SampleModuleDef/Main",
+        "kind": "ECUC-PARAM-CONF-CONTAINER-DEF",
+        "shortName": "Main",
+        "file": "file:///module-def.arxml",
+        "range": {
+          "start": 646,
+          "end": 3896
+        },
+        "description": "Main settings for the synthetic sample.",
+        "lowerMultiplicity": "1",
+        "upperMultiplicity": "1"
+      }
+    },
+    {
+      "kind": "definitionCandidateCount",
+      "path": "/Synthetic/SampleModuleDef/Main",
+      "result": 1
+    },
+    {
+      "kind": "definitionUsers",
+      "path": "/Synthetic/SampleModuleDef/Main",
+      "result": [
+        {
+          "kind": "container",
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 677,
+            "end": 2484
+          },
+          "path": "/Synthetic/SampleModule/Main",
+          "shortName": "Main",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main",
+          "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+          "contentHash": 40876842
+        },
+        {
+          "kind": "container",
+          "file": "file:///values-b.arxml",
+          "range": {
+            "start": 677,
+            "end": 2484
+          },
+          "path": "/Synthetic/SampleModule/Main",
+          "shortName": "Main",
+          "definitionRef": "/Synthetic/SampleModuleDef/Main",
+          "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+          "contentHash": 40876842
+        }
+      ]
+    },
+    {
+      "kind": "definitionEntry",
+      "path": "/Synthetic/SampleModuleDef",
+      "result": {
+        "path": "/Synthetic/SampleModuleDef",
+        "kind": "ECUC-MODULE-DEF",
+        "shortName": "SampleModuleDef",
+        "file": "file:///module-def.arxml",
+        "range": {
+          "start": 329,
+          "end": 3947
+        },
+        "description": "Synthetic module used by the index tests.",
+        "lowerMultiplicity": "0",
+        "upperMultiplicity": "1"
+      }
+    },
+    {
+      "kind": "definitionCandidateCount",
+      "path": "/Synthetic/SampleModuleDef",
+      "result": 1
+    },
+    {
+      "kind": "definitionUsers",
+      "path": "/Synthetic/SampleModuleDef",
+      "result": [
+        {
+          "kind": "module",
+          "file": "file:///values-a.arxml",
+          "range": {
+            "start": 329,
+            "end": 2552
+          },
+          "path": "/Synthetic/SampleModule",
+          "shortName": "SampleModule",
+          "definitionRef": "/Synthetic/SampleModuleDef",
+          "definitionDest": "ECUC-MODULE-DEF",
+          "uuid": "0f8a6a1e-2a8f-4a2e-9d3b-6f2f0b1c4a10",
+          "contentHash": 2378314144
+        },
+        {
+          "kind": "module",
+          "file": "file:///values-b.arxml",
+          "range": {
+            "start": 329,
+            "end": 2552
+          },
+          "path": "/Synthetic/SampleModule",
+          "shortName": "SampleModule",
+          "definitionRef": "/Synthetic/SampleModuleDef",
+          "definitionDest": "ECUC-MODULE-DEF",
+          "uuid": "0f8a6a1e-2a8f-4a2e-9d3b-6f2f0b1c4a10",
+          "contentHash": 2378314144
+        }
+      ]
+    },
+    {
+      "kind": "stats",
+      "result": {
+        "files": 6,
+        "elements": 27,
+        "references": 2,
+        "definitions": 11,
+        "packages": 2
+      }
+    },
+    {
+      "kind": "fileList",
+      "result": [
+        "file:///values-a.arxml",
+        "file:///values-b.arxml",
+        "file:///module-def.arxml",
+        "file:///suffixes.arxml",
+        "file:///references-a.arxml",
+        "file:///references-b.arxml"
+      ]
+    },
+    {
+      "kind": "packageSources",
+      "result": {
+        "/Synthetic": [
+          "file:///values-a.arxml",
+          "file:///values-b.arxml",
+          "file:///module-def.arxml"
+        ],
+        "/P": [
+          "file:///suffixes.arxml",
+          "file:///references-a.arxml",
+          "file:///references-b.arxml"
+        ]
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/TimeoutSeconds",
+      "result": {
+        "kind": "ECUC-INTEGER-PARAM-DEF",
+        "type": "Integer",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "range": "0 .. 65535",
+        "defaultValue": "30",
+        "description": "Timeout in seconds."
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/SampleRate",
+      "result": {
+        "kind": "ECUC-FLOAT-PARAM-DEF",
+        "type": "Float",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "range": "0.5 .. 100",
+        "defaultValue": "1.5"
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/Enabled",
+      "result": {
+        "kind": "ECUC-BOOLEAN-PARAM-DEF",
+        "type": "Boolean",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "defaultValue": "true"
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/Greeting",
+      "result": {
+        "kind": "ECUC-STRING-PARAM-DEF",
+        "type": "String",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "range": "1 .. 32 chars",
+        "defaultValue": "hello"
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/Mode",
+      "result": {
+        "kind": "ECUC-ENUMERATION-PARAM-DEF",
+        "type": "Enumeration",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "defaultValue": "FAST",
+        "literals": [
+          "FAST",
+          "SLOW"
+        ],
+        "description": "Operating mode."
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/EntryPoint",
+      "result": {
+        "kind": "ECUC-FUNCTION-NAME-DEF",
+        "type": "Function name",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml"
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/BufferSymbol",
+      "result": {
+        "kind": "ECUC-LINKER-SYMBOL-DEF",
+        "type": "Linker symbol",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml"
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/PeerRef",
+      "result": {
+        "kind": "ECUC-REFERENCE-DEF",
+        "type": "Reference",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "multiplicity": "0..*",
+        "destination": "ECUC-REFERENCE-DEF"
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/PeerIref",
+      "result": {
+        "kind": "ECUC-INSTANCE-REFERENCE-DEF",
+        "type": "Instance reference",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "destination": "ECUC-CONTAINER-VALUE"
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main",
+      "result": {
+        "kind": "ECUC-PARAM-CONF-CONTAINER-DEF",
+        "type": "Container",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "multiplicity": "1",
+        "description": "Main settings for the synthetic sample."
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef",
+      "result": {
+        "kind": "ECUC-MODULE-DEF",
+        "type": "Module",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "multiplicity": "0..1",
+        "description": "Synthetic module used by the index tests."
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/D/C1b",
+      "result": null
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModule/Main/Sub",
+      "result": null
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/missing",
+      "result": null
+    }
+  ],
+  "excludes": [
+    {
+      "patterns": [
+        "**/generated/**",
+        "build/",
+        "docs\\**",
+        "/root/*.arxml",
+        "*.tmp",
+        "a?c"
+      ],
+      "paths": [
+        "generated/x.arxml",
+        "src/generated/deep/x.arxml",
+        "generated",
+        "build",
+        "build/x.arxml",
+        "docs/x/y.arxml",
+        "root/a.arxml",
+        "x.tmp",
+        "abc",
+        "a/c",
+        "src/x.arxml"
+      ],
+      "matches": [
+        true,
+        true,
+        false,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false
+      ]
+    }
+  ],
+  "encodings": [
+    {
+      "bytes": [
+        239,
+        187,
+        191,
+        60
+      ],
+      "detected": {
+        "label": "utf-8",
+        "bomBytes": 3
+      }
+    },
+    {
+      "bytes": [
+        255,
+        254,
+        60,
+        0
+      ],
+      "detected": {
+        "label": "utf-16le",
+        "bomBytes": 2
+      }
+    },
+    {
+      "bytes": [
+        254,
+        255,
+        0,
+        60
+      ],
+      "detected": {
+        "label": "utf-16be",
+        "bomBytes": 2
+      }
+    },
+    {
+      "bytes": [
+        60,
+        63,
+        120,
+        109,
+        108,
+        32,
+        118,
+        101,
+        114,
+        115,
+        105,
+        111,
+        110,
+        61,
+        34,
+        49,
+        46,
+        48,
+        34,
+        32,
+        101,
+        110,
+        99,
+        111,
+        100,
+        105,
+        110,
+        103,
+        61,
+        34,
+        73,
+        83,
+        79,
+        45,
+        56,
+        56,
+        53,
+        57,
+        45,
+        49,
+        34,
+        63,
+        62,
+        60,
+        65,
+        85,
+        84,
+        79,
+        83,
+        65,
+        82,
+        62
+      ],
+      "detected": {
+        "label": "iso-8859-1",
+        "bomBytes": 0
+      }
+    },
+    {
+      "bytes": [
+        60,
+        63,
+        120,
+        109,
+        108,
+        32,
+        118,
+        101,
+        114,
+        115,
+        105,
+        111,
+        110,
+        61,
+        34,
+        49,
+        46,
+        48,
+        34,
+        32,
+        101,
+        110,
+        99,
+        111,
+        100,
+        105,
+        110,
+        103,
+        61,
+        34,
+        119,
+        105,
+        110,
+        100,
+        111,
+        119,
+        115,
+        45,
+        49,
+        50,
+        53,
+        50,
+        34,
+        63,
+        62,
+        60,
+        65,
+        85,
+        84,
+        79,
+        83,
+        65,
+        82,
+        62
+      ],
+      "detected": {
+        "label": "windows-1252",
+        "bomBytes": 0
+      }
+    },
+    {
+      "bytes": [
+        60,
+        63,
+        120,
+        109,
+        108,
+        32,
+        118,
+        101,
+        114,
+        115,
+        105,
+        111,
+        110,
+        61,
+        34,
+        49,
+        46,
+        48,
+        34,
+        32,
+        101,
+        110,
+        99,
+        111,
+        100,
+        105,
+        110,
+        103,
+        61,
+        34,
+        85,
+        84,
+        70,
+        45,
+        51,
+        50,
+        34,
+        63,
+        62,
+        60,
+        65,
+        85,
+        84,
+        79,
+        83,
+        65,
+        82,
+        62
+      ],
+      "detected": null
+    },
+    {
+      "bytes": [
+        255,
+        254,
+        0,
+        0,
+        60
+      ],
+      "detected": null
+    },
+    {
+      "bytes": [
+        239,
+        187
+      ],
+      "detected": {
+        "label": "utf-8",
+        "bomBytes": 0
+      }
+    },
+    {
+      "bytes": [
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        60,
+        63,
+        120,
+        109,
+        108,
+        32,
+        118,
+        101,
+        114,
+        115,
+        105,
+        111,
+        110,
+        61,
+        34,
+        49,
+        46,
+        48,
+        34,
+        32,
+        101,
+        110,
+        99,
+        111,
+        100,
+        105,
+        110,
+        103,
+        61,
+        34,
+        108,
+        97,
+        116,
+        105,
+        110,
+        49,
+        34,
+        63,
+        62
+      ],
+      "detected": {
+        "label": "utf-8",
+        "bomBytes": 0
+      }
+    },
+    {
+      "bytes": [
+        60,
+        63,
+        120,
+        109,
+        108,
+        32,
+        118,
+        101,
+        114,
+        115,
+        105,
+        111,
+        110,
+        61,
+        34,
+        49,
+        46,
+        48,
+        34,
+        32,
+        101,
+        110,
+        99,
+        111,
+        100,
+        105,
+        110,
+        103,
+        61,
+        34,
+        108,
+        97,
+        116,
+        105,
+        110,
+        49,
+        34,
+        63,
+        62,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120
+      ],
+      "detected": {
+        "label": "iso-8859-1",
+        "bomBytes": 0
+      }
+    }
+  ],
+  "decodes": [
+    {
+      "bytes": [
+        239,
+        187,
+        191,
+        104,
+        105
+      ],
+      "text": "hi"
+    },
+    {
+      "bytes": [
+        255,
+        254,
+        104,
+        0,
+        105,
+        0
+      ],
+      "text": "hi"
+    },
+    {
+      "bytes": [
+        254,
+        255,
+        0,
+        104,
+        0,
+        105
+      ],
+      "text": "hi"
+    },
+    {
+      "bytes": [
+        60,
+        65,
+        85,
+        84,
+        79,
+        83,
+        65,
+        82,
+        62
+      ],
+      "text": "<AUTOSAR>"
+    },
+    {
+      "bytes": [
+        60,
+        63,
+        120,
+        109,
+        108,
+        32,
+        118,
+        101,
+        114,
+        115,
+        105,
+        111,
+        110,
+        61,
+        34,
+        49,
+        46,
+        48,
+        34,
+        32,
+        101,
+        110,
+        99,
+        111,
+        100,
+        105,
+        110,
+        103,
+        61,
+        34,
+        108,
+        97,
+        116,
+        105,
+        110,
+        49,
+        34,
+        63,
+        62,
+        233
+      ],
+      "text": "<?xml version=\"1.0\" encoding=\"latin1\"?>é"
+    },
+    {
+      "bytes": [
+        60,
+        63,
+        120,
+        109,
+        108,
+        32,
+        118,
+        101,
+        114,
+        115,
+        105,
+        111,
+        110,
+        61,
+        34,
+        49,
+        46,
+        48,
+        34,
+        32,
+        101,
+        110,
+        99,
+        111,
+        100,
+        105,
+        110,
+        103,
+        61,
+        34,
+        108,
+        97,
+        116,
+        105,
+        110,
+        49,
+        34,
+        63,
+        62,
+        128
+      ],
+      "text": "<?xml version=\"1.0\" encoding=\"latin1\"?>€"
+    },
+    {
+      "bytes": [
+        60,
+        63,
+        120,
+        109,
+        108,
+        32,
+        118,
+        101,
+        114,
+        115,
+        105,
+        111,
+        110,
+        61,
+        34,
+        49,
+        46,
+        48,
+        34,
+        32,
+        101,
+        110,
+        99,
+        111,
+        100,
+        105,
+        110,
+        103,
+        61,
+        34,
+        119,
+        105,
+        110,
+        100,
+        111,
+        119,
+        115,
+        45,
+        49,
+        50,
+        53,
+        50,
+        34,
+        63,
+        62,
+        128
+      ],
+      "text": "<?xml version=\"1.0\" encoding=\"windows-1252\"?>€"
+    },
+    {
+      "bytes": [
+        233
+      ],
+      "text": "�"
+    },
+    {
+      "bytes": [
+        233,
+        128
+      ],
+      "text": "�"
+    },
+    {
+      "bytes": [
+        240,
+        128
+      ],
+      "text": "��"
+    },
+    {
+      "bytes": [
+        192,
+        175
+      ],
+      "text": "��"
+    },
+    {
+      "bytes": [
+        237,
+        160,
+        128
+      ],
+      "text": "���"
+    }
+  ]
+}

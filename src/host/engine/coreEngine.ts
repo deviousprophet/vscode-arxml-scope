@@ -18,13 +18,21 @@ import type {
 	ReplaceResult
 } from '../../core/searchModel';
 import type { EcucRow } from '../../core/ecuc/renderRows';
-import type { FileIndex } from '../../core/index/indexModel';
+import type { DefinitionInfo } from '../../core/index/definitions';
+import type {
+	FileIndex,
+	IndexDefinition,
+	IndexElement,
+	IndexReference,
+	IndexStats
+} from '../../core/index/indexModel';
+import type { ElementResolution } from '../../core/index/workspaceIndex';
 import { EXPECTED_PROTOCOL, EngineError, type EngineClient } from './engineClient';
 import type { EngineHealth, EngineStateListener } from './engineHealth';
 
 export { EXPECTED_PROTOCOL };
 
-export type EngineKind = 'rust';
+type EngineKind = 'rust';
 
 /** One document's row options; the engine must build the same rows the page shows. */
 export interface EngineRowOptions {
@@ -87,7 +95,7 @@ export interface EngineDiffEdit {
 }
 
 /** The engine's patch is the same shape the host and page apply. */
-export type EngineDiffPatch = DiffPatch;
+type EngineDiffPatch = DiffPatch;
 
 export interface EngineDiffPatchResult {
 	patch?: EngineDiffPatch;
@@ -101,10 +109,10 @@ export interface EngineTextChange {
 	text: string;
 }
 
-export type EngineCopyRange = CopyRange;
+type EngineCopyRange = CopyRange;
 
 /** One missing container the copy must synthesize around the element. */
-export type EngineMissingAncestor = MissingAncestor;
+type EngineMissingAncestor = MissingAncestor;
 
 /** One merge-mode arrow, addressed by the engine's document ids. */
 export interface EngineCopyRequest {
@@ -120,12 +128,24 @@ export interface EngineCopyRequest {
 
 export type EngineCopyPlan = CopyPlan;
 
+/** A document the supervisor stopped sending after it crashed the engine process. */
+export interface EngineQuarantine {
+	uri: string;
+	reason: string;
+}
+
+/**
+ * Reads the host's current text for a document. The engine calls it on open and on
+ * every replay after a restart, so the supervisor never keeps a second full text.
+ */
+export type EngineTextSource = () => string;
+
 export interface CoreEngine {
 	readonly kind: EngineKind;
 	/** The protocol version the running engine reported during the handshake. */
 	readonly protocol: number;
 	/** Opens one document handle; the engine keeps the text, the model and the rows. */
-	openDocument(uri: string, text: string, options: EngineRowOptions): Promise<number>;
+	openDocument(uri: string, readText: EngineTextSource, options: EngineRowOptions): Promise<number>;
 	planEdit(docId: number, request: EngineEditRequest): Promise<EngineEditPlan>;
 	/** Applies text changes; `patch` is absent when the answer was not a row patch. */
 	updateDocument(docId: number, edits: readonly EngineTextChange[]): Promise<EngineRowPatch | undefined>;
@@ -133,6 +153,34 @@ export interface CoreEngine {
 	indexProjection?(docId: number, file: string): Promise<FileIndex>;
 	/** The projection for an open document selected by its URI. */
 	projectionFor?(uri: string): Promise<FileIndex | undefined>;
+	/** Replaces the engine's workspace index with a full snapshot. */
+	replaceWorkspace(files: readonly FileIndex[]): Promise<void>;
+	/** Adds or replaces one file's contribution in the engine's workspace index. */
+	upsertWorkspace(file: FileIndex): Promise<void>;
+	/** Removes one file's contribution from the engine's workspace index. */
+	removeWorkspace(uri: string): Promise<void>;
+	/** The engine's workspace statistics. */
+	workspaceStats(): Promise<IndexStats>;
+	/** One element by AR path in the engine's workspace index. */
+	workspaceElement(path: string): Promise<IndexElement | undefined>;
+	/** Copy-aware target resolution in the engine's workspace index. */
+	resolveWorkspaceTarget(
+		targetPath: string,
+		targetDest?: string,
+		sourceFile?: string
+	): Promise<ElementResolution>;
+	/** References that resolve to the given element. */
+	workspaceReferencesFor(target: IndexElement): Promise<IndexReference[]>;
+	/** The row definition for a definition reference. */
+	workspaceDefinition(definitionRef: string): Promise<DefinitionInfo | undefined>;
+	/** The raw definition entry for an AR path. */
+	workspaceDefinitionEntry(rawPath: string): Promise<IndexDefinition | undefined>;
+	/** The number of definitions an ambiguous definition reference matches. */
+	workspaceDefinitionCandidateCount(rawPath: string): Promise<number>;
+	/** Elements and references whose definition resolves to the given definition. */
+	workspaceDefinitionUsers(
+		definitionPath: string
+	): Promise<Array<IndexElement | IndexReference>>;
 	/** The whole diff document: row chunks assembled, headers and summary from the last frame. */
 	computeDiff(
 		left: EngineDiffSide,
@@ -166,6 +214,13 @@ export interface CoreEngine {
 	health?(): Promise<EngineHealth>;
 	/** Replaces the process on demand; open documents are replayed. */
 	restart?(): Promise<void>;
+	/**
+	 * The in-memory quarantine for a document that crashed the engine, until `clearQuarantine`.
+	 * Absent outside the supervisor.
+	 */
+	quarantineFor?(uri: string): EngineQuarantine | undefined;
+	/** Lets a quarantined document be opened again, e.g. from the Reload action. */
+	clearQuarantine?(uri: string): void;
 	/** State transitions, so the host can keep the status bar current. */
 	onDidChangeState?(listener: EngineStateListener): { dispose(): void };
 	dispose(): void;
@@ -248,12 +303,18 @@ function parseJson<T>(chunk: { body: Buffer }): T {
 	return JSON.parse(chunk.body.toString('utf8')) as T;
 }
 
+/** Parses a JSON answer that may be `null` (the engine's "not found"). */
+function parseNullable<T>(chunk: { body: Buffer }): T | undefined {
+	const value = parseJson<T | null>(chunk);
+	return value === null ? undefined : value;
+}
+
 export function createEngine(client: EngineClient, version: string): CoreEngine {
 	return {
 		kind: 'rust',
 		protocol: EXPECTED_PROTOCOL,
-		openDocument: async (uri, text, options) => {
-			const bytes = Buffer.from(text, 'utf8');
+		openDocument: async (uri, readText, options) => {
+			const bytes = Buffer.from(readText(), 'utf8');
 			if (bytes.length > MAX_DOCUMENT) {
 				throw new EngineError(
 					`document is ${Math.round(bytes.length / (1024 * 1024))} MiB; the engine accepts at most ${MAX_DOCUMENT / (1024 * 1024)} MiB`,
@@ -263,7 +324,7 @@ export function createEngine(client: EngineClient, version: string): CoreEngine 
 			if (bytes.length > DATAGRAM_LIMIT) {
 				return openChunked(client, uri, options, bytes);
 			}
-			const opened = await client.request('doc.open', { uri, options }, text);
+			const opened = await client.request('doc.open', { uri, options }, bytes);
 			return documentId(opened);
 		},
 		planEdit: async (docId, request) => {
@@ -281,6 +342,48 @@ export function createEngine(client: EngineClient, version: string): CoreEngine 
 			const projected = await client.request('doc.index', { docId, file });
 			return parseJson<FileIndex>(projected);
 		},
+		replaceWorkspace: async (files) => {
+			await client.request('index.replaceAll', {}, JSON.stringify(files), 120_000);
+		},
+		upsertWorkspace: async (file) => {
+			await client.request('index.upsert', {}, JSON.stringify(file), 60_000);
+		},
+		removeWorkspace: async (uri) => {
+			await client.request('index.remove', { uri });
+		},
+		workspaceStats: async () => parseJson<IndexStats>(await client.request('index.stats')),
+		workspaceElement: async (path) =>
+			parseNullable<IndexElement>(await client.request('index.element', { path })),
+		resolveWorkspaceTarget: async (targetPath, targetDest, sourceFile) =>
+			parseJson<ElementResolution>(
+				await client.request('index.resolveTarget', {
+					path: targetPath,
+					dest: targetDest,
+					sourceFile
+				})
+			),
+		workspaceReferencesFor: async (target) =>
+			parseJson<IndexReference[]>(
+				await client.request('index.referencesFor', { element: target })
+			),
+		workspaceDefinition: async (definitionRef) =>
+			parseNullable<DefinitionInfo>(
+				await client.request('index.definition', { definitionRef })
+			),
+		workspaceDefinitionEntry: async (rawPath) =>
+			parseNullable<IndexDefinition>(
+				await client.request('index.definitionEntry', { definitionRef: rawPath })
+			),
+		workspaceDefinitionCandidateCount: async (rawPath) => {
+			const answer = await client.request('index.definitionCandidateCount', {
+				definitionRef: rawPath
+			});
+			return parseJson<number>(answer);
+		},
+		workspaceDefinitionUsers: async (definitionPath) =>
+			parseJson<Array<IndexElement | IndexReference>>(
+				await client.request('index.definitionUsers', { definitionPath })
+			),
 		computeDiff: async (left, right, options = {}) => {
 			const chunks = await client.requestStream('diff.compute', { left, right, options }, undefined, 60_000);
 			const envelope = chunks.map((chunk) => chunk.header.document).find((found) => found !== undefined);

@@ -5,6 +5,10 @@
  * text, and only for the small set of tags the index needs, so peak memory is
  * bounded by nesting depth plus the emitted records rather than by the file
  * size.
+ *
+ * This TypeScript builder is the parity oracle for the Rust index. It is
+ * removed only after `npm run parity:index` passes on the committed golden set
+ * (see `src/test/parity/intentional-differences.json`); it stays in 0.15.0.
  */
 import type { Range } from '../ecuc/model';
 import { schemaReleaseFrom } from '../ecuc/schemaRelease';
@@ -274,15 +278,20 @@ export class IndexBuilder implements XmlStreamHandlers {
 		};
 		withElementPath(element, frame, this.pathFor(frame, ancestors));
 		withElementMetadata(element, frame);
+		element.effectiveSyscond = effectiveSyscond(frame, ancestors);
 		this.file.elements.push(element);
 	}
 
 	private pushParameterValue(frame: Frame, range: Range, ancestors: Frame[]): void {
-		this.file.elements.push(parameterElement(this.file.uri, frame, range, this.containerPath(ancestors)));
+		const element = parameterElement(this.file.uri, frame, range, this.containerPath(ancestors));
+		element.effectiveSyscond = effectiveSyscond(frame, ancestors);
+		this.file.elements.push(element);
 	}
 
 	private pushReferenceValue(frame: Frame, range: Range, ancestors: Frame[]): void {
-		this.file.references.push(referenceRecord(this.file.uri, frame, range, this.containerPath(ancestors)));
+		const reference = referenceRecord(this.file.uri, frame, range, this.containerPath(ancestors));
+		reference.effectiveSyscond = effectiveSyscond(frame, ancestors);
+		this.file.references.push(reference);
 	}
 
 	private pushDefinition(frame: Frame, range: Range, ancestors: Frame[]): void {
@@ -718,6 +727,19 @@ function isReferenceValue(frame: Frame): boolean {
 
 function isEnumDefinition(frame: Frame): boolean {
 	return frame.name === ENUM_DEF;
+}
+
+function ancestorGuards(ancestors: readonly Frame[]): string[] {
+	return ancestors.flatMap((ancestor) => (ancestor.syscond === undefined ? [] : [ancestor.syscond]));
+}
+
+/** Own guard plus every open ancestor's, joined in document order. */
+function effectiveSyscond(frame: Frame, ancestors: Frame[]): string | undefined {
+	const guards = ancestorGuards(ancestors);
+	if (frame.syscond !== undefined) {
+		guards.push(frame.syscond);
+	}
+	return guards.length === 0 ? undefined : guards.join(' && ');
 }
 
 /** The nearest value element that owns its own `SW-SYSCOND` guard. */

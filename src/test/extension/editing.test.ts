@@ -31,7 +31,8 @@ import {
 } from '../../host/ecucEdit';
 import { buildNodeIndex } from '../../core/ecuc/nodeId';
 import { EcucRow, buildRows } from '../../core/ecuc/renderRows';
-import type { CoreEngine } from '../../host/engine/coreEngine';
+import type { CoreEngine, EngineQuarantine } from '../../host/engine/coreEngine';
+import { EngineError } from '../../host/engine/engineClient';
 import { enginePath, resolveEngine } from '../../host/engine/engineLoader';
 import { documentHeader } from '../../webviewProtocol';
 import type { EditorProviderToWebview } from '../../webviewProtocol';
@@ -221,8 +222,8 @@ function expectedRows(text: string): EcucRow[] {
 	}).rows;
 }
 
-function open(document: vscode.TextDocument): { provider: EcucEditorProvider; stub: StubPanel } {
-	const provider = new EcucEditorProvider();
+function open(document: vscode.TextDocument, engine?: CoreEngine): { provider: EcucEditorProvider; stub: StubPanel } {
+	const provider = new EcucEditorProvider(undefined, undefined, undefined, engine);
 	const stub = stubPanel();
 	provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
 	return { provider, stub };
@@ -1687,6 +1688,45 @@ suite('plan coverage: EDIT through the engine', () => {
 			} finally {
 				resolved.dispose();
 			}
+		});
+	});
+
+	function quarantineEngine(): { engine: CoreEngine; quarantined: Map<string, EngineQuarantine> } {
+		const quarantined = new Map<string, EngineQuarantine>();
+		const engine = {
+			protocol: 1,
+			openDocument: async (target: string) => {
+				quarantined.set(target, { uri: target, reason: 'engine exited (1, crash)' });
+				throw new EngineError('engine exited (1, crash)', 'exited');
+			},
+			closeDocument: async () => undefined,
+			quarantineFor: (target: string) => quarantined.get(target),
+			clearQuarantine: (target: string) => {
+				quarantined.delete(target);
+			}
+		} as unknown as CoreEngine;
+		return { engine, quarantined };
+	}
+
+	function quarantineNotice(stub: StubPanel) {
+		return stub.messages.find(
+			(message) => message.type === 'notice' && /quarantined/i.test(message.message ?? '')
+		);
+	}
+
+	function noticeText(notice: { message?: string } | undefined): string {
+		return notice?.message ?? '';
+	}
+
+	test('A3 a crashed engine document gets a quarantine message with a Reload action', async () => {
+		await withEditingFixture('numeric.arxml', async (uri, document) => {
+			const { engine, quarantined } = quarantineEngine();
+			const { stub } = open(document, engine);
+			await waitFor('the quarantine notice', () => quarantineNotice(stub) !== undefined);
+			const notice = quarantineNotice(stub);
+			assert.match(noticeText(notice), /engine exited/);
+			assert.match(noticeText(notice), /Reload/);
+			assert.ok(quarantined.has(uri.toString()), 'the crash is remembered by document uri');
 		});
 	});
 });

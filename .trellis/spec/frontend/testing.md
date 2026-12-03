@@ -77,6 +77,14 @@ not keep a second gate table. The agent rules that go with them are:
 - Touch the engine or the protocol: run `engine:smoke`, `rust:test` and `npm test` (the row
   parity suite lives in `src/test/parity`). There is no
   TypeScript core fallback; a panel without an engine handle stays on the host row path only.
+- Touch the engine index or its TypeScript oracle: run `npm run parity:index`. It compares the
+  Rust engine with the TypeScript oracle over the committed golden set for index elements,
+  definitions, copy-aware resolution, the reverse map and navigation. An unrecorded difference
+  fails the gate; a reviewed exception goes in
+  [`src/test/parity/intentional-differences.json`](../../src/test/parity/intentional-differences.json)
+  with a reason, and the Rust golden tests read the same file. The TypeScript index
+  (`src/core/index`) may only be removed after this gate passes on the golden set; it is not
+  removed in 0.15.0.
 - A docs-only change does not run the product suites. It must resolve every relative link, keep
   UTF-8 without replacement characters and leave the tree clean under `git diff --check`; run the
   design lint only when `DESIGN.md` changed.
@@ -129,17 +137,16 @@ the post-processed file and the exact command in the task research, and keep the
 state described there. The capture is evidence for the look; it is never a product fixture and is
 not read by the renderer.
 
-## Document view tests drive the page's own helpers
+## Editor page tests exercise the single renderer
 
-Document markup/CSS tests are string assertions (the Document-only shell, layout/geometry, token
-selectors, fallbacks, no Tree/copy code, the display line-number gutter), but the view/details behaviour
-must drive the
-page's own `subtreeRowIds`, `guidesFor`, `reconcileRowState` and `detailsValueInput` from their
-modules against jsdom elements — not a host-side twin.
+The Monaco editor page is the only product renderer. `bootOrder.test.ts` and `editorDisabled.test.ts`
+assert the page entry contract, and jsdom component tests under `src/test/webview/components/` drive
+mounted controls through their public callbacks. The retired DOM page's helper-level jsdom suite was
+removed with the retired renderer; do not reintroduce a second page harness.
 Condition/annotation presentation tests are value-first: `syscond.test.ts` asserts the `values` map for
 known, missing, tail-resolved and malformed expressions; `renderRows.test.ts` asserts `conditionTooltip`
 (multi-line, quoted strings, `(not set)`, no `true`/`false`) and that annotations become `comments`;
-`treeQuery.test.ts`/`virtualPage.test.ts` assert comment display rows sit above their node and never
+`treeQuery.test.ts` asserts comment display rows sit above their node and never
 enter the selectable id list; `uxDocument.test.ts` asserts the token split, token CSS, bounded chip and
 wrapped `.condition-code`. Do not test these by re-implementing the evaluator or tokenizer in the test.
 

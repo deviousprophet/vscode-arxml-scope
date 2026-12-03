@@ -12,11 +12,18 @@ import { IndexBuilder } from '../core/index/indexBuilder';
 import { compileExcludes } from '../core/index/glob';
 import { RebuildGuard } from '../core/index/rebuildGuard';
 import { detectEncoding } from '../core/text/encoding';
-import type { FileIndex, IndexElement, IndexReference, IndexStats } from '../core/index/indexModel';
+import type {
+	FileIndex,
+	IndexDefinition,
+	IndexElement,
+	IndexReference,
+	IndexStats
+} from '../core/index/indexModel';
 import { resolveDefinition } from '../core/index/definitions';
 import type { DefinitionInfo } from '../core/index/definitions';
 import { WorkspaceIndex } from '../core/index/workspaceIndex';
 import type { ElementResolution, IndexSubscription } from '../core/index/workspaceIndex';
+import { EngineWorkspace, type WorkspaceEngine } from './engine/engineWorkspace';
 import type { DefinitionSource } from './ecucEditorProvider';
 
 const DEBOUNCE_MS = 250;
@@ -25,7 +32,7 @@ const STABLE_SAVE_MS = 2000;
 /** Read chunk; large enough to keep syscall overhead low, small enough to stay responsive. */
 const CHUNK_BYTES = 64 * 1024;
 
-export interface IndexSettings {
+interface IndexSettings {
 	enabled: boolean;
 	maxBytes: number;
 	exclude: string[];
@@ -186,11 +193,17 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	private rebuildQueued = false;
 	/** Saves whose edit could not change the index projection; one watcher fire each. */
 	private readonly stableUntil = new Map<string, number>();
+	/** The engine-owned index; `index` above stays the fallback until B3 parity. */
+	private readonly engineWorkspace?: EngineWorkspace;
+	private fallbackWarningLogged = false;
 
 	constructor(
 		private readonly reader: (uri: vscode.Uri, maxBytes: number) => Promise<FileIndex | undefined> = readFileIndex,
-		private readonly projection?: (uri: vscode.Uri) => Promise<FileIndex | undefined>
+		private readonly projection?: (uri: vscode.Uri) => Promise<FileIndex | undefined>,
+		engine?: WorkspaceEngine
 	) {
+		this.engineWorkspace =
+			engine === undefined ? undefined : new EngineWorkspace(engine, () => this.index.fileList());
 		this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
 		this.status.command = 'vscode-arxml-scope.cycleCrossFileRules';
 		this.disposables.push(this.status);
@@ -266,9 +279,88 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		return this.index.referencesFor(target);
 	}
 
-	/** Elements/references whose own definition resolves to the given definition. */
-	definitionUsers(definitionPath: string): Array<IndexElement | IndexReference> {
-		return this.index.definitionUsers(definitionPath);
+	/**
+	 * The engine answers below; the synchronous methods above stay the fallback
+	 * until B3 proves parity. A missing engine, a rejected request or an engine
+	 * without the workspace ops all fall back to the local index.
+	 */
+	async definitionEntryAsync(rawPath: string): Promise<IndexDefinition | undefined> {
+		return this.engineAnswer(
+			(workspace: EngineWorkspace) => workspace.definitionEntry(rawPath),
+			() => this.index.definitionEntry(rawPath)
+		);
+	}
+
+	async resolveTargetAsync(
+		targetPath: string,
+		targetDest?: string,
+		sourceFile?: string
+	): Promise<ElementResolution> {
+		return this.engineAnswer(
+			(workspace: EngineWorkspace) => workspace.resolveTarget(targetPath, targetDest, sourceFile),
+			() => this.index.resolveTarget(targetPath, targetDest, sourceFile)
+		);
+	}
+
+	async referencesForAsync(target: IndexElement): Promise<IndexReference[]> {
+		return this.engineAnswer(
+			(workspace: EngineWorkspace) => workspace.referencesFor(target),
+			() => this.index.referencesFor(target)
+		);
+	}
+
+	async definitionUsersAsync(
+		definitionPath: string
+	): Promise<Array<IndexElement | IndexReference>> {
+		return this.engineAnswer(
+			(workspace: EngineWorkspace) => workspace.definitionUsers(definitionPath),
+			() => this.index.definitionUsers(definitionPath)
+		);
+	}
+
+	/** Resolves after every queued engine workspace operation has run. */
+	async whenEngineIndexSynced(): Promise<void> {
+		await this.engineWorkspace?.whenIdle();
+	}
+
+	private async engineAnswer<T>(
+		run: (workspace: EngineWorkspace) => Promise<T>,
+		fallback: () => T
+	): Promise<T> {
+		if (this.engineWorkspace === undefined) {
+			return fallback();
+		}
+		try {
+			return await run(this.engineWorkspace);
+		} catch (error) {
+			// The engine may be restarting or lack the op; the local index is the
+			// declared fallback until the parity gate retires it.
+			if (!this.fallbackWarningLogged) {
+				this.fallbackWarningLogged = true;
+				console.warn('[arxml] engine workspace unavailable; using the in-process index', error);
+			}
+			return fallback();
+		}
+	}
+
+	/** Mirrors one fresh read into the engine index; the local index already has it. */
+	private pushToEngine(file: FileIndex): void {
+		void this.engineWorkspace?.upsert(file).catch(() => {
+			// The state listener replays the whole snapshot on the next request.
+		});
+	}
+
+	private removeFromEngine(uri: vscode.Uri): void {
+		void this.engineWorkspace?.remove(uri.toString()).catch(() => {
+			// The state listener replays the whole snapshot on the next request.
+		});
+	}
+
+	/** Replays the local snapshot, which stays the fallback and the rebuild source. */
+	private replaceEngineIndex(): void {
+		void this.engineWorkspace?.replaceAll(this.index.fileList()).catch(() => {
+			// A failed replay keeps the engine stale; the next request retries.
+		});
 	}
 
 	/** Rebuilds every file. Concurrent calls share one build chain. */
@@ -321,8 +413,11 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 
 	/** Not indexable: drop any stale entry and publish only when it existed. */
 	private dropUnindexed(uri: vscode.Uri, publish: boolean): void {
-		if (this.index.remove(uri.toString()) && publish) {
-			this.publish();
+		if (this.index.remove(uri.toString())) {
+			this.removeFromEngine(uri);
+			if (publish) {
+				this.publish();
+			}
 		}
 	}
 
@@ -366,9 +461,11 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		if (file === undefined) {
 			this.skipped.set(uri.toString(), 'unreadable');
 			this.index.remove(uri.toString());
+			this.removeFromEngine(uri);
 		} else {
 			this.skipped.delete(uri.toString());
 			this.index.upsert(file);
+			this.pushToEngine(file);
 		}
 	}
 
@@ -384,6 +481,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 			this.skipped.set(uri.toString(), skipReasonOf(error));
 		}
 		this.index.remove(uri.toString());
+		this.removeFromEngine(uri);
 	}
 
 	private finishReindex(publish: boolean): void {
@@ -403,6 +501,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 			clearTimeout(timer);
 		}
 		this.pending.clear();
+		this.engineWorkspace?.dispose();
 		for (const disposable of this.disposables) {
 			disposable.dispose();
 		}
@@ -419,6 +518,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		try {
 			this.applyRebuildSnapshot(await this.collectRebuildFiles(settings));
 			await this.drainDirtyDuringBuild(false);
+			this.replaceEngineIndex();
 		} catch {
 			// Discovery or a surprising read failure keeps the previous index. The
 			// finally block still clears the busy state and publishes the status.
@@ -433,6 +533,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		this.skipped.clear();
 		this.excludedCount = 0;
 		this.building = false;
+		this.replaceEngineIndex();
 		this.publish();
 	}
 
@@ -579,6 +680,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		this.markDirtyDuringBuild(key);
 		this.clearPendingTimer(key);
 		if (this.discardIndexedFile(key)) {
+			this.removeFromEngine(uri);
 			this.lastIndexedAt = Date.now();
 			this.publish();
 		}
@@ -615,6 +717,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 			this.pending.clear();
 			this.index.clear();
 			this.skipped.clear();
+			this.replaceEngineIndex();
 			this.publish();
 			return;
 		}

@@ -1,0 +1,27 @@
+[package]
+name = "arxml-core-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "cargo-fuzz targets for arxml-core."
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.arxml-core]
+path = "../arxml-core"
+
+[[bin]]
+name = "scan"
+path = "fuzz_targets/scan.rs"
+test = false
+doc = false
+bench = false
+
+# The fuzz crate is its own workspace so the normal `cargo test --workspace`
+# gate never builds libFuzzer.
+[workspace]

@@ -68,6 +68,7 @@ interface Sample {
 function measure<T>(name: string, sourceMiB: number, action: () => T, describe: (value: T) => Sample): T {
 	const { value, elapsedMs, retained, retainedMiB } = measureStage(action);
 	const { records, extra } = describe(value);
+	const memory = process.memoryUsage();
 	console.log(JSON.stringify({
 		_type: 'large-file-load',
 		name,
@@ -75,6 +76,8 @@ function measure<T>(name: string, sourceMiB: number, action: () => T, describe: 
 		records,
 		elapsedMs,
 		retainedMiB,
+		rssMiB: Math.round(memory.rss / 1048576),
+		heapUsedMiB: Math.round(memory.heapUsed / 1048576),
 		...extra,
 	}));
 	if (retained > MAX_STEP_RETAINED_BYTES) {
@@ -149,9 +152,12 @@ function run(): void {
 
 	const total = Math.max(0, retainedBytes() - baseline);
 	const totalMiB = Math.round(total / 1048576);
+	const memory = process.memoryUsage();
 	console.log(JSON.stringify({
 		_type: 'large-file-summary',
 		concurrentRetainedMiB: totalMiB,
+		rssMiB: Math.round(memory.rss / 1048576),
+		heapUsedMiB: Math.round(memory.heapUsed / 1048576),
 		documents: ['left.arxml', 'right.arxml'],
 		sourceMiB: combinedMiB,
 		records: [countNodes(leftModel).total, countNodes(rightModel).total, diff.rows.length],

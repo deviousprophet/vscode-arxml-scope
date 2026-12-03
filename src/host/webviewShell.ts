@@ -10,7 +10,7 @@ import { renderDiffViewHtml } from '../webview/components/diffView/diffView';
 import { renderSidebarHtml } from '../webview/components/sidebar/sidebar';
 import { renderDiffToolbarHtml, renderEditorToolbarHtml } from '../webview/components/toolbar/toolbar';
 
-export interface WebviewShellAssets {
+interface WebviewShellAssets {
 	/** `webview.cspSource`. */
 	cspSource: string;
 	/** The bundled page script URI. */
@@ -52,7 +52,7 @@ function head(assets: WebviewShellAssets, title: string): string {
 }
 
 function script(assets: WebviewShellAssets): string {
-	return `<script nonce="${assets.nonce}" src="${assets.scriptUri}"></script>`;
+	return `<script type="module" nonce="${assets.nonce}" src="${assets.scriptUri}"></script>`;
 }
 
 /** The editor page shell: toolbar, Document tree region, sidebar and row menu. */

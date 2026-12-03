@@ -16,7 +16,7 @@ export type DiagnosticRule =
 	| 'missingDefinition'
 	| 'missingRequired';
 
-export type DiagnosticSeverity = 'error' | 'warning' | 'information' | 'off';
+type DiagnosticSeverity = 'error' | 'warning' | 'information' | 'off';
 export type DiagnosticLevel = Exclude<DiagnosticSeverity, 'off'>;
 export type CrossFileMode = 'auto' | 'always' | 'never';
 
@@ -50,7 +50,7 @@ const DIAGNOSTIC_RULES: readonly DiagnosticRule[] = [
 export const DEFAULT_SEVERITIES: SeveritySettings = {
 	brokenReference: 'error',
 	destMismatch: 'warning',
-	duplicateShortName: 'error',
+	duplicateShortName: 'warning',
 	valueOutOfRange: 'warning',
 	multiplicity: 'warning',
 	missingDefinition: 'information',

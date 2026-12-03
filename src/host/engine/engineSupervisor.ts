@@ -12,7 +12,15 @@
 import { readFile } from 'node:fs/promises';
 
 import type { DiffDocument } from '../../core/diff/diffModel';
-import type { FileIndex } from '../../core/index/indexModel';
+import type { DefinitionInfo } from '../../core/index/definitions';
+import type {
+	FileIndex,
+	IndexDefinition,
+	IndexElement,
+	IndexReference,
+	IndexStats
+} from '../../core/index/indexModel';
+import type { ElementResolution } from '../../core/index/workspaceIndex';
 import { EngineError, EXPECTED_PROTOCOL, type EngineClient, type EngineSpawner } from './engineClient';
 import {
 	createEngine,
@@ -25,9 +33,11 @@ import {
 	type EngineDiffSide,
 	type EngineEditPlan,
 	type EngineEditRequest,
+	type EngineQuarantine,
 	type EngineRowOptions,
 	type EngineRowPatch,
-	type EngineTextChange
+	type EngineTextChange,
+	type EngineTextSource
 } from './coreEngine';
 import type {
 	DiffFindResult,
@@ -49,7 +59,7 @@ const BASE_RESTART_DELAY_MS = 100;
 const MAX_RESTART_DELAY_MS = 2_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 
-export interface EngineSupervisorOptions {
+interface EngineSupervisorOptions {
 	binary: string;
 	root: string;
 	start: EngineSpawner;
@@ -61,21 +71,11 @@ interface LiveDocument {
 	/** The id the host holds; never changes. */
 	id: number;
 	uri: string;
-	/** Last text the host reported, so a replay reopens what the user sees. */
-	text: string;
+	/** Reads the host's current text, so a replay reopens what the user sees. */
+	readText: EngineTextSource;
 	options: EngineRowOptions;
 	/** The current process's id; replaced after a replay. */
 	processId?: number;
-}
-
-/** Sorts and applies UTF-16 edits the same way the engine does. */
-export function applyTextChanges(text: string, edits: readonly EngineTextChange[]): string {
-	const ordered = [...edits].sort((left, right) => right.start - left.start);
-	let next = text;
-	for (const edit of ordered) {
-		next = `${next.slice(0, edit.start)}${edit.text}${next.slice(edit.end)}`;
-	}
-	return next;
 }
 
 const PROCESS_FAILURES = new Set(['exited', 'protocol', 'fatal', 'disposed']);
@@ -105,9 +105,14 @@ export class EngineSupervisor implements CoreEngine {
 	private readonly maxRestarts: number;
 	private readonly listeners = new Set<EngineStateListener>();
 	private readonly documents = new Map<number, LiveDocument>();
+	private readonly quarantined = new Map<string, EngineQuarantine>();
 
 	private client: EngineClient | undefined;
 	private engine: CoreEngine | undefined;
+	/** The document whose request is running, used to attribute a process exit. */
+	private activeUri: string | undefined;
+	/** The document the failed request belonged to, captured before cleanup. */
+	private failedUri: string | undefined;
 	private connecting: Promise<CoreEngine> | undefined;
 	private warmTimer: NodeJS.Timeout | undefined;
 	private nextDocumentId = 1;
@@ -136,6 +141,14 @@ export class EngineSupervisor implements CoreEngine {
 	public onDidChangeState(listener: EngineStateListener): { dispose(): void } {
 		this.listeners.add(listener);
 		return { dispose: () => this.listeners.delete(listener) };
+	}
+
+	public quarantineFor(uri: string): EngineQuarantine | undefined {
+		return this.quarantined.get(uri);
+	}
+
+	public clearQuarantine(uri: string): void {
+		this.quarantined.delete(uri);
 	}
 
 	public async health(): Promise<EngineHealth> {
@@ -182,13 +195,26 @@ export class EngineSupervisor implements CoreEngine {
 		await this.ensureEngine();
 	}
 
-	public async openDocument(uri: string, text: string, options: EngineRowOptions): Promise<number> {
-		return this.withEngine(async (engine) => {
-			const processId = await engine.openDocument(uri, text, options);
-			const id = this.nextDocumentId++;
-			this.documents.set(id, { id, uri, text, options, processId });
-			return id;
-		});
+	public async openDocument(uri: string, readText: EngineTextSource, options: EngineRowOptions): Promise<number> {
+		const previous = this.activeUri;
+		this.activeUri = uri;
+		try {
+			return await this.withEngine(async (engine) => {
+				const processId = await engine.openDocument(uri, readText, options);
+				const id = this.nextDocumentId++;
+				this.documents.set(id, { id, uri, readText, options, processId });
+				// An explicit reopen is the retry; a stale entry must not outlive it.
+				this.quarantined.delete(uri);
+				return id;
+			});
+		} catch (error) {
+			if (isProcessFailure(error)) {
+				this.failedUri = uri;
+			}
+			throw error;
+		} finally {
+			this.activeUri = previous;
+		}
 	}
 
 	public async planEdit(docId: number, request: EngineEditRequest): Promise<EngineEditPlan> {
@@ -199,19 +225,7 @@ export class EngineSupervisor implements CoreEngine {
 		docId: number,
 		edits: readonly EngineTextChange[]
 	): Promise<EngineRowPatch | undefined> {
-		const document = this.requireDocument(docId);
-		const previous = document.text;
-		document.text = applyTextChanges(document.text, edits);
-		try {
-			return await this.withDocument(docId, (_live, engine, processId) =>
-				engine.updateDocument(processId, edits)
-			);
-		} catch (error) {
-			if (!isProcessFailure(error)) {
-				document.text = previous;
-			}
-			throw error;
-		}
+		return this.withDocument(docId, (_live, engine, processId) => engine.updateDocument(processId, edits));
 	}
 
 	public async computeDiff(
@@ -220,7 +234,11 @@ export class EngineSupervisor implements CoreEngine {
 		options?: EngineDiffOptions
 	): Promise<DiffDocument> {
 		return this.withEngine(async (engine) => {
-			return engine.computeDiff(this.translateSide(left), this.translateSide(right), options);
+			const [leftSide, rightSide] = await Promise.all([
+				this.translateSide(engine, left),
+				this.translateSide(engine, right)
+			]);
+			return engine.computeDiff(leftSide, rightSide, options);
 		});
 	}
 
@@ -230,7 +248,11 @@ export class EngineSupervisor implements CoreEngine {
 		edit: EngineDiffEdit
 	): Promise<EngineDiffPatchResult> {
 		return this.withEngine(async (engine) => {
-			return engine.patchDiff(this.translateSide(left), this.translateSide(right), edit);
+			const [leftSide, rightSide] = await Promise.all([
+				this.translateSide(engine, left),
+				this.translateSide(engine, right)
+			]);
+			return engine.patchDiff(leftSide, rightSide, edit);
 		});
 	}
 
@@ -239,12 +261,13 @@ export class EngineSupervisor implements CoreEngine {
 			if (engine.planCopy === undefined) {
 				throw new EngineError('the engine does not plan copies', 'unsupported');
 			}
+			const targetDocId = await this.translateDocumentId(engine, request.targetDocId);
 			const translated: EngineCopyRequest = {
 				...request,
-				targetDocId: this.translateDocumentId(request.targetDocId),
+				targetDocId,
 				...(request.sourceDocId === undefined
 					? {}
-					: { sourceDocId: this.translateDocumentId(request.sourceDocId) })
+					: { sourceDocId: await this.translateDocumentId(engine, request.sourceDocId) })
 			};
 			return engine.planCopy(translated);
 		});
@@ -267,6 +290,58 @@ export class EngineSupervisor implements CoreEngine {
 			}
 		}
 		return undefined;
+	}
+
+	public async replaceWorkspace(files: readonly FileIndex[]): Promise<void> {
+		return this.withEngine((engine) => engine.replaceWorkspace(files));
+	}
+
+	public async upsertWorkspace(file: FileIndex): Promise<void> {
+		return this.withEngine((engine) => engine.upsertWorkspace(file));
+	}
+
+	public async removeWorkspace(uri: string): Promise<void> {
+		return this.withEngine((engine) => engine.removeWorkspace(uri));
+	}
+
+	public async workspaceStats(): Promise<IndexStats> {
+		return this.withEngine((engine) => engine.workspaceStats());
+	}
+
+	public async workspaceElement(path: string): Promise<IndexElement | undefined> {
+		return this.withEngine((engine) => engine.workspaceElement(path));
+	}
+
+	public async resolveWorkspaceTarget(
+		targetPath: string,
+		targetDest?: string,
+		sourceFile?: string
+	): Promise<ElementResolution> {
+		return this.withEngine((engine) =>
+			engine.resolveWorkspaceTarget(targetPath, targetDest, sourceFile)
+		);
+	}
+
+	public async workspaceReferencesFor(target: IndexElement): Promise<IndexReference[]> {
+		return this.withEngine((engine) => engine.workspaceReferencesFor(target));
+	}
+
+	public async workspaceDefinition(definitionRef: string): Promise<DefinitionInfo | undefined> {
+		return this.withEngine((engine) => engine.workspaceDefinition(definitionRef));
+	}
+
+	public async workspaceDefinitionEntry(rawPath: string): Promise<IndexDefinition | undefined> {
+		return this.withEngine((engine) => engine.workspaceDefinitionEntry(rawPath));
+	}
+
+	public async workspaceDefinitionCandidateCount(rawPath: string): Promise<number> {
+		return this.withEngine((engine) => engine.workspaceDefinitionCandidateCount(rawPath));
+	}
+
+	public async workspaceDefinitionUsers(
+		definitionPath: string
+	): Promise<Array<IndexElement | IndexReference>> {
+		return this.withEngine((engine) => engine.workspaceDefinitionUsers(definitionPath));
 	}
 
 	public async searchDocument(docId: number, query: string, options: FindOptions): Promise<FindResult> {		return this.withDocument(docId, (_document, engine, processId) => {
@@ -297,7 +372,11 @@ export class EngineSupervisor implements CoreEngine {
 			if (engine.searchDiff === undefined) {
 				throw new EngineError('the engine does not search diffs', 'unsupported');
 			}
-			return engine.searchDiff(this.translateSide(left), this.translateSide(right), query, options, changesOnly);
+			const [leftSide, rightSide] = await Promise.all([
+				this.translateSide(engine, left),
+				this.translateSide(engine, right)
+			]);
+			return engine.searchDiff(leftSide, rightSide, query, options, changesOnly);
 		});
 	}
 
@@ -425,9 +504,7 @@ export class EngineSupervisor implements CoreEngine {
 		}
 		const version = validated.version;
 		const engine = createEngine(client, version);
-		for (const document of this.documents.values()) {
-			document.processId = await engine.openDocument(document.uri, document.text, document.options);
-		}
+		// Documents are replayed lazily: the next request for one opens it in this process.
 		return { engine, version };
 	}
 
@@ -440,6 +517,9 @@ export class EngineSupervisor implements CoreEngine {
 		this.client = client;
 		this.engine = engine;
 		this.version = version;
+		for (const document of this.documents.values()) {
+			document.processId = undefined;
+		}
 		this.startedAt = Date.now();
 		this.failedProcess = false;
 		this.setState('running');
@@ -514,11 +594,20 @@ export class EngineSupervisor implements CoreEngine {
 		run: (document: LiveDocument, engine: CoreEngine, processId: number) => Promise<T>
 	): Promise<T> {
 		const document = this.requireDocument(docId);
-		return this.withEngine((engine) => {
-			if (document.processId === undefined) {
-				throw new EngineError('document is not open in the engine', 'doc');
+		return this.withEngine(async (engine) => {
+			const processId = await this.openInProcess(engine, document);
+			const previous = this.activeUri;
+			this.activeUri = document.uri;
+			try {
+				return await run(document, engine, processId);
+			} catch (error) {
+				if (isProcessFailure(error)) {
+					this.failedUri = document.uri;
+				}
+				throw error;
+			} finally {
+				this.activeUri = previous;
 			}
-			return run(document, engine, document.processId);
 		});
 	}
 
@@ -530,20 +619,53 @@ export class EngineSupervisor implements CoreEngine {
 		return document;
 	}
 
-	private translateSide(side: EngineDiffSide): EngineDiffSide {
-		const document = this.requireDocument(side.docId);
-		if (document.processId === undefined) {
-			throw new EngineError('document is not open in the engine', 'doc');
+	/** Replays or opens the document on first use after a process change. */
+	private async openInProcess(engine: CoreEngine, document: LiveDocument): Promise<number> {
+		if (document.processId !== undefined) {
+			return document.processId;
 		}
-		return { ...side, docId: document.processId };
+		const previous = this.activeUri;
+		this.activeUri = document.uri;
+		try {
+			document.processId = await engine.openDocument(document.uri, document.readText, document.options);
+			return document.processId;
+		} finally {
+			this.activeUri = previous;
+		}
 	}
 
-	private translateDocumentId(docId: number): number {
+	private async translateSide(engine: CoreEngine, side: EngineDiffSide): Promise<EngineDiffSide> {
+		const document = this.requireDocument(side.docId);
+		return { ...side, docId: await this.openInProcess(engine, document) };
+	}
+
+	private async translateDocumentId(engine: CoreEngine, docId: number): Promise<number> {
 		const document = this.requireDocument(docId);
-		if (document.processId === undefined) {
-			throw new EngineError('document is not open in the engine', 'doc');
+		return this.openInProcess(engine, document);
+	}
+
+	/** The crashed document is quarantined and every other document loses its process id. */
+	private parkCrashedDocument(crashedUri: string, reason: string): void {
+		this.quarantined.set(crashedUri, { uri: crashedUri, reason });
+		for (const [id, document] of this.documents) {
+			if (document.uri === crashedUri) {
+				this.documents.delete(id);
+				continue;
+			}
+			document.processId = undefined;
 		}
-		return document.processId;
+	}
+
+	private failureMessage(error: unknown): string {
+		return error instanceof Error ? error.message : String(error);
+	}
+
+	private crashedDocumentUri(): string | undefined {
+		return this.failedUri ?? this.activeUri;
+	}
+
+	private crashReason(): string {
+		return this.lastError ?? 'the engine process exited';
 	}
 
 	private noteProcessFailure(error: unknown): void {
@@ -552,9 +674,14 @@ export class EngineSupervisor implements CoreEngine {
 		}
 		this.failedProcess = true;
 		this.failures += 1;
-		this.lastError = error instanceof Error ? error.message : String(error);
+		this.lastError = this.failureMessage(error);
 		this.engine = undefined;
 		this.client = undefined;
+		const crashedUri = this.crashedDocumentUri();
+		this.failedUri = undefined;
+		if (crashedUri !== undefined) {
+			this.parkCrashedDocument(crashedUri, this.crashReason());
+		}
 		this.afterProcessFailure();
 	}
 
@@ -579,8 +706,30 @@ export class EngineSupervisor implements CoreEngine {
 	}
 
 	private async engineMemory(): Promise<number | undefined> {
-		const pid = this.client?.pid;
+		const client = this.client;
+		const reported = await this.reportedMemory(client);
+		if (reported !== undefined) {
+			return reported;
+		}
+		const pid = client?.pid;
 		return pid === undefined ? undefined : readResidentBytes(pid);
+	}
+
+	/** The engine's own resident bytes, when the status request answers in time. */
+	private async reportedMemory(client: EngineClient | undefined): Promise<number | undefined> {
+		if (client === undefined) {
+			return undefined;
+		}
+		if (this.state !== 'running') {
+			return undefined;
+		}
+		try {
+			const reply = await client.request('status', {}, undefined, 1000);
+			return positiveBytes(reply.header.memoryBytes);
+		} catch {
+			// The engine may be exiting; fall back to the pid below.
+			return undefined;
+		}
 	}
 
 	private setState(state: EngineProcessState, error?: string): void {
@@ -600,6 +749,17 @@ export class EngineSupervisor implements CoreEngine {
 			}
 		}
 	}
+}
+
+/** A positive finite byte count, or nothing. */
+function positiveBytes(value: unknown): number | undefined {
+	if (typeof value !== 'number') {
+		return undefined;
+	}
+	if (!Number.isFinite(value) || value <= 0) {
+		return undefined;
+	}
+	return value;
 }
 
 /** Resident set size from `/proc`, on the platform where it is cheap to read. */
@@ -632,6 +792,21 @@ export async function createEngineSupervisor(options: EngineSupervisorOptions): 
 			computeDiff: (left, right, diffOptions) => supervisor.computeDiff(left, right, diffOptions),
 			patchDiff: (left, right, edit) => supervisor.patchDiff(left, right, edit),
 			planCopy: (request) => supervisor.planCopy(request),
+			projectionFor: (uri) => supervisor.projectionFor(uri),
+			replaceWorkspace: (files) => supervisor.replaceWorkspace(files),
+			upsertWorkspace: (file) => supervisor.upsertWorkspace(file),
+			removeWorkspace: (uri) => supervisor.removeWorkspace(uri),
+			workspaceStats: () => supervisor.workspaceStats(),
+			workspaceElement: (path) => supervisor.workspaceElement(path),
+			resolveWorkspaceTarget: (targetPath, targetDest, sourceFile) =>
+				supervisor.resolveWorkspaceTarget(targetPath, targetDest, sourceFile),
+			workspaceReferencesFor: (target) => supervisor.workspaceReferencesFor(target),
+			workspaceDefinition: (definitionRef) => supervisor.workspaceDefinition(definitionRef),
+			workspaceDefinitionEntry: (rawPath) => supervisor.workspaceDefinitionEntry(rawPath),
+			workspaceDefinitionCandidateCount: (rawPath) =>
+				supervisor.workspaceDefinitionCandidateCount(rawPath),
+			workspaceDefinitionUsers: (definitionPath) =>
+				supervisor.workspaceDefinitionUsers(definitionPath),
 			searchDocument: (docId, query, options) => supervisor.searchDocument(docId, query, options),
 			replaceDocument: (docId, request) => supervisor.replaceDocument(docId, request),
 			searchDiff: (left, right, query, options, changesOnly) =>
@@ -640,6 +815,8 @@ export async function createEngineSupervisor(options: EngineSupervisorOptions): 
 			engineVersion: () => supervisor.engineVersion(),
 			health: () => supervisor.health(),
 			restart: () => supervisor.restart(),
+			quarantineFor: (uri) => supervisor.quarantineFor(uri),
+			clearQuarantine: (uri) => supervisor.clearQuarantine(uri),
 			onDidChangeState: (listener) => supervisor.onDidChangeState(listener),
 			dispose: () => supervisor.dispose()
 		};

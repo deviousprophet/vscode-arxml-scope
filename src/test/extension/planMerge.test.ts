@@ -267,8 +267,8 @@ suite('copy merge patch (engine MERGE rows)', () => {
 
 	async function openPair(leftText: string, rightText: string): Promise<EnginePair> {
 		sequence += 1;
-		const leftId = await engine.openDocument(`mem://merge-left-${sequence}.arxml`, leftText, ROW_OPTIONS);
-		const rightId = await engine.openDocument(`mem://merge-right-${sequence}.arxml`, rightText, ROW_OPTIONS);
+		const leftId = await engine.openDocument(`mem://merge-left-${sequence}.arxml`, () => leftText, ROW_OPTIONS);
+		const rightId = await engine.openDocument(`mem://merge-right-${sequence}.arxml`, () => rightText, ROW_OPTIONS);
 		return {
 			left: { docId: leftId, name: `left-${sequence}.arxml`, path: `/mem/left-${sequence}.arxml` },
 			right: { docId: rightId, name: `right-${sequence}.arxml`, path: `/mem/right-${sequence}.arxml` },

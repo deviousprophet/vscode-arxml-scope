@@ -9,6 +9,7 @@ import { IndexService } from './host/indexService';
 import { ValidationService } from './host/validationService';
 import { registerTextFeatures } from './host/textFeatures';
 import { copyDirty } from './host/copyDirty';
+import { GitRevisionContentProvider } from './host/gitRevision';
 import { resolveEngine } from './host/engine/engineLoader';
 import { registerEngineStatus } from './host/engineStatus';
 import type { CoreEngine } from './host/engine/coreEngine';
@@ -44,8 +45,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 
 	// The workspace index is in memory only. It starts in the background so a large
 	// workspace never delays activation.
-	const indexService = new IndexService(undefined, async (uri) =>
-		resolvedEngine.projectionFor?.(uri.toString())
+	const indexService = new IndexService(
+		undefined,
+		async (uri) => resolvedEngine.projectionFor?.(uri.toString()),
+		resolvedEngine
 	);
 	context.subscriptions.push(indexService);
 	indexService.start();
@@ -55,6 +58,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 	// One registry follows document edits and saves so the diff page and the
 	// ECUC editor agree on which rows a merge copy left dirty.
 	copyDirty.watch(context);
+	context.subscriptions.push(
+		vscode.workspace.registerTextDocumentContentProvider(
+			GitRevisionContentProvider.scheme,
+			new GitRevisionContentProvider()
+		)
+	);
 	// The ECUC editor. `priority: "option"` in the manifest is what keeps a normally
 	// opened `.arxml` in the text editor: the view is reachable only
 	// through the command, the menu entry, or *Open With…*.

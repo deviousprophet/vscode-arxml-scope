@@ -1,0 +1,95 @@
+{
+  "uri": "file:///editing/crlf.arxml",
+  "packages": [
+    "/PkgE"
+  ],
+  "elements": [
+    {
+      "kind": "parameter",
+      "definitionRef": "/PkgE/EditDefs/EditMod/EditCont/IniValue",
+      "definitionDest": "ECUC-INTEGER-PARAM-DEF",
+      "file": "file:///editing/crlf.arxml",
+      "range": {
+        "start": 998,
+        "end": 1285
+      },
+      "sourcePath": "/PkgE/EditMod/EditCont",
+      "value": "63"
+    },
+    {
+      "kind": "parameter",
+      "definitionRef": "/PkgE/EditDefs/EditMod/EditCont/Title",
+      "definitionDest": "ECUC-STRING-PARAM-DEF",
+      "file": "file:///editing/crlf.arxml",
+      "range": {
+        "start": 1319,
+        "end": 1601
+      },
+      "sourcePath": "/PkgE/EditMod/EditCont",
+      "value": "hello"
+    },
+    {
+      "kind": "container",
+      "file": "file:///editing/crlf.arxml",
+      "range": {
+        "start": 700,
+        "end": 1699
+      },
+      "path": "/PkgE/EditMod/EditCont",
+      "shortName": "EditCont",
+      "definitionRef": "/PkgE/EditDefs/EditMod/EditCont",
+      "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+      "contentHash": 3448408694
+    },
+    {
+      "kind": "module",
+      "file": "file:///editing/crlf.arxml",
+      "range": {
+        "start": 452,
+        "end": 1787
+      },
+      "path": "/PkgE/EditMod",
+      "shortName": "EditMod",
+      "definitionRef": "/PkgE/EditDefs/EditMod",
+      "definitionDest": "ECUC-MODULE-DEF",
+      "contentHash": 3532512655
+    }
+  ],
+  "references": [],
+  "definitions": [],
+  "schemaRelease": "00048",
+  "lineStarts": [
+    0,
+    40,
+    154,
+    328,
+    347,
+    369,
+    412,
+    436,
+    488,
+    542,
+    642,
+    676,
+    724,
+    787,
+    918,
+    966,
+    1028,
+    1169,
+    1224,
+    1287,
+    1347,
+    1484,
+    1542,
+    1603,
+    1652,
+    1701,
+    1736,
+    1789,
+    1814,
+    1837,
+    1857,
+    1869
+  ]
+}
