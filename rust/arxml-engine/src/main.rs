@@ -226,6 +226,7 @@ impl Engine {
             }
             "doc.rows" => self.rows(id, &mut out, header),
             "doc.index" => self.index(id, &mut out, header),
+            "index.file" => self.index_file(id, &mut out, header, body),
             "doc.plan" => self.plan(id, &mut out, header),
             "doc.update" => self.update(id, &mut out, header),
             "doc.resync" => self.resync(id, &mut out, header, body),
@@ -453,6 +454,20 @@ impl Engine {
         let document = self.documents.get(&document_id).ok_or("unknown document")?;
         let projection = project_index(document.model(), file);
         let body = serde_json::to_vec(&projection).map_err(|error| error.to_string())?;
+        write_frame(out, &json!({"id": id, "ok": true}), &body).map_err(|error| error.to_string())
+    }
+
+    fn index_file(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+        body: &[u8],
+    ) -> Result<(), String> {
+        let uri = header.get("uri").and_then(Value::as_str).unwrap_or("");
+        let text = std::str::from_utf8(body).map_err(|_| "index body is not UTF-8")?;
+        let index = arxml_core::index::build_file_index(uri, text);
+        let body = serde_json::to_vec(&index).map_err(|error| error.to_string())?;
         write_frame(out, &json!({"id": id, "ok": true}), &body).map_err(|error| error.to_string())
     }
 

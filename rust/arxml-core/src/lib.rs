@@ -10,6 +10,7 @@
 pub mod copy;
 pub mod diff;
 pub mod ecuc;
+pub mod index;
 pub mod search;
 pub mod word;
 
