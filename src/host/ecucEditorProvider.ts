@@ -183,6 +183,30 @@ function monacoSettings(): MonacoSettings {
 	};
 }
 
+/** The notice page's action, or nothing for a different message. */
+function isNoticeAction(action: unknown): action is 'open' | 'text' {
+	return action === 'open' || action === 'text';
+}
+
+function noticeAction(message: { type?: unknown; action?: unknown } | null | undefined): 'open' | 'text' | undefined {
+	if (message?.type !== 'largeFileNoticeAction') {
+		return undefined;
+	}
+	return isNoticeAction(message.action) ? message.action : undefined;
+}
+
+function applyNoticeAction(
+	action: 'open' | 'text' | undefined,
+	onOpen: () => void,
+	onText: () => void
+): void {
+	if (action === 'open') {
+		onOpen();
+	} else if (action === 'text') {
+		onText();
+	}
+}
+
 export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	/** Open panels by document, so `selectNode` can reach a panel that already exists. */
 	private readonly panels = new Map<string, vscode.WebviewPanel>();
@@ -339,14 +363,8 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 				void panel.webview.postMessage(content);
 				return;
 			}
-			if (message?.type !== 'largeFileNoticeAction') {
-				return;
-			}
-			if (message.action === 'open') {
-				start();
-			} else if (message.action === 'text') {
-				openInTextEditor();
-			}
+			const action = noticeAction(message);
+			applyNoticeAction(action, start, openInTextEditor);
 		});
 		panel.onDidDispose(() => {
 			stopNoticeMessages();

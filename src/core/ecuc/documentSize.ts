@@ -20,13 +20,13 @@ export const HARD_LARGE_FILE_LIMIT_MB = 50;
 export const DEFAULT_DIFF_LARGE_FILE_LIMIT_MB = 50;
 
 /** Lowest accepted user limit; zero or a negative value falls back to the default. */
-export const MIN_LARGE_FILE_LIMIT_MB = 1;
+const MIN_LARGE_FILE_LIMIT_MB = 1;
 /** The VS Code extension-host text-document sync ceiling. */
-export const MAX_LARGE_FILE_LIMIT_MB = 50;
+const MAX_LARGE_FILE_LIMIT_MB = 50;
 
 const BYTES_PER_MIB = 1024 * 1024;
 
-export type OpenWarning = 'none' | 'large' | 'hard';
+type OpenWarning = 'none' | 'large' | 'hard';
 
 export interface OpenSizeDecision {
 	/** `none` means the normal open path runs without a warning. */
@@ -42,12 +42,12 @@ export interface OpenSizeDecision {
 	message: string;
 }
 
-export interface LargeFileLimits {
+interface LargeFileLimits {
 	/** `arxmlScope.ecuc.largeFileLimitMB`; absent or invalid uses the default. */
 	limitMB?: number;
 }
 
-export interface DiffOpenDecision {
+interface DiffOpenDecision {
 	warning: boolean;
 	/** The larger side, or absent when neither side is over the limit. */
 	side: 'left' | 'right' | undefined;
@@ -124,6 +124,20 @@ export function decisionFor(bytes: number, limits: LargeFileLimits = {}): OpenSi
  * Decide the diff warning for a pair. The diff has its own per-side limit and a
  * single tier; `Open Anyway` always continues to the panel.
  */
+function diffWarningSide(
+	leftBytes: number,
+	rightBytes: number,
+	limitBytes: number
+): 'left' | 'right' {
+	if (leftBytes <= limitBytes) {
+		return 'right';
+	}
+	if (rightBytes <= limitBytes || leftBytes >= rightBytes) {
+		return 'left';
+	}
+	return 'right';
+}
+
 export function diffDecisionFor(
 	leftBytes: number,
 	rightBytes: number,
@@ -136,7 +150,7 @@ export function diffDecisionFor(
 	if (!overLeft && !overRight) {
 		return { warning: false, side: undefined, bytes: Math.max(leftBytes, rightBytes), limitBytes, limitMB: limit, sizeMiB: formatMiB(Math.max(leftBytes, rightBytes)), message: '' };
 	}
-	const side: 'left' | 'right' = overLeft && (!overRight || leftBytes >= rightBytes) ? 'left' : 'right';
+	const side = diffWarningSide(leftBytes, rightBytes, limitBytes);
 	const bytes = side === 'left' ? leftBytes : rightBytes;
 	return {
 		warning: true,

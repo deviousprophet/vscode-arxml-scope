@@ -115,113 +115,154 @@ function syntheticDocument(uri: vscode.Uri, text: string): vscode.TextDocument {
 	} as unknown as vscode.TextDocument;
 }
 
+interface CapacityFixture {
+	dir: string;
+	uri: vscode.Uri;
+	text: string;
+	bytes: number;
+	actualMiB: number;
+	moduleCount: number;
+	realDocument: boolean;
+}
+
+function capacityFixture(targetMiB: number): CapacityFixture {
+	const moduleCount = Math.max(1, Math.round((targetMiB * DEFAULT_FIXTURE_MODULES) / DEFAULT_FIXTURE_MIB));
+	const text = buildEcucArxml('left', { moduleCount });
+	const bytes = Buffer.byteLength(text, 'utf8');
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-capacity-'));
+	const uri = vscode.Uri.file(path.join(dir, 'capacity.arxml'));
+	const realDocument = bytes <= EXTENSION_HOST_DOCUMENT_LIMIT_BYTES;
+	if (realDocument) {
+		fs.writeFileSync(uri.fsPath, text);
+	}
+	return { dir, uri, text, bytes, actualMiB: bytes / MiB, moduleCount, realDocument };
+}
+
+async function capacityDocument(fixture: CapacityFixture): Promise<vscode.TextDocument> {
+	return fixture.realDocument ? vscode.workspace.openTextDocument(fixture.uri) : syntheticDocument(fixture.uri, fixture.text);
+}
+
+function startSampler(): { baseline: number; peak: () => number; stop: () => void } {
+	const baseline = process.memoryUsage().rss;
+	let peak = baseline;
+	const timer = setInterval(() => {
+		peak = Math.max(peak, process.memoryUsage().rss);
+	}, 25);
+	return { baseline, peak: () => peak, stop: () => clearInterval(timer) };
+}
+
+async function settleMessages(messages: MeasuredMessage[]): Promise<MeasuredMessage[]> {
+	await waitFor('the first rows', () => documents(messages).length >= 1, 120_000);
+	// The engine opens concurrently and pushes its own rows. Give it time for
+	// the large document, then settle on a short quiet window.
+	await waitFor('the second row post', () => documents(messages).length >= 2, 180_000);
+	let lastCount = -1;
+	let quietSince = Date.now();
+	while (Date.now() - quietSince < 2_000) {
+		if (messages.length !== lastCount) {
+			lastCount = messages.length;
+			quietSince = Date.now();
+		}
+		await sleep(50);
+	}
+	return documents(messages);
+}
+
+async function measureEdit(
+	realDocument: boolean,
+	document: vscode.TextDocument,
+	messages: MeasuredMessage[]
+): Promise<number | undefined> {
+	if (!realDocument) {
+		return undefined;
+	}
+	const messageCount = messages.length;
+	const edit = new vscode.WorkspaceEdit();
+	edit.insert(document.uri, new vscode.Position(0, 0), ' ');
+	const editStart = Date.now();
+	await vscode.workspace.applyEdit(edit);
+	await waitFor('the edit reply', () => messages.length > messageCount, 120_000);
+	return Date.now() - editStart;
+}
+
+function engineMemoryMiB(health: { memoryBytes?: number } | undefined): number | undefined {
+	return health?.memoryBytes === undefined ? undefined : Number((health.memoryBytes / MiB).toFixed(1));
+}
+
+function capacityReport(
+	targetMiB: number,
+	fixture: CapacityFixture,
+	openStart: number,
+	readyAt: number,
+	docs: MeasuredMessage[],
+	editRoundTripMs: number | undefined,
+	health: { memoryBytes?: number } | undefined,
+	sampler: { baseline: number; peak: () => number }
+): Record<string, unknown> {
+	const first = docs[0];
+	const last = docs[docs.length - 1];
+	return {
+		targetMiB,
+		moduleCount: fixture.moduleCount,
+		actualMiB: Number(fixture.actualMiB.toFixed(1)),
+		bytes: fixture.bytes,
+		documentSource: fixture.realDocument ? 'text-document' : 'synthetic',
+		firstRows: first.document?.rows?.length ?? 0,
+		rowPosts: docs.length,
+		firstPaintMs: first.at - openStart,
+		rowsSettledMs: last.at - readyAt,
+		editRoundTripMs,
+		rssBaselineMiB: Number((sampler.baseline / MiB).toFixed(1)),
+		rssPeakMiB: Number((sampler.peak() / MiB).toFixed(1)),
+		rssAfterMiB: Number((process.memoryUsage().rss / MiB).toFixed(1)),
+		engineMemoryMiB: engineMemoryMiB(health)
+	};
+}
+
+async function runCapacity(targetMiB: number): Promise<Record<string, unknown>> {
+	const fixture = capacityFixture(targetMiB);
+	const config = vscode.workspace.getConfiguration('arxmlScope.ecuc');
+	const sampler = startSampler();
+	const engine = await resolveEngine(repoRoot);
+	const realShowWarning = vscode.window.showWarningMessage;
+	try {
+		// The measurement drives the editor path, not the warning. Keep the limit at
+		// the platform ceiling and answer the modal with Open Anyway for larger sizes.
+		await config.update('largeFileLimitMB', 50, vscode.ConfigurationTarget.Workspace);
+		(vscode.window as unknown as { showWarningMessage: typeof vscode.window.showWarningMessage }).showWarningMessage =
+			(async () => 'Open Anyway') as typeof vscode.window.showWarningMessage;
+		const provider = new EcucEditorProvider(undefined, vscode.Uri.file(repoRoot), undefined, engine);
+		const document = await capacityDocument(fixture);
+		const messages: MeasuredMessage[] = [];
+		const stub = stubPanel(messages);
+
+		const openStart = Date.now();
+		provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
+		const readyAt = Date.now();
+		await stub.send({ type: 'ready' });
+		const docs = await settleMessages(messages);
+		const editRoundTripMs = await measureEdit(fixture.realDocument, document, messages);
+		const health = await engine.health?.();
+		return capacityReport(targetMiB, fixture, openStart, readyAt, docs, editRoundTripMs, health, sampler);
+	} finally {
+		sampler.stop();
+		(vscode.window as unknown as { showWarningMessage: typeof vscode.window.showWarningMessage }).showWarningMessage = realShowWarning;
+		await config.update('largeFileLimitMB', undefined, vscode.ConfigurationTarget.Workspace);
+		engine.dispose();
+		fs.rmSync(fixture.dir, { recursive: true, force: true });
+	}
+}
+
 suite('capacity measurement (opt-in)', () => {
 	test('CAPACITY-MEASURE real provider and engine open at the configured size', async function (this: Mocha.Context) {
 		if (!process.env.ARXML_SCOPE_CAPACITY) {
 			this.skip();
 		}
 		this.timeout(900_000);
-
 		const targetMiB = Number(process.env.ARXML_SCOPE_CAPACITY_MIB ?? '100');
 		assert.ok(Number.isFinite(targetMiB) && targetMiB > 0, 'ARXML_SCOPE_CAPACITY_MIB is a positive number');
-		const moduleCount = Math.max(1, Math.round((targetMiB * DEFAULT_FIXTURE_MODULES) / DEFAULT_FIXTURE_MIB));
-		const text = buildEcucArxml('left', { moduleCount });
-		const bytes = Buffer.byteLength(text, 'utf8');
-		const actualMiB = bytes / MiB;
-
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-capacity-'));
-		const uri = vscode.Uri.file(path.join(dir, 'capacity.arxml'));
-		const realDocument = bytes <= EXTENSION_HOST_DOCUMENT_LIMIT_BYTES;
-		if (realDocument) {
-			fs.writeFileSync(uri.fsPath, text);
-		}
-		const documentSource = realDocument ? 'text-document' : 'synthetic';
-		const config = vscode.workspace.getConfiguration('arxmlScope.ecuc');
-		let engine: CoreEngine | undefined;
-		const baselineRss = process.memoryUsage().rss;
-		let peakRss = baselineRss;
-		const sampler = setInterval(() => {
-			peakRss = Math.max(peakRss, process.memoryUsage().rss);
-		}, 25);
-
-		const realShowWarning = vscode.window.showWarningMessage;
-		try {
-			// The measurement drives the editor path, not the warning. Keep the limit at
-			// the platform ceiling and answer the modal with Open Anyway for larger sizes.
-			await config.update('largeFileLimitMB', 50, vscode.ConfigurationTarget.Workspace);
-			(vscode.window as unknown as { showWarningMessage: typeof vscode.window.showWarningMessage }).showWarningMessage =
-				(async () => 'Open Anyway') as typeof vscode.window.showWarningMessage;
-			engine = await resolveEngine(repoRoot);
-			const provider = new EcucEditorProvider(undefined, vscode.Uri.file(repoRoot), undefined, engine);
-			const document = realDocument
-				? await vscode.workspace.openTextDocument(uri)
-				: syntheticDocument(uri, text);
-			const messages: MeasuredMessage[] = [];
-			const stub = stubPanel(messages);
-
-			const openStart = Date.now();
-			provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
-			const readyAt = Date.now();
-			await stub.send({ type: 'ready' });
-
-			await waitFor('the first rows', () => documents(messages).length >= 1, 120_000);
-			// The engine opens concurrently and pushes its own rows. Give it time for
-			// the large document, then settle on a short quiet window.
-			await waitFor('the second row post', () => documents(messages).length >= 2, 180_000);
-			let lastCount = -1;
-			let quietSince = Date.now();
-			while (Date.now() - quietSince < 2_000) {
-				if (messages.length !== lastCount) {
-					lastCount = messages.length;
-					quietSince = Date.now();
-				}
-				await sleep(50);
-			}
-			const docs = documents(messages);
-			const first = docs[0];
-			const last = docs[docs.length - 1];
-			const firstRows = first.document?.rows?.length ?? 0;
-
-			// One edit round trip: an accepted edit is answered by the engine or by a
-			// full rescan, whichever path the session takes. A synthetic document has
-			// no real text buffer, so the round trip is only measured on the real path.
-			let editRoundTripMs: number | undefined;
-			if (realDocument) {
-				const messageCount = messages.length;
-				const edit = new vscode.WorkspaceEdit();
-				edit.insert(document.uri, new vscode.Position(0, 0), ' ');
-				const editStart = Date.now();
-				await vscode.workspace.applyEdit(edit);
-				await waitFor('the edit reply', () => messages.length > messageCount, 120_000);
-				editRoundTripMs = Date.now() - editStart;
-			}
-
-			const health = await engine.health?.();
-			console.log(
-				`CAPACITY-MEASURE ${JSON.stringify({
-					targetMiB,
-					moduleCount,
-					actualMiB: Number(actualMiB.toFixed(1)),
-					bytes,
-					documentSource,
-					firstRows,
-					rowPosts: docs.length,
-					firstPaintMs: first.at - openStart,
-					rowsSettledMs: last.at - readyAt,
-					editRoundTripMs,
-					rssBaselineMiB: Number((baselineRss / MiB).toFixed(1)),
-					rssPeakMiB: Number((peakRss / MiB).toFixed(1)),
-					rssAfterMiB: Number((process.memoryUsage().rss / MiB).toFixed(1)),
-					engineMemoryMiB: health?.memoryBytes === undefined ? undefined : Number((health.memoryBytes / MiB).toFixed(1)),
-				})}`
-			);
-			assert.ok(firstRows > 0, 'the provider rendered rows');
-		} finally {
-			clearInterval(sampler);
-			(vscode.window as unknown as { showWarningMessage: typeof vscode.window.showWarningMessage }).showWarningMessage = realShowWarning;
-			await config.update('largeFileLimitMB', undefined, vscode.ConfigurationTarget.Workspace);
-			engine?.dispose();
-			fs.rmSync(dir, { recursive: true, force: true });
-		}
+		const report = await runCapacity(targetMiB);
+		console.log(`CAPACITY-MEASURE ${JSON.stringify(report)}`);
+		assert.ok(Number(report.firstRows) > 0, 'the provider rendered rows');
 	});
 });

@@ -150,9 +150,13 @@ function containerBlock(
 }
 
 /** Builds the synthetic ECUC-Values ARXML for one side of the comparison. */
+function scaleValue(value: number | undefined, fallback: number): number {
+	return value ?? fallback;
+}
+
 export function buildEcucArxml(side: FixtureSide, scale: EcucFixtureScale = {}): string {
-	const moduleCount = scale.moduleCount ?? MODULE_COUNT;
-	const containersPerModule = scale.containersPerModule ?? CONTAINERS_PER_MODULE;
+	const moduleCount = scaleValue(scale.moduleCount, MODULE_COUNT);
+	const containersPerModule = scaleValue(scale.containersPerModule, CONTAINERS_PER_MODULE);
 	const lines = arxmlPreamble(indent);
 	for (let module = 0; module < moduleCount; module++) {
 		lines.push(`${indent(4)}<ECUC-MODULE-CONFIGURATION-VALUES>`);

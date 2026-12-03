@@ -438,7 +438,7 @@ ${elements}
 		const panel = panelSource();
 		assert.match(
 			panel,
-			/diffDecisionFor\(\s*Buffer\.byteLength\(sides\.left\.getText\(\), 'utf8'\),\s*Buffer\.byteLength\(sides\.right\.getText\(\), 'utf8'\)\s*\)/,
+			/diffDecisionFor\(\s*Buffer\.byteLength\(left\.getText\(\), 'utf8'\),\s*Buffer\.byteLength\(right\.getText\(\), 'utf8'\)\s*\)/,
 			'the diff measures both sides with its own policy'
 		);
 		assert.match(
@@ -448,7 +448,7 @@ ${elements}
 		);
 		assert.match(
 			panel,
-			/if \(choice !== 'Open Anyway'\) \{\s*return false;\s*\}/,
+			/return choice === 'Open Anyway';/,
 			'only Open Anyway continues to the diff'
 		);
 		assert.ok(!panel.includes('openWith'), 'the diff never opens the text editor automatically');

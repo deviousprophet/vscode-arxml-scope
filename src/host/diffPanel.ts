@@ -235,6 +235,47 @@ export class DiffPanel {
 		};
 	}
 
+	/** Warns once for a large diff pair; true when the user chose Open Anyway. */
+	private static async confirmDiffSize(
+		left: vscode.TextDocument,
+		right: vscode.TextDocument
+	): Promise<boolean> {
+	const sizeWarning = diffDecisionFor(
+		Buffer.byteLength(left.getText(), 'utf8'),
+		Buffer.byteLength(right.getText(), 'utf8')
+	);
+	if (!sizeWarning.warning) {
+		return true;
+	}
+	const choice = await vscode.window.showWarningMessage(
+		sizeWarning.message,
+		{
+			modal: true,
+			detail:
+				'Open Anyway continues with the semantic diff. Nothing else opens automatically; validation and indexing keep their own limits.'
+		},
+		'Open Anyway',
+		'Cancel'
+	);
+	return choice === 'Open Anyway';
+}
+
+	private static async readDiffSides(
+		leftUri: vscode.Uri,
+		rightUri: vscode.Uri
+	): Promise<{ left: vscode.TextDocument; right: vscode.TextDocument } | undefined> {
+	const sides = await readBoth(leftUri, rightUri);
+	if (sides === undefined) {
+		return undefined;
+	}
+	const reason = firstGateReason(sides.left, leftUri, sides.right, rightUri);
+	if (reason) {
+		void vscode.window.showWarningMessage(reason);
+		return undefined;
+	}
+	return sides;
+}
+
 	/**
 	 * Reads and validates both sides, then opens the read-only diff panel.
 	 * Returns false (with one warning and no panel) when either side is refused.
@@ -246,37 +287,16 @@ export class DiffPanel {
 		engine: CoreEngine,
 		options: DiffPanelOptions = {}
 	): Promise<boolean> {
-		const sides = await readBoth(leftUri, rightUri);
+		const sides = await DiffPanel.readDiffSides(leftUri, rightUri);
 		if (sides === undefined) {
-			return false;
-		}
-		const reason = firstGateReason(sides.left, leftUri, sides.right, rightUri);
-		if (reason) {
-			void vscode.window.showWarningMessage(reason);
 			return false;
 		}
 
 		// Diff size is its own open-time decision. It warns once, above its own
 		// per-side limit, and `Open Anyway` always continues. Cancel closes nothing
 		// automatically, including the text editor.
-		const sizeWarning = diffDecisionFor(
-			Buffer.byteLength(sides.left.getText(), 'utf8'),
-			Buffer.byteLength(sides.right.getText(), 'utf8')
-		);
-		if (sizeWarning.warning) {
-			const choice = await vscode.window.showWarningMessage(
-				sizeWarning.message,
-				{
-					modal: true,
-					detail:
-						'Open Anyway continues with the semantic diff. Nothing else opens automatically; validation and indexing keep their own limits.',
-				},
-				'Open Anyway',
-				'Cancel'
-			);
-			if (choice !== 'Open Anyway') {
-				return false;
-			}
+		if (!(await DiffPanel.confirmDiffSize(sides.left, sides.right))) {
+			return false;
 		}
 
 		const { leftLabel, rightLabel } = DiffPanel.paneLabels(leftUri, rightUri, options);

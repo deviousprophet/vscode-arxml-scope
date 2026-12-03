@@ -21,16 +21,29 @@ function setText(id: string, value: string): void {
 	}
 }
 
+function hasNoticeShape(
+	candidate: Partial<LargeFileNoticeContent>
+): candidate is LargeFileNoticeContent {
+	return (
+		candidate.type === 'largeFileNotice' &&
+		typeof candidate.name === 'string' &&
+		typeof candidate.sizeMiB === 'string'
+	);
+}
+
+function hasNoticeLimit(candidate: Partial<LargeFileNoticeContent>): boolean {
+	return (
+		typeof candidate.limitMiB === 'string' &&
+		(candidate.warning === 'large' || candidate.warning === 'hard')
+	);
+}
+
 function isNoticeContent(message: unknown): message is LargeFileNoticeContent {
 	const candidate = message as Partial<LargeFileNoticeContent> | null | undefined;
-	return (
-		candidate?.type === 'largeFileNotice' &&
-		typeof candidate.name === 'string' &&
-		typeof candidate.sizeMiB === 'string' &&
-		typeof candidate.limitMiB === 'string' &&
-		(candidate.warning === 'large' || candidate.warning === 'hard') &&
-		typeof candidate.message === 'string'
-	);
+	if (!candidate) {
+		return false;
+	}
+	return hasNoticeShape(candidate) && hasNoticeLimit(candidate) && typeof candidate.message === 'string';
 }
 
 export function showNotice(content: LargeFileNoticeContent): void {

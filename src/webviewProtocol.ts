@@ -41,7 +41,7 @@ export interface MonacoSettings {
 }
 
 /** The row document the page installs: initial load and every re-scan. */
-export interface EditorDocumentPayload {
+interface EditorDocumentPayload {
 	rows: EcucRow[];
 	selectedId?: string;
 	header?: EditorDocumentHeader;
@@ -142,11 +142,6 @@ export interface LargeFileNoticeContent {
 	warning: 'large' | 'hard';
 	message: string;
 }
-
-/** The notice page's two explicit choices and its ready signal. */
-export type LargeFileNoticeWebviewToProvider =
-	| { type: 'ready' }
-	| { type: 'largeFileNoticeAction'; action: 'open' | 'text' };
 
 /** The schema/packages payload for one model. One owner for both host paths. */
 export function documentHeader(model: EcucDocumentModel): EditorDocumentHeader {
