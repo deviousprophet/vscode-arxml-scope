@@ -705,6 +705,20 @@ function sideHasChildren(document: DiffDocument, index: number, side: DocumentSi
 	return false;
 }
 
+/**
+ * A paired container whose two sides disagree about having children keeps the
+ * block shape on both sides. Otherwise the empty side collapses to `Header { }`
+ * and Monaco paints the parent header as the added/removed line while the
+ * identical child text aligns across parents.
+ */
+function pairedBlock(document: DiffDocument, index: number): boolean {
+	const row = document.rows[index];
+	if (row.kind !== 'container' || row.left === undefined || row.right === undefined) {
+		return false;
+	}
+	return sideHasChildren(document, index, 'left') !== sideHasChildren(document, index, 'right');
+}
+
 function emitSideLine(
 	side: DiffSide,
 	text: string,
@@ -744,9 +758,13 @@ function appendSideCell(build: DiffBuild, row: DiffRow, sideName: DocumentSide, 
 	emitSideLine(build[sideName], line.text, row.key, line.searchSpans);
 }
 
-function openSideBlock(build: DiffBuild, row: DiffRow, sideName: DocumentSide): number | undefined {
+function shouldOpenBlock(hasChildren: boolean, forceBlock: boolean): boolean {
+	return hasChildren || forceBlock;
+}
+
+function openSideBlock(build: DiffBuild, row: DiffRow, sideName: DocumentSide, forceBlock: boolean): number | undefined {
 	const cell = sideCell(row, sideName);
-	if (cell === undefined || !sideHasChildren(build.document, build.at - 1, sideName)) {
+	if (cell === undefined || !shouldOpenBlock(sideHasChildren(build.document, build.at - 1, sideName), forceBlock)) {
 		return undefined;
 	}
 	const startLine = build[sideName].rowLine.get(row.key);
@@ -766,13 +784,13 @@ function closeSideBlock(build: DiffBuild, row: DiffRow, sideName: DocumentSide, 
 	appendSideFolding(side.folding, sideCell(row, sideName), startLine, side.text.length);
 }
 
-function walkSideRow(build: DiffBuild, row: DiffRow, index: number, sideName: DocumentSide): void {
+function walkSideRow(build: DiffBuild, row: DiffRow, index: number, sideName: DocumentSide, forceBlock: boolean): void {
 	if (sideCell(row, sideName) === undefined) {
 		return;
 	}
 	appendSideModuleGap(build, row, sideName);
 	appendSideComments(build, row, sideName);
-	appendSideCell(build, row, sideName, sideHasChildren(build.document, index, sideName));
+	appendSideCell(build, row, sideName, sideHasChildren(build.document, index, sideName) || forceBlock);
 	build[sideName].rowLine.set(row.key, build[sideName].text.length);
 }
 
@@ -789,13 +807,14 @@ function walkChildren(build: DiffBuild, row: DiffRow): void {
 function walkDiffRow(build: DiffBuild): void {
 	const index = build.at;
 	const row = build.document.rows[index];
+	const forceBlock = pairedBlock(build.document, index);
 	build.at += 1;
 	for (const sideName of ['left', 'right'] as const) {
-		walkSideRow(build, row, index, sideName);
+		walkSideRow(build, row, index, sideName, forceBlock);
 	}
 	const starts = {
-		left: openSideBlock(build, row, 'left'),
-		right: openSideBlock(build, row, 'right')
+		left: openSideBlock(build, row, 'left', forceBlock),
+		right: openSideBlock(build, row, 'right', forceBlock)
 	};
 	walkChildren(build, row);
 	closeSideBlock(build, row, 'left', starts.left);

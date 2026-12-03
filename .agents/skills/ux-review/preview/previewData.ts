@@ -5,6 +5,7 @@
  * documents with the real scanner, row builder and diff builder, renders the
  * production shell, and inlines the protocol payload. No page code is forked.
  */
+import { readFileSync } from 'node:fs';
 import { diffShell, editorShell } from '../../../../src/host/webviewShell';
 import { scanEcucValues } from '../../../../src/core/ecuc/scanner';
 import { buildRows } from '../../../../src/core/ecuc/renderRows';
@@ -26,6 +27,7 @@ export interface PreviewState extends PreviewStateFields {
 export const STATES: PreviewState[] = [
 	{ name: 'diff-off', page: 'diff', width: 1400, height: 900, sash: true },
 	{ name: 'diff-adjacent', page: 'diff', width: 1400, height: 900, merge: true },
+	{ name: 'diff-emptied-parent', page: 'diff', width: 1400, height: 900, merge: true },
 	{ name: 'diff-collapsed', page: 'diff', width: 1400, height: 900, merge: true, foldLabel: 'Items "Items"' },
 	{ name: 'diff-collapsed-onesided', page: 'diff', width: 1400, height: 900, foldLabel: 'Items "Items"' },
 	{ name: 'diff-collapse-all', page: 'diff', width: 1400, height: 900, collapseAll: true },
@@ -298,6 +300,22 @@ function adjacentDocument(side: 'left' | 'right'): string {
 }
 
 /** Adjacent sibling containers with a changed first value and a left-only middle container. */
+/** The sampled parent becoming empty: ParentA loses Moved to ParentB. */
+function emptiedParentPair(): DiffDocument {
+	const left = rowsOf(readFileSync('src/test/fixtures/semantic/emptied-parent.left.arxml', 'utf8'));
+	const right = rowsOf(readFileSync('src/test/fixtures/semantic/emptied-parent.right.arxml', 'utf8'));
+	return buildDiffDocument(
+		{ name: 'left.arxml', path: '/preview/left.arxml' },
+		{ name: 'right.arxml', path: '/preview/right.arxml' },
+		left.rows,
+		right.rows,
+		left.rangeOf,
+		right.rangeOf,
+		undefined,
+		{ semanticMatching: true }
+	);
+}
+
 function adjacentPair(): DiffDocument {
 	const leftSide = rowsOf(adjacentDocument('left'));
 	const rightSide = rowsOf(adjacentDocument('right'));
@@ -509,6 +527,9 @@ function diffFixtureFor(state: PreviewState): DiffDocument {
 	}
 	if (state.name === 'diff-adjacent') {
 		return adjacentPair();
+	}
+	if (state.name === 'diff-emptied-parent') {
+		return emptiedParentPair();
 	}
 	if (state.name === 'diff-collapse-all') {
 		return removedPair();

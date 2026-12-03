@@ -57,6 +57,7 @@ src/test/webview/diffCodeParity.test.ts
 |---|---|
 | One-sided hunk | Both copy actions are rendered; the missing side uses Monaco's diagonal gap |
 | Sibling container change | The hunk stops at the changed node's last line; the next container's header is never part of it |
+| Emptied paired container | The header and braces stay context; the empty side keeps a block and the removed/added child content is painted inside it |
 | Merge off | `.gutterItem` hidden with `visibility`, `.gutter`/`.monaco-sash` still mounted |
 | Swap | Title labels and model pairs flip; horizontal offsets reset; sash ratio and vertical position stay |
 | Change-only view | `hideUnchangedRegions` owns the collapsed runs; no custom body rows |

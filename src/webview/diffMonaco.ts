@@ -27,6 +27,7 @@ import {
 } from './monaco/synthetic';
 import { defineEcucTheme, ensureMonacoEnvironment, monaco, setModelFolding } from './monaco/setup';
 import { installDiffGutterActions, type DiffGutterContext, type DiffGutterDirection, type DiffGutterMapping, type DiffGutterRange } from './monaco/diffGutterActions';
+import { semanticLineRanges } from './monaco/semanticDiff';
 import { labelIsDirty, saveTargetSide } from './monaco/diffSave';
 import { firstKeyInRange, rangeHasSource, type DiffSide } from './monaco/diffBody';
 import { installGutterAvailability } from './monaco/diffGutterAvailability';
@@ -100,7 +101,7 @@ let lastReceivingSide: DiffSide | undefined;
 let pendingCopyTimer: ReturnType<typeof setTimeout> | undefined;
 /** The decoration ids per synthetic model, so a refresh replaces its own set. */
 const copyDecorationIds = new WeakMap<monaco.editor.ITextModel, string[]>();
-
+const semanticDecorationIds = new WeakMap<monaco.editor.ITextModel, string[]>();
 if (typeof window !== 'undefined') {
 	window.addEventListener('message', function (event) {
 		const message = event.data as DiffProviderToWebview;
@@ -651,10 +652,44 @@ function applyCopyDecorations(side: DiffSide): void {
 	copyDecorationIds.set(model, model.deltaDecorations(ids, copyDecorationsFor(side)));
 }
 
-/** Repaints the copied-dirty and pending markers on both sides. */
+/**
+ * Paint one-sided subtrees from the semantic status, not only from Monaco's line
+ * alignment. Identical text under two different parents can align as unchanged;
+ * these classes keep the removed/added block on its own side.
+ */
+function syntheticFor(side: DiffSide): SyntheticDocument | undefined {
+	return side === 'left' ? aligned?.left : aligned?.right;
+}
+
+function semanticDecorationsFor(side: DiffSide): monaco.editor.IModelDeltaDecoration[] {
+	const document = documentModel;
+	const synthetic = syntheticFor(side);
+	if (document === undefined) {
+		return [];
+	}
+	if (synthetic === undefined) {
+		return [];
+	}
+	return semanticLineRanges(side, document.rows, synthetic.rowLine, synthetic.foldingRanges).map((range) => ({
+		range: new monaco.Range(range.startLine, 1, range.endLine, 1),
+		options: { isWholeLine: true, className: range.className, zIndex: 3 }
+	}));
+}
+
+function applySemanticDecorations(side: DiffSide): void {
+	const model = modelForSide(side);
+	if (model === undefined) {
+		return;
+	}
+	const ids = semanticDecorationIds.get(model) ?? [];
+	semanticDecorationIds.set(model, model.deltaDecorations(ids, semanticDecorationsFor(side)));
+}
+
+/** Repaints the copied-dirty, pending and semantic-status markers on both sides. */
 function refreshCopyDecorations(): void {
 	for (const side of ['left', 'right'] as const) {
 		applyCopyDecorations(side);
+		applySemanticDecorations(side);
 	}
 }
 

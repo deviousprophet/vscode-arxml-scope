@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changing a system condition again visibly dims the affected container and its descendants in the editor
 - Committed condition values and the `unknown` state share one aligned value column in the Conditions panel
 - Diff hunks no longer run from one container's closing brace into the next container's header; each hunk stops at its own node
+- A paired container that becomes empty keeps its header in context; the removed content is painted inside the container
 
 ## [0.14.1] - 2026-12-02
 
