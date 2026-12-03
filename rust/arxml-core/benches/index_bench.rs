@@ -322,8 +322,7 @@ fn run(shape: &Shape) {
 
     let reference = index
         .file("mem://module0.arxml")
-        .and_then(|file| file.references.first())
-        .cloned()
+        .and_then(|file| file.references.first().cloned())
         .expect("fixture reference is indexed");
     let resolve_ms = bench_ms(shape.query_iterations, || {
         black_box(index.resolve_reference(&reference));

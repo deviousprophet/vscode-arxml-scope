@@ -13,6 +13,7 @@ pub mod encoding;
 pub mod glob;
 pub mod model;
 pub mod rebuild_guard;
+mod store;
 pub mod stream;
 pub mod workspace;
 
@@ -25,7 +26,7 @@ pub use encoding::{decode, decode_with, detect_encoding, DetectedEncoding};
 pub use glob::{compile_excludes, ExcludeMatcher};
 pub use model::{FileIndex, IndexDefinition, IndexElement, IndexReference, IndexStats};
 pub use rebuild_guard::RebuildGuard;
-pub use stream::{XmlEvent, XmlStreamParser};
+pub use stream::{Name, XmlEvent, XmlStreamParser};
 pub use workspace::{
     DefinitionUser, ElementRefusal, ElementResolution, ReferenceRefusal, ReferenceResolution,
     WorkspaceIndex,

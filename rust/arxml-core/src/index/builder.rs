@@ -4,12 +4,10 @@
 //! events and builds one `FileIndex` for a file. The TypeScript builder stays
 //! the oracle: every output field, offset, hash and path rule here mirrors it.
 
-use std::collections::BTreeMap;
-
 use crate::ecuc::text::{decode_xml, schema_release_from, Range};
 
 use super::model::{FileIndex, IndexDefinition, IndexElement, IndexReference};
-use super::stream::{XmlEvent, XmlStreamParser};
+use super::stream::{Name, XmlEvent, XmlStreamParser};
 
 const MODULE_VALUES: &str = "ECUC-MODULE-CONFIGURATION-VALUES";
 const CONTAINER_VALUE: &str = "ECUC-CONTAINER-VALUE";
@@ -52,14 +50,47 @@ fn hash_text(hash: u32, text: &str) -> u32 {
     value
 }
 
-/// Sorted attributes, `UUID` excluded: split copies differ only by UUID.
-fn attribute_signature(attrs: &BTreeMap<String, String>) -> String {
-    attrs
-        .iter()
-        .filter(|(key, _)| key.as_str() != "UUID")
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>()
-        .join("\u{1}")
+fn hash_unit(hash: u32, unit: u16) -> u32 {
+    (hash ^ u32::from(unit)).wrapping_mul(FNV_PRIME)
+}
+
+/// Folds text through the same whitespace normalization as `normalize_space`
+/// without building the normalized string.
+fn hash_normalized_space(mut hash: u32, text: &str) -> u32 {
+    let mut pending_space = false;
+    for character in text.chars() {
+        if character.is_whitespace() {
+            if !pending_space {
+                hash = hash_text(hash, " ");
+                pending_space = true;
+            }
+        } else {
+            let mut units = [0u16; 2];
+            for unit in character.encode_utf16(&mut units) {
+                hash = hash_unit(hash, *unit);
+            }
+            pending_space = false;
+        }
+    }
+    hash
+}
+
+fn hash_base36(hash: u32, mut value: u32) -> u32 {
+    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    if value == 0 {
+        return hash_text(hash, "0");
+    }
+    let mut digits = [0u8; 7];
+    let mut at = digits.len();
+    while value > 0 {
+        at -= 1;
+        digits[at] = DIGITS[(value % 36) as usize];
+        value /= 36;
+    }
+    hash_text(
+        hash,
+        std::str::from_utf8(&digits[at..]).expect("base36 digits are ASCII"),
+    )
 }
 
 fn normalize_space(text: &str) -> String {
@@ -83,19 +114,6 @@ fn parse_true(text: &str) -> bool {
     text.eq_ignore_ascii_case("true")
 }
 
-fn base36(mut value: u32) -> String {
-    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    if value == 0 {
-        return "0".to_string();
-    }
-    let mut digits = Vec::new();
-    while value > 0 {
-        digits.push(DIGITS[(value % 36) as usize] as char);
-        value /= 36;
-    }
-    digits.iter().rev().collect()
-}
-
 #[derive(Clone, Debug, Default)]
 struct DefinitionFields {
     description: Option<String>,
@@ -116,11 +134,11 @@ struct DefinitionFields {
 
 #[derive(Clone, Debug)]
 struct Frame {
-    name: String,
+    name: Name,
     start: usize,
     text: String,
     hash: u32,
-    attrs: Option<BTreeMap<String, String>>,
+    attrs: Option<Vec<(String, String)>>,
     short_name: Option<String>,
     definition_ref: Option<String>,
     definition_dest: Option<String>,
@@ -132,6 +150,8 @@ struct Frame {
     target_dest: Option<String>,
     context_paths: Vec<String>,
     value: Option<String>,
+    /// Cache of this frame's AR path, shared by nested elements.
+    resolved_path: Option<String>,
 }
 
 /// Builds one `FileIndex` from chunk writes or one complete string.
@@ -189,9 +209,9 @@ impl FileIndexBuilder {
                 attrs,
                 offset,
             } => {
-                let frame = new_frame(&name, &attrs, offset);
-                self.stack.push(frame);
                 self.record_document_attributes(&name, &attrs);
+                let frame = new_frame(name, &attrs, offset);
+                self.stack.push(frame);
             }
             XmlEvent::Close { name, offset } => self.close(&name, offset),
             XmlEvent::Text { text, .. } => {
@@ -249,14 +269,21 @@ impl FileIndexBuilder {
 
     /// Decodes a text tag's body, folds it into the parent hash and attaches it.
     fn finish_text_frame(&mut self, frame: Frame) {
-        let text = decode_xml(&frame.text).trim().to_string();
+        let decoded = if frame.text.contains('&') {
+            std::borrow::Cow::Owned(decode_xml(&frame.text))
+        } else {
+            std::borrow::Cow::Borrowed(frame.text.as_str())
+        };
+        let text = decoded.trim();
         if let Some(parent) = self.stack.last_mut() {
             if frame.name != "UUID" {
-                let folded = format!("\u{1}{}={}", frame.name, normalize_space(&text));
-                parent.hash = hash_text(parent.hash, &folded);
+                parent.hash = hash_text(parent.hash, "\u{1}");
+                parent.hash = hash_text(parent.hash, &frame.name);
+                parent.hash = hash_text(parent.hash, "=");
+                parent.hash = hash_normalized_space(parent.hash, text);
             }
         }
-        self.attach_text(&frame, &text);
+        self.attach_text(&frame, text);
     }
 
     fn record_frame(&mut self, frame: &Frame, range: Range) {
@@ -285,8 +312,7 @@ impl FileIndexBuilder {
 
     fn record_package(&mut self, frame: &Frame) {
         let packages = self.package_chain(&self.stack);
-        let mut parts: Vec<Option<&str>> =
-            packages.iter().map(|name| Some(name.as_str())).collect();
+        let mut parts: Vec<Option<&str>> = packages.iter().copied().map(Some).collect();
         parts.push(frame.short_name.as_deref());
         if let Some(path) = join_path(&parts) {
             if !self.file.packages.contains(&path) {
@@ -339,7 +365,7 @@ impl FileIndexBuilder {
     }
 
     fn push_parameter_value(&mut self, frame: &Frame, range: Range) {
-        let source_path = self.container_path(&self.stack);
+        let source_path = self.container_path();
         let mut element = IndexElement {
             kind: "parameter".to_string(),
             path: None,
@@ -369,7 +395,7 @@ impl FileIndexBuilder {
     }
 
     fn push_reference_value(&mut self, frame: &Frame, range: Range) {
-        let source_path = self.container_path(&self.stack);
+        let source_path = self.container_path();
         let mut reference = IndexReference {
             kind: "reference".to_string(),
             definition_ref: frame.definition_ref.clone(),
@@ -410,7 +436,7 @@ impl FileIndexBuilder {
         };
         self.file.definitions.push(IndexDefinition {
             path,
-            kind: frame.name.clone(),
+            kind: frame.name.as_str().to_string(),
             short_name,
             description: fields.description,
             default_value: fields.default_value,
@@ -435,8 +461,7 @@ impl FileIndexBuilder {
     fn path_for(&self, frame: &Frame, ancestors: &[Frame]) -> Option<String> {
         let packages = self.package_chain(ancestors);
         if frame.name == MODULE_VALUES {
-            let mut parts: Vec<Option<&str>> =
-                packages.iter().map(|name| Some(name.as_str())).collect();
+            let mut parts: Vec<Option<&str>> = packages.iter().copied().map(Some).collect();
             parts.push(frame.short_name.as_deref());
             return join_path(&parts);
         }
@@ -448,8 +473,7 @@ impl FileIndexBuilder {
             .filter(|candidate| candidate.name == CONTAINER_VALUE)
             .filter_map(|candidate| candidate.short_name.as_deref())
             .filter(|name| !name.is_empty());
-        let mut parts: Vec<Option<&str>> =
-            packages.iter().map(|name| Some(name.as_str())).collect();
+        let mut parts: Vec<Option<&str>> = packages.iter().copied().map(Some).collect();
         parts.push(module);
         parts.extend(containers.map(Some));
         parts.push(frame.short_name.as_deref());
@@ -463,36 +487,46 @@ impl FileIndexBuilder {
             .filter(|candidate| candidate.name == MODULE_DEF || is_container_def(&candidate.name))
             .filter_map(|candidate| candidate.short_name.as_deref())
             .filter(|name| !name.is_empty());
-        let mut parts: Vec<Option<&str>> =
-            packages.iter().map(|name| Some(name.as_str())).collect();
+        let mut parts: Vec<Option<&str>> = packages.iter().copied().map(Some).collect();
         parts.extend(parents.map(Some));
         parts.push(frame.short_name.as_deref());
         join_path(&parts)
     }
 
-    fn container_path(&self, ancestors: &[Frame]) -> Option<String> {
-        if let Some(at) = self.nearest(ancestors, |candidate| candidate.name == CONTAINER_VALUE) {
-            return self.path_for(&ancestors[at], &ancestors[..at]);
+    fn container_path(&mut self) -> Option<String> {
+        let at = self
+            .stack
+            .iter()
+            .rposition(|candidate| candidate.name == CONTAINER_VALUE)
+            .or_else(|| {
+                self.stack
+                    .iter()
+                    .rposition(|candidate| candidate.name == MODULE_VALUES)
+            })?;
+        if let Some(path) = &self.stack[at].resolved_path {
+            return Some(path.clone());
         }
-        if let Some(at) = self.nearest(ancestors, |candidate| candidate.name == MODULE_VALUES) {
-            return self.path_for(&ancestors[at], &ancestors[..at]);
-        }
-        None
+        let path = {
+            let (ancestors, frames) = self.stack.split_at(at);
+            self.path_for(&frames[0], ancestors)
+        };
+        self.stack[at].resolved_path = path.clone();
+        path
     }
 
-    fn package_chain(&self, ancestors: &[Frame]) -> Vec<String> {
+    fn package_chain<'a>(&self, ancestors: &'a [Frame]) -> Vec<&'a str> {
         ancestors
             .iter()
             .filter(|candidate| candidate.name == "AR-PACKAGE")
-            .filter_map(|candidate| candidate.short_name.clone())
+            .filter_map(|candidate| candidate.short_name.as_deref())
             .filter(|name| !name.is_empty())
             .collect()
     }
 
     fn inherit_hash(&mut self, frame: &Frame) {
         if let Some(parent) = self.stack.last_mut() {
-            let folded = format!("\u{2}{}", base36(frame.hash));
-            parent.hash = hash_text(parent.hash, &folded);
+            parent.hash = hash_text(parent.hash, "\u{2}");
+            parent.hash = hash_base36(parent.hash, frame.hash);
         }
     }
 
@@ -536,8 +570,7 @@ impl FileIndexBuilder {
                     parent.target_dest = frame
                         .attrs
                         .as_ref()
-                        .and_then(|attrs| attrs.get("DEST"))
-                        .cloned();
+                        .and_then(|attrs| attribute(attrs, "DEST"));
                 }
             }
             "CONTEXT-ELEMENT-REF" => {
@@ -618,28 +651,40 @@ impl FileIndexBuilder {
     }
 }
 
-fn new_frame(name: &str, attrs: &[(String, String)], offset: usize) -> Frame {
-    let mut map = BTreeMap::new();
-    for (key, value) in attrs {
-        map.insert(key.clone(), value.clone());
+fn new_frame(name: Name, attrs: &[(String, String)], offset: usize) -> Frame {
+    let mut hash = hash_text(FNV_OFFSET, "<");
+    hash = hash_text(hash, &name);
+    if !attrs.is_empty() {
+        let mut ordered: Vec<&(String, String)> = attrs
+            .iter()
+            .filter(|(key, _)| key.as_str() != "UUID")
+            .collect();
+        ordered.sort_by(|left, right| left.0.cmp(&right.0));
+        for (index, (key, value)) in ordered.iter().enumerate() {
+            if index > 0 {
+                hash = hash_text(hash, "\u{1}");
+            }
+            hash = hash_text(hash, key);
+            hash = hash_text(hash, "=");
+            hash = hash_text(hash, value);
+        }
     }
-    let signature = attribute_signature(&map);
-    let hash = hash_text(hash_text(FNV_OFFSET, &format!("<{name}")), &signature);
-    let uuid = if can_own_uuid(name) {
-        map.get("UUID").cloned()
+    let uuid = if can_own_uuid(&name) {
+        attribute(attrs, "UUID")
+    } else {
+        None
+    };
+    let kept_attrs = if keeps_attributes(&name) {
+        Some(attrs.to_vec())
     } else {
         None
     };
     Frame {
-        name: name.to_string(),
+        name,
         start: offset,
         text: String::new(),
         hash,
-        attrs: if keeps_attributes(name) {
-            Some(map)
-        } else {
-            None
-        },
+        attrs: kept_attrs,
         short_name: None,
         definition_ref: None,
         definition_dest: None,
@@ -651,6 +696,7 @@ fn new_frame(name: &str, attrs: &[(String, String)], offset: usize) -> Frame {
         target_dest: None,
         context_paths: Vec::new(),
         value: None,
+        resolved_path: None,
     }
 }
 
@@ -667,9 +713,15 @@ fn dest_attribute(frame: &Frame) -> Option<String> {
     frame
         .attrs
         .as_ref()
-        .and_then(|attrs| attrs.get("DEST"))
+        .and_then(|attrs| attribute(attrs, "DEST"))
         .filter(|dest| !dest.is_empty())
-        .cloned()
+}
+
+fn attribute(attrs: &[(String, String)], name: &str) -> Option<String> {
+    attrs
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.clone())
 }
 
 fn with_element_path(element: &mut IndexElement, frame: &Frame, path: Option<String>) {

@@ -552,12 +552,7 @@ impl Engine {
     }
 
     fn workspace_file_list(&mut self, id: u64, out: &mut impl Write) -> Result<(), String> {
-        let files: Vec<&str> = self
-            .workspace
-            .file_list()
-            .into_iter()
-            .map(|file| file.uri.as_str())
-            .collect();
+        let files: Vec<&str> = self.workspace.file_list().into_iter().collect();
         write_json(out, id, &files)
     }
 

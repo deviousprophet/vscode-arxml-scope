@@ -15,6 +15,7 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
 use super::model::{FileIndex, IndexDefinition, IndexElement, IndexReference, IndexStats};
+use super::store::StoredFile;
 
 /// One element lookup that did not find a usable target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,17 +191,26 @@ impl<T> Default for PathLookup<T> {
     }
 }
 
+/// One reference in the reverse map: its file's insertion slot and its index in
+/// that file's reference list. Storing the pair keeps the map small; the value
+/// is materialised only when the caller asks for references.
+#[derive(Clone, Copy)]
+struct ReferenceSlot {
+    file: u32,
+    index: u32,
+}
+
 /// In-memory workspace index over every indexed file.
 pub struct WorkspaceIndex {
-    files: HashMap<String, Rc<FileIndex>>,
+    files: HashMap<String, StoredFile>,
     /// File insertion order; `fileList` and user/reference walks depend on it.
     order: Vec<String>,
-    elements: Option<PathLookup<IndexElement>>,
+    elements: Option<PathLookup<Rc<IndexElement>>>,
     definitions: Option<PathLookup<IndexDefinition>>,
     lookups_valid: bool,
     /// Bumped on every mutation so a cached reverse map can never outlive a change.
     generation: u64,
-    references_by_target: Option<HashMap<String, Vec<IndexReference>>>,
+    references_by_target: Option<HashMap<String, Vec<ReferenceSlot>>>,
     /// The generation the reverse map was built at.
     references_at: Option<u64>,
     reference_map_builds: usize,
@@ -229,19 +239,24 @@ impl WorkspaceIndex {
 
     /// Replaces one file's contribution.
     pub fn upsert(&mut self, file: FileIndex) {
-        let uri = file.uri.clone();
+        let next = StoredFile::from_file(file);
+        let uri = next.uri.clone();
         let previous = self.files.remove(&uri);
-        let incremental = self.can_update_incrementally(previous.as_deref(), &file);
-        self.drop_replaced_contribution(previous.as_deref(), incremental);
-
-        let next = Rc::new(file);
-        self.apply_lookup_delta(previous.as_deref(), Some(next.as_ref()));
+        let slot = self
+            .order
+            .iter()
+            .position(|item| item == &uri)
+            .map(|position| position as u32)
+            .unwrap_or(self.order.len() as u32);
+        let incremental = self.can_update_incrementally(previous.as_ref(), &next);
+        self.drop_replaced_contribution(previous.as_ref(), incremental);
+        self.apply_lookup_delta(previous.as_ref(), Some(&next));
+        self.install_next_contribution(&next, slot, incremental);
         let is_new = previous.is_none();
-        self.files.insert(uri.clone(), next.clone());
+        self.files.insert(uri.clone(), next);
         if is_new {
             self.order.push(uri);
         }
-        self.install_next_contribution(next.as_ref(), incremental);
         self.bump_generation(incremental);
     }
 
@@ -266,9 +281,10 @@ impl WorkspaceIndex {
         self.files.clear();
         self.order.clear();
         for file in files {
-            let uri = file.uri.clone();
+            let stored = StoredFile::from_file(file);
+            let uri = stored.uri.clone();
             let is_new = !self.files.contains_key(&uri);
-            self.files.insert(uri.clone(), Rc::new(file));
+            self.files.insert(uri.clone(), stored);
             if is_new {
                 self.order.push(uri);
             }
@@ -296,15 +312,15 @@ impl WorkspaceIndex {
         self.generation
     }
 
-    pub fn file(&self, uri: &str) -> Option<&FileIndex> {
-        self.files.get(uri).map(Rc::as_ref)
+    pub fn file(&self, uri: &str) -> Option<FileIndex> {
+        self.files.get(uri).map(StoredFile::materialize)
     }
 
     /// The indexed files in insertion order.
-    pub fn file_list(&self) -> Vec<&FileIndex> {
+    pub fn file_list(&self) -> Vec<&str> {
         self.order
             .iter()
-            .filter_map(|uri| self.files.get(uri).map(Rc::as_ref))
+            .filter_map(|uri| self.files.get(uri).map(|file| file.uri.as_str()))
             .collect()
     }
 
@@ -320,7 +336,7 @@ impl WorkspaceIndex {
             elements += file.elements.len();
             references += file.references.len();
             definitions += file.definitions.len();
-            packages.extend(file.packages.iter().cloned());
+            packages.extend(file.packages().iter().cloned());
         }
         let packages = packages.len();
         IndexStats {
@@ -336,6 +352,7 @@ impl WorkspaceIndex {
     pub fn element(&mut self, raw_path: &str) -> Option<&IndexElement> {
         self.ensure_lookups();
         resolve_unique(self.elements.as_ref().expect("lookups built"), raw_path)
+            .map(|element| element.as_ref())
     }
 
     /// Resolves a target path and checks the optional `DEST` kind.
@@ -361,11 +378,20 @@ impl WorkspaceIndex {
         let Some(key) = self.target_key(target) else {
             return Vec::new();
         };
-        let mut references = self
+        let mut references: Vec<IndexReference> = self
             .references_by_target
             .as_ref()
             .and_then(|map| map.get(&key))
-            .cloned()
+            .map(|slots| {
+                slots
+                    .iter()
+                    .filter_map(|slot| {
+                        let uri = self.order.get(slot.file as usize)?;
+                        let file = self.files.get(uri)?;
+                        file.references.get(slot.index as usize).cloned()
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         references.sort_by(compare_references);
         references
@@ -387,9 +413,9 @@ impl WorkspaceIndex {
             let Some(file) = self.files.get(uri) else {
                 continue;
             };
-            for element in &file.elements {
-                if let Some(reference) = &element.definition_ref {
-                    push_unique(&mut referenced, reference.clone());
+            for at in 0..file.elements.len() {
+                if let Some(reference) = file.elements.definition_ref(at) {
+                    push_unique(&mut referenced, reference);
                 }
             }
             for reference in &file.references {
@@ -414,9 +440,13 @@ impl WorkspaceIndex {
             let Some(file) = self.files.get(uri) else {
                 continue;
             };
-            for element in &file.elements {
-                if is_definition_user(element.definition_ref.as_deref(), &target_path, &canonical) {
-                    users.push(DefinitionUser::Element(element.clone()));
+            for at in 0..file.elements.len() {
+                if is_definition_user(
+                    file.elements.definition_ref(at).as_deref(),
+                    &target_path,
+                    &canonical,
+                ) {
+                    users.push(DefinitionUser::Element(file.elements.element(at)));
                 }
             }
             for reference in &file.references {
@@ -452,7 +482,7 @@ impl WorkspaceIndex {
             let Some(file) = self.files.get(uri) else {
                 continue;
             };
-            for path in &file.packages {
+            for path in file.packages() {
                 if let Some((_, list)) = sources.iter_mut().find(|(candidate, _)| candidate == path)
                 {
                     list.push(uri.clone());
@@ -465,23 +495,23 @@ impl WorkspaceIndex {
     }
 
     /// True when only this file's own contribution may be replaced.
-    fn can_update_incrementally(&self, previous: Option<&FileIndex>, next: &FileIndex) -> bool {
+    fn can_update_incrementally(&self, previous: Option<&StoredFile>, next: &StoredFile) -> bool {
         if !self.reference_map_current() {
             return false;
         }
         match previous {
             // A new file without targets cannot change any existing resolution.
-            None => target_shape(next).is_empty(),
+            None => target_shape(&next.path_view()).is_empty(),
             // Duplicates of one identity resolve through their range order, while
             // the stable key uses declaration order. Only canonical order on both
             // sides keeps those the same element after a shape-preserving update.
-            Some(previous) => keeps_canonical_order(previous, next),
+            Some(previous) => keeps_canonical_order(&previous.path_view(), &next.path_view()),
         }
     }
 
     /// True when removing the file cannot change another file's resolution.
-    fn can_remove_incrementally(&self, previous: &FileIndex) -> bool {
-        self.reference_map_current() && target_shape(previous).is_empty()
+    fn can_remove_incrementally(&self, previous: &StoredFile) -> bool {
+        self.reference_map_current() && target_shape(&previous.path_view()).is_empty()
     }
 
     /// The reverse map is current only while it matches the live lookups and generation.
@@ -493,7 +523,7 @@ impl WorkspaceIndex {
 
     /// Drops the old references before an incremental replacement, using the
     /// lookup state that produced them.
-    fn drop_replaced_contribution(&mut self, previous: Option<&FileIndex>, incremental: bool) {
+    fn drop_replaced_contribution(&mut self, previous: Option<&StoredFile>, incremental: bool) {
         if !incremental {
             return;
         }
@@ -503,9 +533,9 @@ impl WorkspaceIndex {
     }
 
     /// Adds the new references on the fast path, or invalidates the map otherwise.
-    fn install_next_contribution(&mut self, file: &FileIndex, incremental: bool) {
+    fn install_next_contribution(&mut self, file: &StoredFile, slot: u32, incremental: bool) {
         if incremental {
-            self.add_reference_contribution(file);
+            self.add_reference_contribution(file, slot);
             return;
         }
         self.invalidate_reference_map();
@@ -520,7 +550,28 @@ impl WorkspaceIndex {
     }
 
     /// Removes one file's references using the lookup state that produced them.
-    fn remove_reference_contribution(&mut self, file: &FileIndex) {
+    fn remove_reference_contribution(&mut self, file: &StoredFile) {
+        if self.references_by_target.is_none() {
+            return;
+        }
+        let slot = self
+            .order
+            .iter()
+            .position(|uri| uri == &file.uri)
+            .unwrap_or(0) as u32;
+        let entries = self.resolved_references(file, Some(file));
+        let Some(map) = self.references_by_target.as_mut() else {
+            return;
+        };
+        for (key, index) in entries {
+            if let Some(slots) = map.get_mut(&key) {
+                slots.retain(|item| !(item.file == slot && item.index == index));
+            }
+        }
+    }
+
+    /// Adds one file's references against the current lookup.
+    fn add_reference_contribution(&mut self, file: &StoredFile, slot: u32) {
         if self.references_by_target.is_none() {
             return;
         }
@@ -528,22 +579,10 @@ impl WorkspaceIndex {
         let Some(map) = self.references_by_target.as_mut() else {
             return;
         };
-        for (key, reference) in entries {
-            remove_entry(map, &key, &reference);
-        }
-    }
-
-    /// Adds one file's references against the current lookup.
-    fn add_reference_contribution(&mut self, file: &FileIndex) {
-        if self.references_by_target.is_none() {
-            return;
-        }
-        let entries = self.resolved_references(file, None);
-        let Some(map) = self.references_by_target.as_mut() else {
-            return;
-        };
-        for (key, reference) in entries {
-            map.entry(key).or_default().push(reference);
+        for (key, index) in entries {
+            map.entry(key)
+                .or_default()
+                .push(ReferenceSlot { file: slot, index });
         }
     }
 
@@ -551,36 +590,38 @@ impl WorkspaceIndex {
     /// A reference that no longer resolves is skipped, never guessed.
     fn resolved_references(
         &self,
-        file: &FileIndex,
-        fallback: Option<&FileIndex>,
-    ) -> Vec<(String, IndexReference)> {
+        file: &StoredFile,
+        fallback: Option<&StoredFile>,
+    ) -> Vec<(String, u32)> {
         let mut entries = Vec::new();
-        for reference in &file.references {
+        for (index, reference) in file.references.iter().enumerate() {
             let ReferenceResolution::Found { element, .. } =
                 self.resolve_reference_ready(reference)
             else {
                 continue;
             };
             if let Some(key) = self.key_for_target(&element, fallback) {
-                entries.push((key, reference.clone()));
+                entries.push((key, index as u32));
             }
         }
         entries
     }
 
     /// Applies one file delta to the live maps, or resets them after a failed build.
-    fn apply_lookup_delta(&mut self, previous: Option<&FileIndex>, next: Option<&FileIndex>) {
+    fn apply_lookup_delta(&mut self, previous: Option<&StoredFile>, next: Option<&StoredFile>) {
         if !self.lookups_ready() {
             return;
         }
         if let Some(file) = previous {
+            let items: Vec<Rc<IndexElement>> =
+                file.path_elements().into_iter().map(Rc::new).collect();
             if let (Some(elements), Some(definitions)) =
                 (self.elements.as_mut(), self.definitions.as_mut())
             {
                 update_lookup_items(
                     elements,
-                    &file.elements,
-                    |element| element.path.as_deref(),
+                    &items,
+                    |element: &Rc<IndexElement>| element.path.as_deref(),
                     false,
                 );
                 update_lookup_items(
@@ -592,13 +633,15 @@ impl WorkspaceIndex {
             }
         }
         if let Some(file) = next {
+            let items: Vec<Rc<IndexElement>> =
+                file.path_elements().into_iter().map(Rc::new).collect();
             if let (Some(elements), Some(definitions)) =
                 (self.elements.as_mut(), self.definitions.as_mut())
             {
                 update_lookup_items(
                     elements,
-                    &file.elements,
-                    |element| element.path.as_deref(),
+                    &items,
+                    |element: &Rc<IndexElement>| element.path.as_deref(),
                     true,
                 );
                 update_lookup_items(
@@ -637,7 +680,7 @@ impl WorkspaceIndex {
             let Some(file) = self.files.get(uri) else {
                 continue;
             };
-            elements.extend(file.elements.iter().cloned());
+            elements.extend(file.path_elements().into_iter().map(Rc::new));
             definitions.extend(file.definitions.iter().cloned());
         }
         self.elements = Some(build_lookup(elements, |element| element.path.as_deref()));
@@ -656,12 +699,12 @@ impl WorkspaceIndex {
 
     fn build_reference_map(&mut self) {
         self.ensure_lookups();
-        let mut map: HashMap<String, Vec<IndexReference>> = HashMap::new();
-        for uri in &self.order {
+        let mut map: HashMap<String, Vec<ReferenceSlot>> = HashMap::new();
+        for (slot, uri) in self.order.iter().enumerate() {
             let Some(file) = self.files.get(uri) else {
                 continue;
             };
-            for reference in &file.references {
+            for (index, reference) in file.references.iter().enumerate() {
                 let ReferenceResolution::Found { element, .. } =
                     self.resolve_reference_ready(reference)
                 else {
@@ -670,8 +713,15 @@ impl WorkspaceIndex {
                 let Some(key) = self.key_for_target(&element, None) else {
                     continue;
                 };
-                map.entry(key).or_default().push(reference.clone());
+                map.entry(key).or_default().push(ReferenceSlot {
+                    file: slot as u32,
+                    index: index as u32,
+                });
             }
+        }
+        map.shrink_to_fit();
+        for slots in map.values_mut() {
+            slots.shrink_to_fit();
         }
         self.references_by_target = Some(map);
         self.references_at = Some(self.generation);
@@ -693,14 +743,14 @@ impl WorkspaceIndex {
     fn key_for_target(
         &self,
         target: &IndexElement,
-        fallback: Option<&FileIndex>,
+        fallback: Option<&StoredFile>,
     ) -> Option<String> {
         target.path.as_ref()?;
         if let Some(file) = fallback.filter(|file| file.uri == target.file) {
-            return key_for_range_match(file, target);
+            return file.key_for_range_match(target);
         }
         let file = self.files.get(&target.file)?;
-        key_for_range_match(file, target)
+        file.key_for_range_match(target)
     }
 
     fn narrow_target(
@@ -723,10 +773,10 @@ impl WorkspaceIndex {
         let matching: Vec<IndexElement> = candidates
             .iter()
             .filter(|candidate| expected.is_none_or(|kind| candidate.kind == kind))
-            .cloned()
+            .map(|candidate| candidate.as_ref().clone())
             .collect();
         if matching.is_empty() {
-            let first = &candidates[0];
+            let first = candidates[0].as_ref();
             return ElementResolution::Refused {
                 reason: ElementRefusal::DestMismatch,
                 path: raw_path.to_string(),
@@ -864,23 +914,6 @@ fn update_lookup_items<T: Clone + PartialEq>(
     }
 }
 
-fn remove_entry(map: &mut HashMap<String, Vec<IndexReference>>, key: &str, item: &IndexReference) {
-    let Some(position) = map
-        .get(key)
-        .and_then(|list| list.iter().position(|candidate| candidate == item))
-    else {
-        return;
-    };
-    let empty = {
-        let list = map.get_mut(key).expect("list exists");
-        list.remove(position);
-        list.is_empty()
-    };
-    if empty {
-        map.remove(key);
-    }
-}
-
 fn resolve_detailed<'a, T>(lookup: &'a PathLookup<T>, raw_path: &str) -> Option<&'a Vec<T>> {
     let segments = split_path(raw_path);
     for start in 0..segments.len() {
@@ -905,39 +938,6 @@ fn split_path(path: &str) -> Vec<&str> {
         .split('/')
         .filter(|segment| !segment.is_empty())
         .collect()
-}
-
-/// The stable identity of one path-bearing element:
-/// `file \u0001 path \u0001 kind \u0001 ordinal`. The ordinal counts preceding
-/// path-bearing elements in the same file with the same path and kind.
-fn element_key(element: &IndexElement, ordinals: &mut HashMap<String, u32>) -> Option<String> {
-    let path = element.path.as_ref()?;
-    let identity = format!("{path}\u{1}{}", element.kind);
-    let ordinal = *ordinals.get(&identity).unwrap_or(&0);
-    ordinals.insert(identity.clone(), ordinal + 1);
-    Some(format!("{}\u{1}{identity}\u{1}{ordinal}", element.file))
-}
-
-/// The key of the indexed element at the target's own range, in declaration order.
-fn key_for_range_match(file: &FileIndex, target: &IndexElement) -> Option<String> {
-    let mut ordinals = HashMap::new();
-    for element in &file.elements {
-        let key = element_key(element, &mut ordinals);
-        if let Some(key) = key {
-            if same_target_identity(element, target) {
-                return Some(key);
-            }
-        }
-    }
-    None
-}
-
-/// Path, kind and range all agree, so the element is the one the host asked about.
-fn same_target_identity(element: &IndexElement, target: &IndexElement) -> bool {
-    element.path == target.path
-        && element.kind == target.kind
-        && element.range.start == target.range.start
-        && element.range.end == target.range.end
 }
 
 /// The ordered target-bearing sequence that the stable keys depend on.

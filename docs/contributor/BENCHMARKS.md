@@ -43,26 +43,29 @@ Node 26.13.1, rustc 1.97.1, `cargo bench` (`bench` profile, optimized), 3 Dec 20
 
 | Metric | Case | Release target | Measured | Status |
 |---|---|---:|---:|---|
-| Index build (parse + workspace + lookups) | small | — | 32.6 ms | ok |
-| Index build (parse + workspace + lookups) | large | ≤ 400 ms at 54 MiB | 2,151 ms (parse 1,967 ms, lookups 184 ms) | over target |
-| Retained index heap | small | — | 3.15 MiB | ok |
-| Retained index heap | large | ≤ 36 MiB | 164.12 MiB | over target |
-| Peak Rust heap during the run | large | — | 385.51 MiB | — |
-| Element hit / miss lookup | large | — | 0.0006 / 0.0012 ms | trend |
-| Definition lookup | large | — | 0.0005 ms | trend |
-| First reverse map build | large | — | 299.80 ms | trend |
-| Warm reverse lookup | large | — | 0.0008 ms | trend |
-| Reference resolution | large | — | 0.0014 ms | trend |
-| One-file save (rebuild + upsert) | large | — | 70.37 ms | trend |
+| Index build (parse + workspace + lookups) | small | — | 15.4 ms | ok |
+| Index build (parse + workspace + lookups) | large | ≤ 400 ms at 54 MiB | 881 ms (parse 773 ms, aggregate 97 ms, lookups 11 ms) | over target |
+| Retained index heap | small | — | 0.90 MiB | ok |
+| Retained index heap | large | ≤ 36 MiB | 30.19 MiB | ok |
+| Peak Rust heap during the run | large | — | 235.97 MiB | — |
+| Element hit / miss lookup | large | — | 0.0003 / 0.0006 ms | trend |
+| Definition lookup | large | — | 0.0003 ms | trend |
+| First reverse map build | large | — | 27.35 ms | trend |
+| Warm reverse lookup | large | — | 0.0007 ms | trend |
+| Reference resolution | large | — | 0.0015 ms | trend |
+| One-file save (rebuild + upsert) | large | — | 21.96 ms | trend |
 
-The small case measured 32.6 ms build, 3.15 MiB retained and 10.0 ms per save.
+The small case measured 15.4 ms build, 0.90 MiB retained and 4.1 ms per save.
 
-The large build and retained numbers miss the release targets from the feature
-plan. The parse dominates the build (2.0 s of 2.2 s), and the workspace keeps
-the `FileIndex` values plus cloned path-lookup entries for every element. This
-release records the numbers rather than changing index behaviour in B4; the
-in-process index remains the declared fallback, and closing this gap is required
-before that fallback can be removed.
+The retained heap now meets the release target: the workspace converts every
+`FileIndex` into one compact per-file element store (fixed-size rows, interned
+path components, a dense definition/value arena) and the path and reverse maps
+hold indices instead of cloned elements. Build time is still over target. Parse
+dominates it: roughly 520 ms tokenizer plus 250 ms builder for the 59.20 MiB
+fixture, with 97 ms of conversion and 11 ms of lookup construction. Closing the
+remaining gap needs the tokenizer and builder to hand the compact store
+allocation-light spans instead of the owned `IndexElement` tree; this release
+records the current profile rather than changing index behaviour further in B4.
 
 ## Native memory in engine status
 

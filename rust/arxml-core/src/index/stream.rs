@@ -24,17 +24,63 @@ const CDATA_CLOSE: &[u16] = &[b']' as u16, b']' as u16, b'>' as u16];
 const COMMENT_OPEN: &[u16] = &[b'<' as u16, b'!' as u16, b'-' as u16, b'-' as u16];
 const COMMENT_CLOSE: &[u16] = &[b'-' as u16, b'-' as u16, b'>' as u16];
 
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// An interned XML tag name. Cloning shares the text; comparisons with string
+/// literals stay allocation-free.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Name(Rc<str>);
+
+impl Name {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for Name {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for Name {
+    fn from(value: &str) -> Self {
+        Name(Rc::from(value))
+    }
+}
+
+impl PartialEq<&str> for Name {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<str> for Name {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl std::fmt::Display for Name {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 /// One stream event. The builder drains these after each chunk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum XmlEvent {
     /// An opening tag. `offset` is the `<`.
     Open {
-        name: String,
+        name: Name,
         attrs: Vec<(String, String)>,
         offset: usize,
     },
     /// A closing tag. `offset` is just past the `>` of `</…>`.
-    Close { name: String, offset: usize },
+    Close { name: Name, offset: usize },
     /// Character data between tags. Offsets bound the raw text.
     Text {
         text: String,
@@ -44,7 +90,8 @@ pub enum XmlEvent {
 }
 
 struct TagScan {
-    name: String,
+    name_start: usize,
+    name_end: usize,
     cursor: usize,
     closing: bool,
 }
@@ -64,6 +111,9 @@ pub struct XmlStreamParser {
     text_start: isize,
     text_end: isize,
     events: Vec<XmlEvent>,
+    /// Tag names are a small vocabulary repeated on every tag; sharing them
+    /// keeps one allocation per distinct name instead of one per event.
+    names: HashMap<u64, Name>,
 }
 
 impl XmlStreamParser {
@@ -75,6 +125,7 @@ impl XmlStreamParser {
             text_start: -1,
             text_end: -1,
             events: Vec::new(),
+            names: HashMap::new(),
         }
     }
 
@@ -151,6 +202,13 @@ impl XmlStreamParser {
         }
         if self.breaks_text_run(from) {
             self.flush_text();
+        }
+        if self.text_start < 0
+            && self.buffer[from..to]
+                .iter()
+                .all(|character| is_xml_whitespace(*character))
+        {
+            return;
         }
         self.append_text(from, to);
     }
@@ -250,33 +308,58 @@ impl XmlStreamParser {
             return -1;
         }
         let gt = gt as usize;
-        let raw = self.buffer[at..=gt].to_vec();
-        self.emit_tag(&raw, at, gt);
+        self.emit_tag(at, gt);
         (gt + 1) as isize
     }
 
-    fn emit_tag(&mut self, raw: &[u16], at: usize, gt: usize) {
-        let tag = scan_tag(raw);
-        if tag.name.is_empty() {
+    fn emit_tag(&mut self, at: usize, gt: usize) {
+        let tag = scan_tag(&self.buffer[at..gt + 1]);
+        if tag.name_end == tag.name_start {
             return;
         }
+        let raw = &self.buffer[at + tag.name_start..at + tag.name_end];
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for unit in raw {
+            hash ^= u64::from(*unit);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let name = match self.names.get(&hash) {
+            Some(name) => name.clone(),
+            None => {
+                let name = Name::from(String::from_utf16_lossy(raw).as_str());
+                self.names.insert(hash, name.clone());
+                name
+            }
+        };
+        let name = match strip_xml_prefix(name.as_str()) {
+            stripped if stripped.len() == name.len() => name,
+            stripped => Name::from(stripped),
+        };
         if tag.closing {
             self.events.push(XmlEvent::Close {
-                name: tag.name,
+                name,
                 offset: self.consumed + gt + 1,
             });
             return;
         }
-        let attrs = read_attributes(raw, tag.cursor);
-        self.events.push(XmlEvent::Open {
-            name: tag.name.clone(),
-            attrs,
-            offset: self.consumed + at,
-        });
-        if ends_with(raw, &[b'/' as u16, b'>' as u16]) {
+        let attrs = read_attributes(&self.buffer[at..gt + 1], tag.cursor);
+        let self_closing = ends_with(&self.buffer[at..gt + 1], &[b'/' as u16, b'>' as u16]);
+        let offset = self.consumed + at;
+        if self_closing {
+            self.events.push(XmlEvent::Open {
+                name: name.clone(),
+                attrs,
+                offset,
+            });
             self.events.push(XmlEvent::Close {
-                name: tag.name,
+                name,
                 offset: self.consumed + gt + 1,
+            });
+        } else {
+            self.events.push(XmlEvent::Open {
+                name,
+                attrs,
+                offset,
             });
         }
     }
@@ -339,9 +422,9 @@ fn scan_tag(raw: &[u16]) -> TagScan {
     let closing = raw.get(1) == Some(&(b'/' as u16));
     let start = if closing { 2 } else { 1 };
     let cursor = scan_tag_name(raw, start);
-    let name = String::from_utf16_lossy(&raw[start..cursor]);
     TagScan {
-        name: strip_xml_prefix(&name).to_string(),
+        name_start: start,
+        name_end: cursor,
         cursor,
         closing,
     }
