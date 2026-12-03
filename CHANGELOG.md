@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Opening the ECUC editor no longer blanks the page from a double webview API acquisition during boot
-- Changing a system condition again visibly enables or disables the affected editor rows
+- Changing a system condition again visibly dims the affected container and its descendants in the editor
+- Committed condition values and the `unknown` state share one aligned value column in the Conditions panel
 - Diff hunks no longer run from one container's closing brace into the next container's header; each hunk stops at its own node
 
 ## [0.14.1] - 2026-12-02
