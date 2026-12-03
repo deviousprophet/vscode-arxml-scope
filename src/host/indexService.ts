@@ -110,6 +110,37 @@ function skipReasonOf(error: unknown): IndexSkipReason {
 	return error instanceof IndexSkipError ? error.reason : 'unreadable';
 }
 
+/** Starts the decoder once the head has enough bytes to identify the encoding. */
+function startDecoder(decoding: FileDecoding, parts: string[]): void {
+	const detected = detectEncoding(decoding.head);
+	if (detected === undefined) {
+		throw new IndexSkipError('unsupported-encoding');
+	}
+	decoding.decoder = new TextDecoder(detected.label);
+	parts.push(decoding.decoder.decode(decoding.head.subarray(detected.bomBytes), { stream: true }));
+	decoding.head = Buffer.alloc(0);
+}
+
+function finishDecoding(decoding: FileDecoding, parts: string[]): string {
+	if (decoding.decoder === undefined) {
+		throw new IndexSkipError('unsupported-encoding');
+	}
+	parts.push(decoding.decoder.decode());
+	return parts.join('');
+}
+
+function consumeChunk(decoding: FileDecoding, chunk: Buffer, parts: string[]): void {
+	if (decoding.decoder === undefined) {
+		decoding.head = Buffer.concat([decoding.head, chunk]);
+		if (decoding.head.length < 3) {
+			return;
+		}
+		startDecoder(decoding, parts);
+		return;
+	}
+	parts.push(decoding.decoder.decode(chunk, { stream: true }));
+}
+
 /** Reads one ARXML file as text for the engine to parse and index. */
 async function readSourceText(uri: vscode.Uri, maxBytes: number): Promise<string> {
 	const stat = await fs.stat(uri.fsPath);
@@ -122,27 +153,9 @@ async function readSourceText(uri: vscode.Uri, maxBytes: number): Promise<string
 	const decoding: FileDecoding = { head: Buffer.alloc(0) };
 	const parts: string[] = [];
 	for await (const chunk of createReadStream(uri.fsPath, { highWaterMark: CHUNK_BYTES })) {
-		if (decoding.decoder === undefined) {
-			decoding.head = Buffer.concat([decoding.head, chunk]);
-			if (decoding.head.length < 3) {
-				continue;
-			}
-			const detected = detectEncoding(decoding.head);
-			if (detected === undefined) {
-				throw new IndexSkipError('unsupported-encoding');
-			}
-			decoding.decoder = new TextDecoder(detected.label);
-			parts.push(decoding.decoder.decode(decoding.head.subarray(detected.bomBytes), { stream: true }));
-			decoding.head = Buffer.alloc(0);
-			continue;
-		}
-		parts.push(decoding.decoder.decode(chunk, { stream: true }));
+		consumeChunk(decoding, chunk, parts);
 	}
-	if (decoding.decoder === undefined) {
-		throw new IndexSkipError('unsupported-encoding');
-	}
-	parts.push(decoding.decoder.decode());
-	return parts.join('');
+	return finishDecoding(decoding, parts);
 }
 
 /** The stream decoder state while one file is read. */

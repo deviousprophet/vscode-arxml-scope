@@ -32,10 +32,18 @@ export type WorkspaceEngine = Pick<
 >;
 
 /** Reloads the text of indexed URIs, for replay after an engine restart. */
-export type WorkspaceReload = (uris: readonly string[]) => Promise<Array<{ uri: string; text: string }>>;
+type WorkspaceReload = (uris: readonly string[]) => Promise<Array<{ uri: string; text: string }>>;
 
 /** Keep each bulk-load frame well under the 64 MiB protocol limit. */
 const LOAD_BATCH_CHARS = 4 * 1024 * 1024;
+
+function overflowsBatch(
+	batch: readonly { uri: string; text: string }[],
+	chars: number,
+	text: string
+): boolean {
+	return batch.length > 0 && chars + text.length > LOAD_BATCH_CHARS;
+}
 
 function batchTexts(
 	files: readonly { uri: string; text: string }[]
@@ -44,7 +52,7 @@ function batchTexts(
 	let batch: Array<{ uri: string; text: string }> = [];
 	let chars = 0;
 	for (const file of files) {
-		if (batch.length > 0 && chars + file.text.length > LOAD_BATCH_CHARS) {
+		if (overflowsBatch(batch, chars, file.text)) {
 			batches.push(batch);
 			batch = [];
 			chars = 0;

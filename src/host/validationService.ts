@@ -139,6 +139,29 @@ export class ValidationService implements vscode.Disposable {
 		void this.run();
 	}
 
+	private isCurrent(token: number): boolean {
+		return token === this.runToken;
+	}
+
+	private clearIfCurrent(token: number): void {
+		if (this.isCurrent(token)) {
+			this.collection.clear();
+		}
+	}
+
+	private hideIfCurrent(token: number): void {
+		if (this.isCurrent(token)) {
+			this.status.hide();
+		}
+	}
+
+	private async publishDiagnostics(token: number): Promise<void> {
+		const diagnostics = await this.collectDiagnostics(token);
+		if (diagnostics !== undefined) {
+			this.publish(diagnostics);
+		}
+	}
+
 	private async run(): Promise<void> {
 		const token = ++this.runToken;
 		if (!validationEnabled()) {
@@ -148,42 +171,55 @@ export class ValidationService implements vscode.Disposable {
 		}
 		this.status.show();
 		try {
-			const diagnostics = await this.collectDiagnostics(token);
-			if (diagnostics !== undefined) {
-				this.publish(diagnostics);
-			}
+			await this.publishDiagnostics(token);
 		} catch {
 			// The engine is the only index owner: when it cannot answer there is no
 			// validation result to publish, and no stale snapshot to reuse.
-			if (token === this.runToken) {
-				this.collection.clear();
-			}
+			this.clearIfCurrent(token);
 		} finally {
-			if (token === this.runToken) {
-				this.status.hide();
+			this.hideIfCurrent(token);
+		}
+	}
+
+	/** Waits one macrotask, then reports whether this run is still current. */
+	private async nextSliceCurrent(token: number): Promise<boolean> {
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		return this.isCurrent(token);
+	}
+
+	/** The engine snapshot for this run, or nothing when a newer run replaced it. */
+	private async currentSnapshot(token: number): Promise<readonly FileIndex[] | undefined> {
+		const files = await this.index.snapshotAsync();
+		return this.isCurrent(token) ? files : undefined;
+	}
+
+	private async advanceSlices(
+		iterator: Generator<void, EcucDiagnostic[], void>,
+		token: number
+	): Promise<EcucDiagnostic[] | undefined> {
+		for (;;) {
+			const step = iterator.next();
+			if (step.done) {
+				return this.finishedDiagnostics(token, step.value);
+			}
+			if (!(await this.nextSliceCurrent(token))) {
+				return undefined;
 			}
 		}
 	}
 
 	/** Pulls one slice per macrotask so the extension host stays responsive. */
 	private async collectDiagnostics(token: number): Promise<EcucDiagnostic[] | undefined> {
-		const files = await this.index.snapshotAsync();
-		if (token !== this.runToken) {
+		const files = await this.currentSnapshot(token);
+		if (files === undefined) {
 			return undefined;
 		}
 		const snapshot = createWorkspaceView(files);
 		this.lineStarts = new Map(files.map((file: FileIndex) => [file.uri, file.lineStarts]));
-		const iterator = validateWorkspaceSlices(snapshot, validationSeverities(), crossFileRules());
-		while (true) {
-			const step = iterator.next();
-			if (step.done) {
-				return this.finishedDiagnostics(token, step.value);
-			}
-			await new Promise<void>((resolve) => setImmediate(resolve));
-			if (token !== this.runToken) {
-				return undefined;
-			}
-		}
+		return this.advanceSlices(
+			validateWorkspaceSlices(snapshot, validationSeverities(), crossFileRules()),
+			token
+		);
 	}
 
 	/** The last slice is only published when no later run superseded this one. */

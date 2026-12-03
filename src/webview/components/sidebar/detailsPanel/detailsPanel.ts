@@ -126,7 +126,7 @@ export function refusalShownInDetails(message: { inline?: boolean }, detailsHidd
 }
 
 /** One label/value row the Details body paints. */
-export interface InspectorField {
+interface InspectorField {
 	label: string;
 	value: string;
 }

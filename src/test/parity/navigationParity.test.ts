@@ -71,6 +71,26 @@ function fixtureText(entry: FixtureEntry): string {
 	return readFileSync(path.join(FIXTURES, entry.fixture), 'utf8');
 }
 
+function engineFailure(answer: { header: { reason?: unknown } }): string {
+	return String(answer.header.reason ?? 'engine failed');
+}
+
+/** Applies one recorded mutation through the engine and returns the new snapshot. */
+async function applyMutation(client: EngineClient, files: FileIndex[], mutation: Mutation): Promise<FileIndex[]> {
+	const file = files.find((entry) => entry.uri === mutation.uri);
+	if (file === undefined) {
+		return files;
+	}
+	for (const element of file.elements) {
+		if (element.path === mutation.path) {
+			element.definitionRef = mutation.definitionRef;
+		}
+	}
+	const upsert = await client.request('index.upsert', {}, JSON.stringify(file), 60_000);
+	assert.ok(upsert.header.ok, engineFailure(upsert));
+	return body(await client.request('index.snapshot')) as FileIndex[];
+}
+
 /** Loads the golden fixtures into the engine, then applies the recorded mutations. */
 async function startEngine(golden: Golden): Promise<{ client: EngineClient; files: FileIndex[] }> {
 	const client = await EngineClient.start({ binary: enginePath(ROOT), root: ROOT });
@@ -79,18 +99,7 @@ async function startEngine(golden: Golden): Promise<{ client: EngineClient; file
 	assert.ok(answer.header.ok, String(answer.header.reason ?? 'engine failed to load the workspace'));
 	let files = body(await client.request('index.snapshot')) as FileIndex[];
 	for (const mutation of golden.mutations) {
-		const file = files.find((entry) => entry.uri === mutation.uri);
-		if (file === undefined) {
-			continue;
-		}
-		for (const element of file.elements) {
-			if (element.path === mutation.path) {
-				element.definitionRef = mutation.definitionRef;
-			}
-		}
-		const upsert = await client.request('index.upsert', {}, JSON.stringify(file), 60_000);
-		assert.ok(upsert.header.ok, String(upsert.header.reason ?? 'engine failed to upsert the mutation'));
-		files = body(await client.request('index.snapshot')) as FileIndex[];
+		files = await applyMutation(client, files, mutation);
 	}
 	return { client, files };
 }
@@ -145,6 +154,24 @@ const ENGINE_ANSWERS: Record<Query['kind'], EngineAnswer> = {
 	}
 };
 
+/** Every element's definition and target, then each resolved copy's references. */
+async function assertElements(client: EngineClient, files: readonly FileIndex[]): Promise<void> {
+	for (const file of files) {
+		for (const element of file.elements) {
+			await assertDefinitionFollow(client, element);
+			if (element.path !== undefined) {
+				await assertResolution(client, element);
+			}
+		}
+	}
+}
+
+async function assertDefinitions(client: EngineClient, files: readonly FileIndex[]): Promise<void> {
+	for (const definition of files.flatMap((file) => file.definitions)) {
+		await assertDefinition(client, definition);
+	}
+}
+
 suite('navigation parity', () => {
 	test('engine navigation queries match the committed golden answers', async () => {
 		const golden = loadGolden();
@@ -163,22 +190,28 @@ suite('navigation parity', () => {
 		const golden = loadGolden();
 		const { client, files } = await startEngine(golden);
 		try {
-			for (const file of files) {
-				for (const element of file.elements) {
-					await assertDefinitionFollow(client, element);
-					if (element.path !== undefined) {
-						await assertResolution(client, element);
-					}
-				}
-			}
-			for (const definition of files.flatMap((file) => file.definitions)) {
-				await assertDefinition(client, definition);
-			}
+			await assertElements(client, files);
+			await assertDefinitions(client, files);
 		} finally {
 			client.dispose();
 		}
 	});
 });
+
+function assertDefinitionInfo(
+	info: { type?: string; file?: string } | null,
+	definitionRef: string,
+	count: number
+): void {
+	if (count !== 1) {
+		assert.strictEqual(info, null, `${definitionRef}: ${count} candidates is not a single definition`);
+		return;
+	}
+	assert.ok(
+		info !== null && typeof info.type === 'string' && typeof info.file === 'string',
+		`${definitionRef}: one candidate must have an info answer`
+	);
+}
 
 async function assertDefinitionFollow(client: EngineClient, element: IndexElement): Promise<void> {
 	if (element.definitionRef === undefined) {
@@ -191,24 +224,21 @@ async function assertDefinitionFollow(client: EngineClient, element: IndexElemen
 	const info = body(await client.request('index.definition', { definitionRef: element.definitionRef })) as
 		| { type?: string; file?: string }
 		| null;
-	if (count === 1) {
-		assert.ok(
-			info !== null && typeof info.type === 'string' && typeof info.file === 'string',
-			`${element.definitionRef}: one candidate must have an info answer`
-		);
-	} else {
-		assert.strictEqual(info, null, `${element.definitionRef}: ${count} candidates is not a single definition`);
-	}
+	assertDefinitionInfo(info, element.definitionRef, count);
+}
+
+function assertResolutionOutcome(resolution: ElementResolution, path: string | undefined): void {
+	assert.ok(
+		resolution.ok || resolution.reason === 'ambiguous',
+		`${path}: ${resolution.ok ? '' : resolution.reason}`
+	);
 }
 
 async function assertResolution(client: EngineClient, element: IndexElement): Promise<void> {
 	const resolution = body(
 		await client.request('index.resolveTarget', { path: element.path, sourceFile: element.file })
 	) as ElementResolution;
-	assert.ok(
-		resolution.ok || resolution.reason === 'ambiguous',
-		`${element.path}: ${resolution.ok ? '' : resolution.reason}`
-	);
+	assertResolutionOutcome(resolution, element.path);
 	if (!resolution.ok) {
 		return;
 	}

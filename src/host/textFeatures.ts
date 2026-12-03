@@ -330,11 +330,14 @@ class TextFeatures
 
 	private async targetDescription(token: RefToken, sourceFile: string): Promise<string | undefined> {
 		const resolution = await this.index.resolveTargetAsync(token.rawPath, token.dest, sourceFile);
-		if (resolution === undefined || !resolution.ok) {
+		if (resolution === undefined) {
+			return undefined;
+		}
+		if (!resolution.ok) {
 			return undefined;
 		}
 		const element = resolution.element;
-		const lines = [`**Target** \`${element.path ?? token.rawPath}\``, `Kind: ${element.kind}`];
+		const lines = [`**Target** \`${elementPath(element, token.rawPath)}\``, `Kind: ${element.kind}`];
 		if (resolution.copies.length > 1) {
 			lines.push(`Copies: ${resolution.copies.map((copy) => copy.file.split('/').pop()).join(', ')}`);
 		}
@@ -470,6 +473,10 @@ class TextFeatures
 }
 
 /** A definition whose own range contains `offset` (definition files). */
+function elementPath(element: { path?: string }, fallback: string): string {
+	return element.path ?? fallback;
+}
+
 function definitionAt(file: FileIndex, offset: number): IndexDefinition | undefined {
 	let best: IndexDefinition | undefined;
 	for (const definition of file.definitions) {

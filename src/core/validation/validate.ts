@@ -1334,17 +1334,24 @@ function numberValue(raw: string | undefined): number | undefined {
 }
 
 /** Parses a multiplicity token; `*` and `UNBOUNDED` mean unlimited. */
+function isUnboundedMultiplicity(text: string): boolean {
+	return text === '*' || /^unbounded$/i.test(text);
+}
+
+function finiteNumber(value: number): number | undefined {
+	return Number.isFinite(value) ? value : undefined;
+}
+
 function multiplicityValue(raw: string | undefined): number | undefined {
 	if (raw === undefined) {
 		return undefined;
 	}
 	const text = raw.trim();
-	if (text === '*' || /^unbounded$/i.test(text)) {
+	if (isUnboundedMultiplicity(text)) {
 		return -1;
 	}
 	if (!/^\d+$/.test(text)) {
 		return undefined;
 	}
-	const value = Number.parseInt(text, 10);
-	return Number.isFinite(value) ? value : undefined;
+	return finiteNumber(Number.parseInt(text, 10));
 }

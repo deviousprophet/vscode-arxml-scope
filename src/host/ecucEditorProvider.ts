@@ -352,8 +352,9 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			const active = bootSession;
 			const localRows = buildRows(model, this.rowOptions(key)).rows;
 			post(localRows);
-			if (active?.engineDocId !== undefined && this.engine !== undefined) {
-				void this.engineRows(active)
+			const engineSession = this.activeEngineSession(active);
+			if (engineSession !== undefined) {
+				void this.engineRows(engineSession)
 					.then(post)
 					.catch(() => undefined);
 			}
@@ -1489,6 +1490,17 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	}
 
 	/** Opens the engine handle for a panel; failures leave the TypeScript path in place. */
+	/** The session whose engine document can answer rows, if one is open. */
+	private activeEngineSession(session: EditorSession | undefined): EditorSession | undefined {
+		if (session === undefined) {
+			return undefined;
+		}
+		if (session.engineDocId === undefined || this.engine === undefined) {
+			return undefined;
+		}
+		return session;
+	}
+
 	private async openEngineDocument(session: EditorSession): Promise<void> {
 		const engine = this.engine;
 		if (engine === undefined || session.quarantined) {
@@ -1503,9 +1515,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 				sortExcept: settings.sortExcept,
 				conditions
 			});
-			if (session.engineDocId !== undefined) {
-				session.push();
-			}
+			session.push();
 		} catch {
 			session.engineDocId = undefined;
 			this.noteEngineQuarantine(session);

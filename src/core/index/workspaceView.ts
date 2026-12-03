@@ -66,6 +66,30 @@ export function createWorkspaceView(files: readonly FileIndex[]): WorkspaceView 
 	};
 }
 
+function suffixKeys(path: string): string[] {
+	const segments = splitPath(path);
+	return segments.map((_, start) => '/' + segments.slice(start).join('/'));
+}
+
+function indexItem<T>(
+	lookup: PathLookup<T>,
+	item: T,
+	pathOf: (item: T) => string | undefined
+): void {
+	const path = pathOf(item);
+	if (path === undefined) {
+		return;
+	}
+	const keys = suffixKeys(path);
+	if (keys.length === 0) {
+		return;
+	}
+	addEntry(lookup.exact, keys[0], item);
+	for (const key of keys) {
+		addEntry(lookup.suffix, key, item);
+	}
+}
+
 /**
  * Builds the two candidate maps. Exact keys keep the full path; suffix keys keep
  * every suffix. A unique path has a one-element array; only repeated paths grow.
@@ -73,18 +97,7 @@ export function createWorkspaceView(files: readonly FileIndex[]): WorkspaceView 
 function buildLookup<T>(items: readonly T[], pathOf: (item: T) => string | undefined): PathLookup<T> {
 	const lookup: PathLookup<T> = { exact: new Map(), suffix: new Map() };
 	for (const item of items) {
-		const path = pathOf(item);
-		if (path === undefined) {
-			continue;
-		}
-		const segments = splitPath(path);
-		if (segments.length === 0) {
-			continue;
-		}
-		addEntry(lookup.exact, '/' + segments.join('/'), item);
-		for (let start = 0; start < segments.length; start++) {
-			addEntry(lookup.suffix, '/' + segments.slice(start).join('/'), item);
-		}
+		indexItem(lookup, item, pathOf);
 	}
 	return lookup;
 }

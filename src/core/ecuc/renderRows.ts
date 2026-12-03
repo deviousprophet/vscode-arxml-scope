@@ -117,7 +117,7 @@ export interface EcucRow {
 }
 
 /** The row store the page embeds and swaps on a re-scan. */
-export interface RowDocument {
+interface RowDocument {
 	/** DFS/display order. */
 	rows: EcucRow[];
 }

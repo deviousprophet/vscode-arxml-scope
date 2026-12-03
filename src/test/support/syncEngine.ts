@@ -19,6 +19,25 @@ export function parseFile(uri: string, text: string): FileIndex {
 	return request('index.file', { uri }, text) as FileIndex;
 }
 
+function answerFor(
+	frames: Array<{ header: Record<string, unknown>; body: Buffer }>,
+	op: string
+): { header: Record<string, unknown>; body: Buffer } {
+	const answer = frames.find((frame) => frame.header.id === 1);
+	if (answer === undefined) {
+		throw new Error(`${op}: engine returned no answer`);
+	}
+	return answer;
+}
+
+function failureText(header: Record<string, unknown>): string {
+	return String(header.reason ?? header.fatal ?? 'engine failed');
+}
+
+function answerBody(answer: { body: Buffer }): unknown {
+	return answer.body.length === 0 ? undefined : (JSON.parse(answer.body.toString('utf8')) as unknown);
+}
+
 function request(op: string, header: Record<string, unknown>, body?: string): unknown {
 	const headerJson = Buffer.from(JSON.stringify({ id: 1, op, ...header }), 'utf8');
 	const bodyBuffer = Buffer.from(body ?? '', 'utf8');
@@ -31,15 +50,11 @@ function request(op: string, header: Record<string, unknown>, body?: string): un
 		maxBuffer: 512 * 1024 * 1024,
 		stdio: ['pipe', 'pipe', 'pipe']
 	});
-	const frames = readFrames(output);
-	const answer = frames.find((frame) => frame.header.id === 1);
-	if (answer === undefined) {
-		throw new Error(`${op}: engine returned no answer`);
-	}
+	const answer = answerFor(readFrames(output), op);
 	if (answer.header.ok !== true) {
-		throw new Error(`${op}: ${String(answer.header.reason ?? answer.header.fatal ?? 'engine failed')}`);
+		throw new Error(`${op}: ${failureText(answer.header)}`);
 	}
-	return answer.body.length === 0 ? undefined : (JSON.parse(answer.body.toString('utf8')) as unknown);
+	return answerBody(answer);
 }
 
 function readFrames(output: Buffer): Array<{ header: Record<string, unknown>; body: Buffer }> {
