@@ -293,9 +293,9 @@ store, then `postToHost({ type: 'ready' })`.
 - `src/test/extension/structureEdit.test.ts` — delete/duplicate plans, stale bytes, one edit.
 - `src/test/extension/uxConditions.test.ts`, `conditionValues.test.ts` — normalization, invalid names,
   persistence and row re-push.
-- Page suites: `src/test/webview/page/render.test.ts`, `virtualPage.test.ts`,
-  `uxDocumentInteractions.test.ts`, `search.test.ts` — static shell, row payload, windowing, message
-  handling and search; component suites under `src/test/webview/components/` for the mounted controls.
+- Page suites: `src/test/webview/bootOrder.test.ts`, `editorDisabled.test.ts`,
+  `findBridge.test.ts` — boot order, the disabled path and the Monaco find bridge; component suites
+  under `src/test/webview/components/` for the mounted controls.
 - The write criterion is bytes, not a model field: compare the whole file and confirm one contiguous
   span moved. Real focus/hover/scroll behaviour still needs the Extension Development Host.
 
@@ -544,7 +544,7 @@ same node index that produced the ids, because `EcucRow` deliberately carries no
   independent horizontal bars, changed-word runs in both panes, swapped colours, search overlap,
   added/removed rows without word spans, unchanged rows, the one-base-row height including the module
   gap, and no `data-gap`.
-- `src/test/webview/page/search.test.ts` — Enter-only chunked search and count states.
+- `src/test/webview/findBridge.test.ts` — native find wiring and the shared search bridge.
 - `src/test/core/copyDirty.test.ts` — target-side keys, added-row normalization, offset shift, undo /
   edit-over drop, save clear and closed-buffer forget.
 - `src/test/core/minimalEdit.test.ts` — the line-level splice a copy patch applies, with exact text

@@ -196,8 +196,8 @@ Rules:
 - `npm run lint` — `eslint src` plus the repository's HTML-escape rule test
   (`eslint-rules/require-escaped-html.test.mjs`).
 - Protocol and boundary coverage:
-  - `src/test/webview/page/render.test.ts`, `virtualPage.test.ts`, `diffPage.test.ts` mount the compiled
-    page module in jsdom and drive its own handlers and imported helpers.
+  - `src/test/webview/bootOrder.test.ts`, `editorDisabled.test.ts` and `findBridge.test.ts` exercise
+    the Monaco page entry and its shared helpers.
   - `src/test/extension/editing.test.ts`, `rescan.test.ts`, `structureEdit.test.ts`,
     `conditionValues.test.ts` drive the host boundaries and write plans.
   - `src/test/core/renderRows.test.ts`, `syscond.test.ts` and
