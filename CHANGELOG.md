@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Opening the ECUC editor no longer blanks the page from a double webview API acquisition during boot
 - Diff hunks no longer run from one container's closing brace into the next container's header; each hunk stops at its own node
 
 ## [0.14.1] - 2026-12-02
