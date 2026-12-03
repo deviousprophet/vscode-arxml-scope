@@ -155,12 +155,10 @@ export interface CoreEngine {
 	indexProjection?(docId: number, file: string): Promise<FileIndex>;
 	/** The projection for an open document selected by its URI. */
 	projectionFor?(uri: string): Promise<FileIndex | undefined>;
-	/** Replaces the engine's workspace index with a full snapshot. */
-	replaceWorkspace(files: readonly FileIndex[]): Promise<void>;
-	/** Adds or replaces one file's contribution in the engine's workspace index. */
-	upsertWorkspace(file: FileIndex): Promise<void>;
 	/** Parses one supplied text and answers its engine projection. */
 	loadWorkspace(uri: string, text: string): Promise<FileIndex>;
+	/** Parses one text without changing the engine workspace index. */
+	parseWorkspaceFile(uri: string, text: string): Promise<FileIndex>;
 	/** Parses one batch of supplied texts; `reset` clears the workspace first. */
 	loadWorkspaceMany(
 		files: readonly { uri: string; text: string }[],
@@ -357,15 +355,13 @@ export function createEngine(client: EngineClient, version: string): CoreEngine 
 			const projected = await client.request('doc.index', { docId, file });
 			return parseJson<FileIndex>(projected);
 		},
-		replaceWorkspace: async (files) => {
-			await client.request('index.replaceAll', {}, JSON.stringify(files), 120_000);
-		},
-		upsertWorkspace: async (file) => {
-			await client.request('index.upsert', {}, JSON.stringify(file), 60_000);
-		},
 		loadWorkspace: async (uri, text) => {
 			const loaded = await client.request('index.load', { uri }, text, 60_000);
 			return parseJson<FileIndex>(loaded);
+		},
+		parseWorkspaceFile: async (uri, text) => {
+			const parsed = await client.request('index.file', { uri }, text, 60_000);
+			return parseJson<FileIndex>(parsed);
 		},
 		loadWorkspaceMany: async (files, reset) => {
 			const chunks = await client.requestStream(

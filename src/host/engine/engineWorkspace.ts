@@ -20,6 +20,7 @@ export type WorkspaceEngine = Pick<
 	CoreEngine,
 	| 'loadWorkspace'
 	| 'loadWorkspaceMany'
+	| 'parseWorkspaceFile'
 	| 'workspaceSnapshot'
 	| 'removeWorkspace'
 	| 'resolveWorkspaceTarget'
@@ -93,6 +94,11 @@ export class EngineWorkspace {
 			this.indexed.add(uri);
 			return file;
 		});
+	}
+
+	/** Parses a document for a read-only feature; it never enters the workspace. */
+	public parse(uri: string, text: string): Promise<FileIndex> {
+		return this.schedule(() => this.engine.parseWorkspaceFile(uri, text), false);
 	}
 
 	/** Replaces the whole workspace with these texts and remembers their URIs. */

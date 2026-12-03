@@ -43,13 +43,28 @@ interface IndexSettings {
 	maxBytes: number;
 }
 
+function readExcludes(config: vscode.WorkspaceConfiguration): string[] {
+	const raw = config.get<unknown>('exclude', []);
+	if (Array.isArray(raw)) {
+		return raw.filter((entry): entry is string => typeof entry === 'string');
+	}
+	return typeof raw === 'string' ? [raw] : [];
+}
+
+function readMaxMegabytes(config: vscode.WorkspaceConfiguration): number {
+	const raw = config.get<unknown>('maxFileSizeMB', 50);
+	if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+		return 50;
+	}
+	return Math.max(1, raw);
+}
+
 export function indexSettings(): IndexSettings {
 	const config = vscode.workspace.getConfiguration('arxmlScope.index');
-	const megabytes = config.get<number>('maxFileSizeMB', 50);
-	const maxBytes = Math.max(1, megabytes) * 1024 * 1024;
+	const maxBytes = readMaxMegabytes(config) * 1024 * 1024;
 	return {
-		enabled: config.get<boolean>('enabled', true),
-		exclude: config.get<string[]>('exclude', []) ?? [],
+		enabled: config.get<unknown>('enabled', true) === true,
+		exclude: readExcludes(config),
 		maxBytes
 	};
 }
@@ -181,6 +196,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	private excludedCount = 0;
 	private revisionValue = 0;
 	private lastIndexedAt?: number;
+	private lastBuildError?: string;
 	private rebuildPromise?: Promise<void>;
 	private rebuildQueued = false;
 	private readonly stableUntil = new Map<string, number>();
@@ -287,7 +303,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 
 	/** Parses an open document through the engine. */
 	async fileIndexAsync(uri: vscode.Uri, text: string): Promise<FileIndex> {
-		return this.engineWorkspace.load(uri.toString(), text);
+		return this.engineWorkspace.parse(uri.toString(), text);
 	}
 
 	async resolveTargetAsync(
@@ -483,6 +499,18 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		this.disposables.length = 0;
 	}
 
+	private async rebuildWith(settings: IndexSettings): Promise<void> {
+		const snapshot = await this.collectRebuildFiles(settings);
+		if (!indexSettings().enabled) {
+			// A disable that landed while discovery was running owns the final state.
+			await this.clearDisabledIndex();
+			return;
+		}
+		this.applyRebuildSnapshot(snapshot);
+		await this.drainDirtyDuringBuild(false);
+		this.lastBuildError = undefined;
+	}
+
 	private async runRebuild(): Promise<void> {
 		const settings = indexSettings();
 		if (!settings.enabled) {
@@ -491,17 +519,11 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		}
 		this.beginBuilding();
 		try {
-			const snapshot = await this.collectRebuildFiles(settings);
-			if (!indexSettings().enabled) {
-				// A disable that landed while discovery was running owns the final state.
-				await this.clearDisabledIndex();
-				return;
-			}
-			this.applyRebuildSnapshot(snapshot);
-			await this.drainDirtyDuringBuild(false);
-		} catch {
-			// Discovery or a surprising read failure keeps the previous index. The
-			// finally block still clears the busy state and publishes the status.
+			await this.rebuildWith(settings);
+		} catch (error) {
+			// Discovery or an engine read failure keeps the previous index and reports
+			// the outage; the finally block clears the busy state and publishes it.
+			this.lastBuildError = error instanceof Error ? error.message : String(error);
 		} finally {
 			this.finishBuilding();
 		}
@@ -513,6 +535,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 			clearTimeout(timer);
 		}
 		this.pending.clear();
+		this.lastBuildError = undefined;
 		this.resetIndex();
 		this.building = false;
 		this.publish();
@@ -747,6 +770,12 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	private updateStatus(): void {
 		const settings = indexSettings();
 		const stats = this.stats();
+		if (this.lastBuildError !== undefined && !this.building) {
+			this.status.text = '$(warning) ARXML Scope: index unavailable';
+			this.status.tooltip = `The Rust engine could not build the workspace index: ${this.lastBuildError}\nClick to cycle cross-file checks; run ARXML Scope: Rebuild Workspace Index to retry.`;
+			this.status.show();
+			return;
+		}
 		if (this.shouldHideStatus(settings, stats)) {
 			this.status.hide();
 			this.status.text = '';

@@ -299,12 +299,12 @@ export class EngineSupervisor implements CoreEngine {
 		return undefined;
 	}
 
-	public async replaceWorkspace(files: readonly FileIndex[]): Promise<void> {
-		return this.withEngine((engine) => engine.replaceWorkspace(files));
-	}
-
 	public async loadWorkspace(uri: string, text: string): Promise<FileIndex> {
 		return this.withEngine((engine) => engine.loadWorkspace(uri, text));
+	}
+
+	public async parseWorkspaceFile(uri: string, text: string): Promise<FileIndex> {
+		return this.withEngine((engine) => engine.parseWorkspaceFile(uri, text));
 	}
 
 	public async loadWorkspaceMany(
@@ -316,10 +316,6 @@ export class EngineSupervisor implements CoreEngine {
 
 	public async workspaceSnapshot(): Promise<FileIndex[]> {
 		return this.withEngine((engine) => engine.workspaceSnapshot());
-	}
-
-	public async upsertWorkspace(file: FileIndex): Promise<void> {
-		return this.withEngine((engine) => engine.upsertWorkspace(file));
 	}
 
 	public async removeWorkspace(uri: string): Promise<void> {
@@ -816,11 +812,10 @@ export async function createEngineSupervisor(options: EngineSupervisorOptions): 
 			patchDiff: (left, right, edit) => supervisor.patchDiff(left, right, edit),
 			planCopy: (request) => supervisor.planCopy(request),
 			projectionFor: (uri) => supervisor.projectionFor(uri),
-			replaceWorkspace: (files) => supervisor.replaceWorkspace(files),
 			loadWorkspace: (uri, text) => supervisor.loadWorkspace(uri, text),
+			parseWorkspaceFile: (uri, text) => supervisor.parseWorkspaceFile(uri, text),
 			loadWorkspaceMany: (files, reset) => supervisor.loadWorkspaceMany(files, reset),
 			workspaceSnapshot: () => supervisor.workspaceSnapshot(),
-			upsertWorkspace: (file) => supervisor.upsertWorkspace(file),
 			removeWorkspace: (uri) => supervisor.removeWorkspace(uri),
 			workspaceStats: () => supervisor.workspaceStats(),
 			workspaceElement: (path) => supervisor.workspaceElement(path),

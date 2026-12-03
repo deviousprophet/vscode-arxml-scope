@@ -56,6 +56,11 @@ class FakeWorkspaceEngine implements WorkspaceEngine {
 		return file;
 	}
 
+	public async parseWorkspaceFile(uri: string, _text: string): Promise<FileIndex> {
+		this.failIfAsked();
+		return fileOf(uri, 'Parsed');
+	}
+
 	public async loadWorkspaceMany(
 		files: readonly { uri: string; text: string }[],
 		reset: boolean
@@ -290,17 +295,26 @@ suite('engine workspace files (extension)', function () {
 			assert.ok((await service.snapshotAsync()).some((entry) => entry.uri === uri));
 
 			const workspace = (
-				service as unknown as { engineWorkspace: { load(uri: string, text: string): Promise<FileIndex> } }
+				service as unknown as {
+					engineWorkspace: {
+						load(uri: string, text: string): Promise<FileIndex>;
+						parse(uri: string, text: string): Promise<FileIndex>;
+					};
+				}
 			).engineWorkspace;
-			const real = workspace.load.bind(workspace);
-			workspace.load = async () => {
+			const realParse = workspace.parse.bind(workspace);
+			const realLoad = workspace.load.bind(workspace);
+			const fail = async () => {
 				throw new Error('engine restarting');
 			};
+			workspace.parse = fail;
+			workspace.load = fail;
 			await assert.rejects(() => service.fileIndexAsync(vscode.Uri.file(file), '<AUTOSAR/>'), /engine restarting/);
 			await service.reindexFile(vscode.Uri.file(file));
 			assert.strictEqual(service.size, 0, 'a failed engine read does not invent a local answer');
 
-			workspace.load = real;
+			workspace.parse = realParse;
+			workspace.load = realLoad;
 			await service.reindexFile(vscode.Uri.file(file));
 			assert.strictEqual(service.size, 1, 'the service recovers once the engine answers again');
 		} finally {

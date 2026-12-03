@@ -228,7 +228,6 @@ fn main() {
     }
 }
 
-/// The error envelope, with a machine code for the failures a client can act on.
 /// A follow refusal in the same words the host uses; never leaks the enum.
 fn follow_refusal_message(
     raw_path: &str,
@@ -247,7 +246,7 @@ fn follow_refusal_message(
     }
 }
 
-/// A document upload parse failure.
+/// The error envelope, with a machine code for the failures a client can act on.
 fn failure_frame(id: u64, error: String) -> Value {
     if let Some(reason) = error.strip_prefix("invalid_regex: ") {
         return json!({"id": id, "ok": false, "code": "invalid_regex", "reason": reason});

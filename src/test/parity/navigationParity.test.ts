@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 
 import type { FileIndex, IndexDefinition, IndexElement } from '../../core/index/indexModel';
-import type { ElementResolution } from '../../core/index/workspaceView';
+import { createWorkspaceView, type ElementResolution } from '../../core/index/workspaceView';
 import { EngineClient } from '../../host/engine/engineClient';
 import { enginePath } from '../../host/engine/engineLoader';
 import { assertIndexParity } from './intentionalDifferences';
@@ -192,6 +192,36 @@ suite('navigation parity', () => {
 		try {
 			await assertElements(client, files);
 			await assertDefinitions(client, files);
+		} finally {
+			client.dispose();
+		}
+	});
+
+	test('the validation view keeps the engine resolution semantics', async () => {
+		const golden = loadGolden();
+		const { client, files } = await startEngine(golden);
+		const view = createWorkspaceView(files);
+		try {
+			for (const file of files) {
+				for (const definition of file.definitions) {
+					const engine = body(
+						await client.request('index.definitionEntry', { definitionRef: definition.path })
+					);
+					assertIndexParity(
+						`validation:${file.uri}:${definition.path}:definition`,
+						engine,
+						view.definitionEntry(definition.path)
+					);
+				}
+				for (const reference of file.references) {
+					const engine = body(await client.request('index.resolveReference', { reference }));
+					assertIndexParity(
+						`validation:${file.uri}:${reference.range.start}:reference`,
+						engine,
+						view.resolveReference(reference)
+					);
+				}
+			}
 		} finally {
 			client.dispose();
 		}

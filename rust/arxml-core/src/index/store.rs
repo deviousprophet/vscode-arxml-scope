@@ -531,7 +531,7 @@ impl StoredFile {
     }
 
     /// The stable key of the element at the target's own range, in declaration
-    /// order. Equivalent to the `FileIndex` helper, without materialising rows.
+    /// order, without materialising rows.
     pub(crate) fn key_for_range_match(&self, target: &IndexElement) -> Option<String> {
         let target_path = target.path.as_deref()?;
         let mut ordinal = 0;

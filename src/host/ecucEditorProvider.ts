@@ -334,6 +334,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			if (state.stale) {
 				rescanModel();
 			}
+			const revision = document.version;
 			const current = this.selections.get(key);
 			const post = (rows: ReturnType<typeof buildRows>['rows']): void => {
 				// The page owns the row store; a re-scan replaces it without markup.
@@ -344,7 +345,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 						selectedId: current,
 						header: documentHeader(model),
 						settings: monacoSettings(),
-						revision: document.version,
+						revision,
 						dirty: document.isDirty
 					},
 				});
@@ -355,8 +356,16 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			const engineSession = this.activeEngineSession(active);
 			if (engineSession !== undefined) {
 				void this.engineRows(engineSession)
-					.then(post)
-					.catch(() => undefined);
+					.then((rows) => {
+						// A reply computed from an older engine document must not overwrite
+						// the newer local rows; the page only drops a lower revision.
+						if (document.version === revision) {
+							post(rows);
+						}
+					})
+					.catch((error) => {
+						this.log(`[engine] rows failed: ${error instanceof Error ? error.message : String(error)}`);
+					});
 			}
 			this.updateTitle(session);
 		};
@@ -1489,7 +1498,6 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		session.quarantined = false;
 	}
 
-	/** Opens the engine handle for a panel; failures leave the TypeScript path in place. */
 	/** The session whose engine document can answer rows, if one is open. */
 	private activeEngineSession(session: EditorSession | undefined): EditorSession | undefined {
 		if (session === undefined) {
