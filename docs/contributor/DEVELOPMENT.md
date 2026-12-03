@@ -37,6 +37,7 @@ behind it:
 |---|---|
 | Monaco surface: synthetic ECUC documents, find bridge, diff editor, gutter ownership, folding deviation | [`monaco.md`](../../.trellis/spec/frontend/monaco.md) |
 | Pinned Monaco release, upstream hashes, the checked-in patch and the ARXML adapters | [`diff-parity.md`](../../.trellis/spec/frontend/diff-parity.md) |
+| Moving the Monaco pin: patch rebase and rename, integrity/hashes, parity tests, preview audit, rollback | [`monaco-upgrade-runbook.md`](../../.trellis/spec/frontend/monaco-upgrade-runbook.md) |
 | Semantic matching: candidate blocking, scores, work budget, fallback and benchmark guards | [`diff-matching.md`](../../.trellis/spec/frontend/diff-matching.md) |
 | Diff component shell and title strip | [`component-diff-view.md`](../../.trellis/spec/frontend/components/component-diff-view.md) |
 | Editor/diff sessions, protocol and error matrix | [`editor-lifecycle.md`](../../.trellis/spec/frontend/editor-lifecycle.md) |
