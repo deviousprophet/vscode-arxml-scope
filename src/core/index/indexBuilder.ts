@@ -5,6 +5,10 @@
  * text, and only for the small set of tags the index needs, so peak memory is
  * bounded by nesting depth plus the emitted records rather than by the file
  * size.
+ *
+ * This TypeScript builder is the parity oracle for the Rust index. It is
+ * removed only after `npm run parity:index` passes on the committed golden set
+ * (see `src/test/parity/intentional-differences.json`); it stays in 0.15.0.
  */
 import type { Range } from '../ecuc/model';
 import { schemaReleaseFrom } from '../ecuc/schemaRelease';

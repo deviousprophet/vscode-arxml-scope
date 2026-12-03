@@ -11,6 +11,9 @@ use arxml_core::index::{
 use serde::Deserialize;
 use serde_json::Value;
 
+#[path = "support/parity.rs"]
+mod parity;
+
 const GOLDEN: &str = include_str!("golden/index/workspace.json");
 
 #[derive(Deserialize)]
@@ -94,6 +97,24 @@ enum Query {
     PackageSources {
         result: Value,
     },
+}
+
+impl Query {
+    fn kind(&self) -> &'static str {
+        match self {
+            Query::Element { .. } => "element",
+            Query::ResolveTarget { .. } => "resolveTarget",
+            Query::ResolveReferenceAt { .. } => "resolveReferenceAt",
+            Query::ReferencesForAt { .. } => "referencesForAt",
+            Query::DefinitionEntry { .. } => "definitionEntry",
+            Query::DefinitionCandidateCount { .. } => "definitionCandidateCount",
+            Query::DefinitionInfo { .. } => "definitionInfo",
+            Query::DefinitionUsers { .. } => "definitionUsers",
+            Query::Stats { .. } => "stats",
+            Query::FileList { .. } => "fileList",
+            Query::PackageSources { .. } => "packageSources",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -202,7 +223,7 @@ fn answer(index: &mut WorkspaceIndex, query: &Query) -> Value {
 }
 
 fn assert_answers(index: &mut WorkspaceIndex, golden: &Golden, mode: &str) {
-    for query in &golden.queries {
+    for (query_index, query) in golden.queries.iter().enumerate() {
         let expected = match query {
             Query::Element { result, .. }
             | Query::ResolveTarget { result, .. }
@@ -216,7 +237,15 @@ fn assert_answers(index: &mut WorkspaceIndex, golden: &Golden, mode: &str) {
             | Query::FileList { result }
             | Query::PackageSources { result } => result,
         };
-        assert_eq!(&answer(index, query), expected, "{mode}: query differs");
+        let actual = answer(index, query);
+        if &actual == expected {
+            continue;
+        }
+        let id = format!("workspace:{mode}:{query_index}:{}", query.kind());
+        assert!(
+            parity::is_recorded(&id),
+            "unrecorded index parity difference at {id}; if intentional, add it to src/test/parity/intentional-differences.json"
+        );
     }
 }
 

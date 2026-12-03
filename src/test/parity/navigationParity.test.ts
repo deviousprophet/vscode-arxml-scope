@@ -19,6 +19,7 @@ import { WorkspaceIndex } from '../../core/index/workspaceIndex';
 import type { ElementResolution } from '../../core/index/workspaceIndex';
 import { EngineClient } from '../../host/engine/engineClient';
 import { enginePath } from '../../host/engine/engineLoader';
+import { assertIndexParity } from './intentionalDifferences';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const GOLDEN = path.join(ROOT, 'rust', 'arxml-core', 'tests', 'golden', 'index', 'workspace.json');
@@ -180,13 +181,13 @@ suite('navigation parity', () => {
 		index.replaceAll(files);
 		const client = await startEngine(files);
 		try {
-			for (const query of golden.queries) {
+			for (const [queryIndex, query] of golden.queries.entries()) {
 				const expected = oracleAnswer(index, query);
 				const actual = await engineAnswer(client, index, query);
-				assert.deepStrictEqual(
+				assertIndexParity(
+					`workspace:replaceAll:${queryIndex}:${query.kind}`,
 					actual,
-					expected,
-					`${query.kind}: ${JSON.stringify(query).slice(0, 160)}`
+					expected
 				);
 			}
 		} finally {
@@ -210,7 +211,11 @@ suite('navigation parity', () => {
 						const actual = body(
 							await client.request('index.definition', { definitionRef: element.definitionRef })
 						);
-						assert.deepStrictEqual(actual, expected, `definition of ${element.path}`);
+						assertIndexParity(
+							`navigation:${file.uri}:${element.definitionRef}:definition`,
+							actual,
+							expected
+						);
 					}
 					if (element.path === undefined) {
 						continue;
@@ -224,7 +229,11 @@ suite('navigation parity', () => {
 							sourceFile: element.file,
 						})
 					);
-					assert.deepStrictEqual(actualResolution, expectedResolution, `target of ${element.path}`);
+					assertIndexParity(
+						`navigation:${element.file}:${element.path}:target`,
+						actualResolution,
+						expectedResolution
+					);
 					if (!('ok' in expectedResolution) || !expectedResolution.ok) {
 						continue;
 					}
@@ -233,10 +242,10 @@ suite('navigation parity', () => {
 						const actualReferences = body(
 							await client.request('index.referencesFor', { element: copy })
 						);
-						assert.deepStrictEqual(
+						assertIndexParity(
+							`navigation:${copy.file}:${copy.range.start}:references`,
 							actualReferences,
-							expectedReferences,
-							`references of ${copy.path} in ${copy.file}`
+							expectedReferences
 						);
 					}
 				}
@@ -249,12 +258,20 @@ suite('navigation parity', () => {
 				const actualInfo = body(
 					await client.request('index.definition', { definitionRef: definition.path })
 				);
-				assert.deepStrictEqual(actualInfo, expectedInfo, `diff definition ${definition.path}`);
+				assertIndexParity(
+					`navigation:diff:${definition.path}:definition`,
+					actualInfo,
+					expectedInfo
+				);
 				const expectedUsers = plain(index.definitionUsers(definition.path));
 				const actualUsers = body(
 					await client.request('index.definitionUsers', { definitionPath: definition.path })
 				);
-				assert.deepStrictEqual(actualUsers, expectedUsers, `diff users of ${definition.path}`);
+				assertIndexParity(
+					`navigation:diff:${definition.path}:users`,
+					actualUsers,
+					expectedUsers
+				);
 			}
 		} finally {
 			client.dispose();

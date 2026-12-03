@@ -15,6 +15,7 @@ import * as path from 'node:path';
 import { buildFileIndex } from '../../core/index/indexBuilder';
 import { EngineClient } from '../../host/engine/engineClient';
 import { enginePath } from '../../host/engine/engineLoader';
+import { assertIndexParity } from './intentionalDifferences';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const FIXTURES = path.join(ROOT, 'src', 'test', 'fixtures');
@@ -42,7 +43,10 @@ suite('index parity', () => {
 				const answer = await client.request('index.file', { uri }, text);
 				assert.ok(answer.header.ok, `${relative}: ${String(answer.header.reason ?? 'engine failed')}`);
 				const actual = JSON.parse(answer.body.toString('utf8')) as unknown;
-				assert.deepStrictEqual(actual, expected, `${relative} differs from the TypeScript index`);
+				const id = relative
+					.replace(/^src\/test\/fixtures\//, '')
+					.replace(/\.arxml$/, '');
+				assertIndexParity(`index:${id}`, actual, expected);
 			}
 		} finally {
 			client.dispose();
