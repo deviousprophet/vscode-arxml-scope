@@ -12,9 +12,9 @@ Wire real file IO, watching, workspace changes and navigation through the engine
 
 ## Acceptance Criteria
 
-- [ ] Workspace changes update the index.
-- [ ] Navigation goes through the Rust index.
-- [ ] A crash does not lose unrelated documents.
+- [x] Workspace changes update the index.
+- [x] Navigation goes through the Rust index.
+- [x] A crash does not lose unrelated documents.
 
 ## Dependencies / Notes
 

@@ -27,6 +27,13 @@ parity (`src/test/parity/indexGolden.test.ts`) compares the engine's `index.file
 output with `buildFileIndex` over every fixture; `rust/arxml-core/tests/index_golden.rs`
 pins committed TS-generated goldens so the Rust builder is covered without Node.
 
+The host mirrors every read into the engine workspace (`index.upsert`/`index.remove`,
+`index.replaceAll` after a rebuild) and asks the engine first for navigation
+(`index.resolveTarget`, `index.referencesFor`, `index.definition*`). A process
+restart replays the host snapshot lazily on the next workspace request. The
+TypeScript `WorkspaceIndex` stays populated as the fallback until B3 parity;
+row definitions, document links, hover and validation still read it.
+
 `npm run engine:build` stages the release binary under `dist/engine/`. The host loads
 it from `enginePath()` in `src/host/engine/engineLoader.ts`; a missing binary, an
 unsupported platform or a protocol mismatch is an activation error. The binary is a

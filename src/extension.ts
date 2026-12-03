@@ -45,8 +45,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 
 	// The workspace index is in memory only. It starts in the background so a large
 	// workspace never delays activation.
-	const indexService = new IndexService(undefined, async (uri) =>
-		resolvedEngine.projectionFor?.(uri.toString())
+	const indexService = new IndexService(
+		undefined,
+		async (uri) => resolvedEngine.projectionFor?.(uri.toString()),
+		resolvedEngine
 	);
 	context.subscriptions.push(indexService);
 	indexService.start();

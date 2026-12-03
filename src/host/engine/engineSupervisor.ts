@@ -12,7 +12,15 @@
 import { readFile } from 'node:fs/promises';
 
 import type { DiffDocument } from '../../core/diff/diffModel';
-import type { FileIndex } from '../../core/index/indexModel';
+import type { DefinitionInfo } from '../../core/index/definitions';
+import type {
+	FileIndex,
+	IndexDefinition,
+	IndexElement,
+	IndexReference,
+	IndexStats
+} from '../../core/index/indexModel';
+import type { ElementResolution } from '../../core/index/workspaceIndex';
 import { EngineError, EXPECTED_PROTOCOL, type EngineClient, type EngineSpawner } from './engineClient';
 import {
 	createEngine,
@@ -282,6 +290,58 @@ export class EngineSupervisor implements CoreEngine {
 			}
 		}
 		return undefined;
+	}
+
+	public async replaceWorkspace(files: readonly FileIndex[]): Promise<void> {
+		return this.withEngine((engine) => engine.replaceWorkspace(files));
+	}
+
+	public async upsertWorkspace(file: FileIndex): Promise<void> {
+		return this.withEngine((engine) => engine.upsertWorkspace(file));
+	}
+
+	public async removeWorkspace(uri: string): Promise<void> {
+		return this.withEngine((engine) => engine.removeWorkspace(uri));
+	}
+
+	public async workspaceStats(): Promise<IndexStats> {
+		return this.withEngine((engine) => engine.workspaceStats());
+	}
+
+	public async workspaceElement(path: string): Promise<IndexElement | undefined> {
+		return this.withEngine((engine) => engine.workspaceElement(path));
+	}
+
+	public async resolveWorkspaceTarget(
+		targetPath: string,
+		targetDest?: string,
+		sourceFile?: string
+	): Promise<ElementResolution> {
+		return this.withEngine((engine) =>
+			engine.resolveWorkspaceTarget(targetPath, targetDest, sourceFile)
+		);
+	}
+
+	public async workspaceReferencesFor(target: IndexElement): Promise<IndexReference[]> {
+		return this.withEngine((engine) => engine.workspaceReferencesFor(target));
+	}
+
+	public async workspaceDefinition(definitionRef: string): Promise<DefinitionInfo | undefined> {
+		return this.withEngine((engine) => engine.workspaceDefinition(definitionRef));
+	}
+
+	public async workspaceDefinitionEntry(rawPath: string): Promise<IndexDefinition | undefined> {
+		return this.withEngine((engine) => engine.workspaceDefinitionEntry(rawPath));
+	}
+
+	public async workspaceDefinitionCandidateCount(rawPath: string): Promise<number> {
+		return this.withEngine((engine) => engine.workspaceDefinitionCandidateCount(rawPath));
+	}
+
+	public async workspaceDefinitionUsers(
+		definitionPath: string
+	): Promise<Array<IndexElement | IndexReference>> {
+		return this.withEngine((engine) => engine.workspaceDefinitionUsers(definitionPath));
 	}
 
 	public async searchDocument(docId: number, query: string, options: FindOptions): Promise<FindResult> {		return this.withDocument(docId, (_document, engine, processId) => {
@@ -685,6 +745,21 @@ export async function createEngineSupervisor(options: EngineSupervisorOptions): 
 			computeDiff: (left, right, diffOptions) => supervisor.computeDiff(left, right, diffOptions),
 			patchDiff: (left, right, edit) => supervisor.patchDiff(left, right, edit),
 			planCopy: (request) => supervisor.planCopy(request),
+			projectionFor: (uri) => supervisor.projectionFor(uri),
+			replaceWorkspace: (files) => supervisor.replaceWorkspace(files),
+			upsertWorkspace: (file) => supervisor.upsertWorkspace(file),
+			removeWorkspace: (uri) => supervisor.removeWorkspace(uri),
+			workspaceStats: () => supervisor.workspaceStats(),
+			workspaceElement: (path) => supervisor.workspaceElement(path),
+			resolveWorkspaceTarget: (targetPath, targetDest, sourceFile) =>
+				supervisor.resolveWorkspaceTarget(targetPath, targetDest, sourceFile),
+			workspaceReferencesFor: (target) => supervisor.workspaceReferencesFor(target),
+			workspaceDefinition: (definitionRef) => supervisor.workspaceDefinition(definitionRef),
+			workspaceDefinitionEntry: (rawPath) => supervisor.workspaceDefinitionEntry(rawPath),
+			workspaceDefinitionCandidateCount: (rawPath) =>
+				supervisor.workspaceDefinitionCandidateCount(rawPath),
+			workspaceDefinitionUsers: (definitionPath) =>
+				supervisor.workspaceDefinitionUsers(definitionPath),
 			searchDocument: (docId, query, options) => supervisor.searchDocument(docId, query, options),
 			replaceDocument: (docId, request) => supervisor.replaceDocument(docId, request),
 			searchDiff: (left, right, query, options, changesOnly) =>
