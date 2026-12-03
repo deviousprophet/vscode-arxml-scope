@@ -1,7 +1,12 @@
 import * as assert from 'assert';
 
 import type { EcucRow } from '../../core/ecuc/renderRows';
+import { buildRows } from '../../core/ecuc/renderRows';
+import { scanEcucValues } from '../../core/ecuc/scanner';
+import { buildNodeIndex } from '../../core/ecuc/nodeId';
 import type { DiffCell, DiffDocument, DiffRow } from '../../core/diff/diffModel';
+import { buildDiffDocument } from '../../core/diff/diffModel';
+import { fixtureText } from '../core/modelTestUtils';
 import {
 	compareEditFlushOrder,
 	draftKey,
@@ -197,6 +202,26 @@ function oneSidedDiffRow(
 		changes: [],
 		haystack: row.haystack
 	};
+}
+
+function diffFixture(leftFixture: string, rightFixture: string): DiffDocument {
+	const side = (text: string) => {
+		const model = scanEcucValues(text);
+		const index = buildNodeIndex(model);
+		return { rows: buildRows(model).rows, rangeOf: (id: string) => index.byId.get(id)?.range };
+	};
+	const left = side(fixtureText(leftFixture));
+	const right = side(fixtureText(rightFixture));
+	return buildDiffDocument(
+		{ name: 'left.arxml', path: '/work/left.arxml' },
+		{ name: 'right.arxml', path: '/work/right.arxml' },
+		left.rows,
+		right.rows,
+		left.rangeOf,
+		right.rangeOf,
+		undefined,
+		{ semanticMatching: true }
+	);
 }
 
 /** A removed subtree, an added one and a shared one, as the merged list produces them. */
@@ -934,6 +959,55 @@ suite('synthetic ECUC document', () => {
 				}
 			});
 		}
+	});
+
+	test('a paired container whose content becomes empty keeps a block on both sides', () => {
+		const document = diffFixture(
+			'semantic/emptied-parent.left.arxml',
+			'semantic/emptied-parent.right.arxml'
+		);
+		const parentA = document.rows.find((row) => (row.left ?? row.right)?.label === 'ParentA');
+		assert.ok(parentA, 'ParentA is a row');
+		assert.strictEqual(parentA.status, 'unchanged', 'ParentA stays paired');
+		assert.ok(
+			document.rows.some((row) => row.status === 'removed' && row.left?.label === 'Moved'),
+			'Moved is removed under ParentA'
+		);
+		assert.ok(
+			document.rows.some((row) => row.status === 'added' && row.right?.label === 'Moved'),
+			'Moved is added under ParentB'
+		);
+
+		const perSide = buildDiffSyntheticDocuments(document);
+		const left = perSide.left.text.split('\n');
+		const right = perSide.right.text.split('\n');
+
+		const rightHeader = right.findIndex((line) => line.includes('ParentA "ParentA"'));
+		assert.ok(rightHeader >= 0, 'the empty ParentA renders on the right');
+		assert.ok(!right[rightHeader].includes('{ }'), 'the empty paired container is a block, not inline');
+		assert.strictEqual(right[rightHeader + 1].trim(), '{');
+		const rightClose = right.findIndex((line, at) => at > rightHeader && line.trim() === '}');
+		assert.ok(rightClose > rightHeader, 'the empty ParentA block closes');
+		assert.ok(
+			!right.slice(rightHeader + 1, rightClose).some((line) => line.includes('Moved')),
+			'the empty block has no child'
+		);
+
+		const leftHeader = left.findIndex((line) => line.includes('ParentA "ParentA"'));
+		assert.ok(leftHeader >= 0, 'ParentA renders on the left');
+		assert.strictEqual(left[leftHeader + 1].trim(), '{');
+		assert.ok(left.some((line) => line.includes('Moved "Moved"')), 'the left keeps the moved child');
+
+		const leftParentB = left.findIndex((line) => line.includes('ParentB "ParentB"'));
+		assert.ok(leftParentB >= 0, 'the empty ParentB renders on the left');
+		assert.ok(!left[leftParentB].includes('{ }'), 'the mirror empty parent is a block');
+		assert.strictEqual(left[leftParentB + 1].trim(), '{');
+		const leftBClose = left.findIndex((line, at) => at > leftParentB && line.trim() === '}');
+		assert.ok(leftBClose > leftParentB, 'the empty ParentB block closes');
+		assert.ok(
+			!left.slice(leftParentB + 1, leftBClose).some((line) => line.includes('Moved')),
+			'the mirror empty block has no child'
+		);
 	});
 
 	test('a diff row with no label colors its quoted short name as the node label', () => {

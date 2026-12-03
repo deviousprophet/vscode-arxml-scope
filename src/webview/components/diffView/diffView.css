@@ -449,6 +449,17 @@ body.vscode-high-contrast .diff-row .word-changed[data-word-side] {
 	background: transparent;
 	outline: 1px dotted var(--vscode-contrastBorder, var(--vscode-focusBorder));
 }
+/* Semantic status wins over Monaco's line alignment: an identical subtree under
+ * another parent must still read as removed/added on its own side. */
+.monaco-diff-editor .cdr.arxml-sem-removed {
+	background-color: var(--diff-removed-bg) !important;
+}
+.monaco-diff-editor .cdr.arxml-sem-added {
+	background-color: var(--diff-added-bg) !important;
+}
+.monaco-diff-editor .cdr.arxml-sem-context {
+	background-color: var(--vscode-editor-background) !important;
+}
 @media (max-width: 720px) {
 	.toolbar {
 		padding: 0 4px;
