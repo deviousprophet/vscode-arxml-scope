@@ -1,3 +1,0 @@
-{"file":".trellis/spec/frontend/components/component-sidebar-conditions-panel.md","reason":"Conditions panel row, value and action contract"}
-{"file":".trellis/spec/frontend/editor-lifecycle.md","reason":"Webview boot, conditions callback and document push lifecycle"}
-{"file":".trellis/spec/frontend/testing.md","reason":"Provider, preview and DOM regression expectations"}
