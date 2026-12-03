@@ -61,6 +61,14 @@ operations that can exceed one frame stream chunks and mark the last with
 | `doc.node` | one node's model entry |
 | `doc.model` | the document's module tree |
 | `index.file` | build one file's workspace `FileIndex` from the body text |
+| `index.replaceAll` / `index.upsert` / `index.remove` | maintain the engine's workspace index |
+| `index.stats` | file, element, reference and definition counts |
+| `index.fileList` | indexed file URIs in insertion order |
+| `index.element` / `index.resolveTarget` | path lookup and copy-aware resolution |
+| `index.resolveReference` / `index.referencesFor` | reverse-reference navigation |
+| `index.definition` / `index.definitionEntry` / `index.definitionCandidateCount` | definition lookup and ambiguity |
+| `index.definitionUsers` | elements/references whose `DEFINITION-REF` resolves to one definition |
+| `index.packageSources` | split-package view |
 | `diff.compute` | stream the semantic diff |
 | `diff.patch` | rows changed by one copy |
 | `diff.search` | occurrences in the last diff's cells |

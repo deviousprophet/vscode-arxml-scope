@@ -17,6 +17,7 @@ import { compileExcludes } from '../../core/index/glob';
 import type { FileIndex } from '../../core/index/indexModel';
 import { buildFileIndex } from '../../core/index/indexBuilder';
 import { WorkspaceIndex } from '../../core/index/workspaceIndex';
+import { resolveDefinition } from '../../core/index/definitions';
 import { detectEncoding } from '../../core/text/encoding';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -40,6 +41,7 @@ interface Query {
 	index?: number;
 	sourceFile?: string;
 	dest?: string;
+	definitionRef?: string;
 	clone?: boolean;
 	result: unknown;
 }
@@ -113,6 +115,8 @@ function answer(index: WorkspaceIndex, query: Query): unknown {
 		}
 		case 'definitionEntry':
 			return plain(index.definitionEntry(query.path!));
+		case 'definitionInfo':
+			return plain(resolveDefinition(index, query.definitionRef!));
 		case 'definitionCandidateCount':
 			return index.definitionCandidateCount(query.path!);
 		case 'definitionUsers':

@@ -8,6 +8,7 @@
 //! copy-aware reverse-reference map exactly.
 
 pub mod builder;
+pub mod definitions;
 pub mod encoding;
 pub mod glob;
 pub mod model;
@@ -16,6 +17,10 @@ pub mod stream;
 pub mod workspace;
 
 pub use builder::{build_file_index, build_file_index_chunked, FileIndexBuilder};
+pub use definitions::{
+    definition_info, definition_range, definition_type, file_name_of, multiplicity_text,
+    multiplicity_value, resolve_definition, DefinitionInfo,
+};
 pub use encoding::{decode, decode_with, detect_encoding, DetectedEncoding};
 pub use glob::{compile_excludes, ExcludeMatcher};
 pub use model::{FileIndex, IndexDefinition, IndexElement, IndexReference, IndexStats};
