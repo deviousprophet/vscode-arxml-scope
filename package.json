@@ -2,7 +2,7 @@
   "name": "vscode-arxml-scope",
   "displayName": "ARXML Scope",
   "description": "Browse and edit AUTOSAR ECUC-Values ARXML files in VS Code.",
-  "version": "0.14.2",
+  "version": "0.15.0",
   "publisher": "deviousprophet",
   "license": "MIT",
   "repository": {
@@ -350,7 +350,7 @@
     "design:lint": "npx -y -p @google/design.md@0.4.0 designmd lint DESIGN.md",
     "test": "vscode-test",
     "parity:index": "npm run pretest && vscode-test --grep \"index parity|navigation parity\"",
-  "test:boot": "vscode-test --grep \"boot end-to-end\"",
+    "test:boot": "vscode-test --grep \"boot end-to-end\"",
     "benchmark": "node src/test/benchmarks/runBenchmark.ts",
     "benchmark:index": "cargo bench --manifest-path rust/Cargo.toml -p arxml-core --bench index_bench --",
     "engine:build": "node scripts/build-engine.mjs",
