@@ -21,6 +21,7 @@ lives in the [`ux-review` Preview mode](../../.agents/skills/ux-review/SKILL.md)
 | Rust core | parse, ids, rows, edit plans, merge index, digests | `cargo test --workspace` |
 | Engine process | protocol, lifecycle, byte-for-byte row parity with the TypeScript oracle | `npm run engine:smoke`, `npm test` (`src/test/parity`) |
 | Performance | ceilings and payload sizes on the 20–26 MiB fixtures | `npm run benchmark` |
+| Rust index performance | build, query, update and retained heap on the synthetic 1 MiB and 54 MiB workspaces | `npm run benchmark:index` (see [BENCHMARKS.md](BENCHMARKS.md)) |
 | Local sample | a real private ARXML, never committed | `ARXML_SCOPE_SAMPLE=… npm run benchmark sampleFile` |
 
 Run order for a change: `check-types` → `lint` → `cargo test`/`clippy`/`fmt` →

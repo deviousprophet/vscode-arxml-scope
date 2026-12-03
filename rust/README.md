@@ -19,6 +19,7 @@ cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D war
 cargo fmt --manifest-path rust/Cargo.toml --all -- --check
 npm run engine:build        # writes dist/engine/<platform>-<arch>/arxml-engine[.exe]
 npm run engine:smoke        # spawn, handshake, chunked open, rows, plan, diff, patch
+npm run benchmark:index     # Rust index build/query/update, measured numbers in docs/contributor/BENCHMARKS.md
 ```
 
 Row-store parity is a Mocha suite (`src/test/parity/rowParity.test.ts`) and runs in
@@ -48,6 +49,7 @@ operations that can exceed one frame stream chunks and mark the last with
 | Operation | Purpose |
 |-----------|---------|
 | `hello` | protocol version and engine version |
+| `status` | engine process resident memory for `Show Engine Status` |
 | `shutdown` | end the process |
 | `doc.open` | open a document from one body frame |
 | `doc.open.begin` / `doc.open.chunk` / `doc.open.end` | chunked document open |
@@ -90,8 +92,8 @@ The host runs the process through a supervisor. If the process exits or answers 
 a protocol error, a new one is spawned with bounded backoff, the live documents are
 reopened with their last text and row options, and the host's document ids stay
 stable. Repeated failures stop with an actionable error. `ARXML Scope: Show Engine
-Status` reports state, pid, uptime, restarts, memory on Linux and the last error, and
-offers a restart.
+Status` reports state, pid, uptime, restarts, memory on Linux, Windows and macOS
+and the last error, and offers a restart.
 
 ## Platform support
 

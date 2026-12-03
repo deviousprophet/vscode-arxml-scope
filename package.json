@@ -352,6 +352,7 @@
     "parity:index": "npm run pretest && vscode-test --grep \"index parity|navigation parity\"",
   "test:boot": "vscode-test --grep \"boot end-to-end\"",
     "benchmark": "node src/test/benchmarks/runBenchmark.ts",
+    "benchmark:index": "cargo bench --manifest-path rust/Cargo.toml -p arxml-core --bench index_bench --",
     "engine:build": "node scripts/build-engine.mjs",
     "rust:test": "cargo test --manifest-path rust/Cargo.toml --workspace",
     "rust:fmt": "cargo fmt --manifest-path rust/Cargo.toml --all -- --check",

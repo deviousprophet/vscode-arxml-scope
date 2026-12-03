@@ -37,6 +37,7 @@ class FakeClient {
 
 	private readonly handlers: Record<string, (header: Record<string, unknown>, body?: string | Buffer) => EngineChunk> = {
 		hello: () => this.chunk({ protocol: 1, engine: 'fake-1' }),
+		status: () => this.chunk({ memoryBytes: 12 * 1024 * 1024 }),
 		'doc.open': (header, body) => {
 			const docId = this.nextDocument++;
 			this.opened.set(docId, { uri: String(header.uri), text: String(body ?? '') });
@@ -292,7 +293,7 @@ suite('engine supervisor', () => {
 			assert.match(text, /engine version:\s+fake-1/);
 			assert.match(text, /pid:\s+4242/);
 			assert.match(text, /open documents:\s+0/);
-			assert.match(text, /memory:\s+(unavailable|\d)/);
+			assert.match(text, /memory:\s+12 MiB/);
 			assert.match(text, /last error:\s+none/);
 		} finally {
 			engine.dispose();

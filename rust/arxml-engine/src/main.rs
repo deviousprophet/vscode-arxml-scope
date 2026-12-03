@@ -9,6 +9,8 @@
 //! operations mark the last frame with `"chunk":{"last":true}`. A malformed frame
 //! is a protocol error: the process exits 1 and the client restarts it.
 
+mod memory;
+
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -217,6 +219,16 @@ impl Engine {
                     "ok": true,
                     "protocol": arxml_core::ENGINE_PROTOCOL,
                     "engine": arxml_core::engine_version(),
+                }),
+                &[],
+            )
+            .map_err(|error| error.to_string()),
+            "status" => write_frame(
+                &mut out,
+                &json!({
+                    "id": id,
+                    "ok": true,
+                    "memoryBytes": memory::resident_bytes(),
                 }),
                 &[],
             )

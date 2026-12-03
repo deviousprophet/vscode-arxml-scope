@@ -15,7 +15,8 @@ npm test        # compiles first, then drives a real VS Code instance
 ```
 
 `npm run compile` and `npm test` build the Rust engine binary first (`npm run engine:build`).
-`npm run benchmark` runs the optional performance suite. The engine and its protocol are
+`npm run benchmark` runs the optional TypeScript performance suite, and
+`npm run benchmark:index` runs the Rust index benchmark. The engine and its protocol are
 described in [ENGINE.md](ENGINE.md) and [`rust/README.md`](../../rust/README.md).
 
 ## Where to go next
@@ -23,6 +24,7 @@ described in [ENGINE.md](ENGINE.md) and [`rust/README.md`](../../rust/README.md)
 | Topic | Page |
 |---|---|
 | Regression layers, gates, case IDs and known gaps | [TEST_PLAN.md](TEST_PLAN.md) |
+| Index benchmark commands, fixture and measured release targets | [BENCHMARKS.md](BENCHMARKS.md) |
 | Preview commands, seeded states, outputs and limits | [.agents/skills/ux-review/references/WEBVIEW_PREVIEW.md](../../.agents/skills/ux-review/references/WEBVIEW_PREVIEW.md) and the [`ux-review` Preview mode](../../.agents/skills/ux-review/SKILL.md) |
 | Engine lifecycle, status and limits | [ENGINE.md](ENGINE.md) |
 | Agent test rules and the preview full-set gate | [`testing.md`](../../.trellis/spec/frontend/testing.md) |
