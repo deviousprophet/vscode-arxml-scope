@@ -76,6 +76,11 @@ enum Query {
         path: String,
         result: Value,
     },
+    DefinitionInfo {
+        #[serde(rename = "definitionRef")]
+        definition_ref: String,
+        result: Value,
+    },
     DefinitionUsers {
         path: String,
         result: Value,
@@ -168,6 +173,10 @@ fn answer(index: &mut WorkspaceIndex, query: &Query) -> Value {
         Query::DefinitionCandidateCount { path, .. } => {
             serde_json::to_value(index.definition_candidate_count(path)).expect("candidate count")
         }
+        Query::DefinitionInfo { definition_ref, .. } => {
+            serde_json::to_value(arxml_core::index::resolve_definition(index, definition_ref))
+                .expect("definition info")
+        }
         Query::DefinitionUsers { path, .. } => {
             serde_json::to_value(index.definition_users(path)).expect("definition users")
         }
@@ -201,6 +210,7 @@ fn assert_answers(index: &mut WorkspaceIndex, golden: &Golden, mode: &str) {
             | Query::ReferencesForAt { result, .. }
             | Query::DefinitionEntry { result, .. }
             | Query::DefinitionCandidateCount { result, .. }
+            | Query::DefinitionInfo { result, .. }
             | Query::DefinitionUsers { result, .. }
             | Query::Stats { result }
             | Query::FileList { result }

@@ -2638,6 +2638,152 @@
           "file:///references-b.arxml"
         ]
       }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/TimeoutSeconds",
+      "result": {
+        "kind": "ECUC-INTEGER-PARAM-DEF",
+        "type": "Integer",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "range": "0 .. 65535",
+        "defaultValue": "30",
+        "description": "Timeout in seconds."
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/SampleRate",
+      "result": {
+        "kind": "ECUC-FLOAT-PARAM-DEF",
+        "type": "Float",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "range": "0.5 .. 100",
+        "defaultValue": "1.5"
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/Enabled",
+      "result": {
+        "kind": "ECUC-BOOLEAN-PARAM-DEF",
+        "type": "Boolean",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "defaultValue": "true"
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/Greeting",
+      "result": {
+        "kind": "ECUC-STRING-PARAM-DEF",
+        "type": "String",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "range": "1 .. 32 chars",
+        "defaultValue": "hello"
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/Mode",
+      "result": {
+        "kind": "ECUC-ENUMERATION-PARAM-DEF",
+        "type": "Enumeration",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "defaultValue": "FAST",
+        "literals": [
+          "FAST",
+          "SLOW"
+        ],
+        "description": "Operating mode."
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/EntryPoint",
+      "result": {
+        "kind": "ECUC-FUNCTION-NAME-DEF",
+        "type": "Function name",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml"
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/BufferSymbol",
+      "result": {
+        "kind": "ECUC-LINKER-SYMBOL-DEF",
+        "type": "Linker symbol",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml"
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/PeerRef",
+      "result": {
+        "kind": "ECUC-REFERENCE-DEF",
+        "type": "Reference",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "multiplicity": "0..*",
+        "destination": "ECUC-REFERENCE-DEF"
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main/PeerIref",
+      "result": {
+        "kind": "ECUC-INSTANCE-REFERENCE-DEF",
+        "type": "Instance reference",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "destination": "ECUC-CONTAINER-VALUE"
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef/Main",
+      "result": {
+        "kind": "ECUC-PARAM-CONF-CONTAINER-DEF",
+        "type": "Container",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "multiplicity": "1",
+        "description": "Main settings for the synthetic sample."
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModuleDef",
+      "result": {
+        "kind": "ECUC-MODULE-DEF",
+        "type": "Module",
+        "file": "file:///module-def.arxml",
+        "fileName": "module-def.arxml",
+        "multiplicity": "0..1",
+        "description": "Synthetic module used by the index tests."
+      }
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/D/C1b",
+      "result": null
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/Synthetic/SampleModule/Main/Sub",
+      "result": null
+    },
+    {
+      "kind": "definitionInfo",
+      "definitionRef": "/missing",
+      "result": null
     }
   ],
   "excludes": [
