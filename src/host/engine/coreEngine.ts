@@ -120,12 +120,18 @@ export interface EngineCopyRequest {
 
 export type EngineCopyPlan = CopyPlan;
 
+/**
+ * Reads the host's current text for a document. The engine calls it on open and on
+ * every replay after a restart, so the supervisor never keeps a second full text.
+ */
+export type EngineTextSource = () => string;
+
 export interface CoreEngine {
 	readonly kind: EngineKind;
 	/** The protocol version the running engine reported during the handshake. */
 	readonly protocol: number;
 	/** Opens one document handle; the engine keeps the text, the model and the rows. */
-	openDocument(uri: string, text: string, options: EngineRowOptions): Promise<number>;
+	openDocument(uri: string, readText: EngineTextSource, options: EngineRowOptions): Promise<number>;
 	planEdit(docId: number, request: EngineEditRequest): Promise<EngineEditPlan>;
 	/** Applies text changes; `patch` is absent when the answer was not a row patch. */
 	updateDocument(docId: number, edits: readonly EngineTextChange[]): Promise<EngineRowPatch | undefined>;
@@ -252,8 +258,8 @@ export function createEngine(client: EngineClient, version: string): CoreEngine 
 	return {
 		kind: 'rust',
 		protocol: EXPECTED_PROTOCOL,
-		openDocument: async (uri, text, options) => {
-			const bytes = Buffer.from(text, 'utf8');
+		openDocument: async (uri, readText, options) => {
+			const bytes = Buffer.from(readText(), 'utf8');
 			if (bytes.length > MAX_DOCUMENT) {
 				throw new EngineError(
 					`document is ${Math.round(bytes.length / (1024 * 1024))} MiB; the engine accepts at most ${MAX_DOCUMENT / (1024 * 1024)} MiB`,
@@ -263,7 +269,7 @@ export function createEngine(client: EngineClient, version: string): CoreEngine 
 			if (bytes.length > DATAGRAM_LIMIT) {
 				return openChunked(client, uri, options, bytes);
 			}
-			const opened = await client.request('doc.open', { uri, options }, text);
+			const opened = await client.request('doc.open', { uri, options }, bytes);
 			return documentId(opened);
 		},
 		planEdit: async (docId, request) => {

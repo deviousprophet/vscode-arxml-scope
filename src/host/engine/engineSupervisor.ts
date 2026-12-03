@@ -27,7 +27,8 @@ import {
 	type EngineEditRequest,
 	type EngineRowOptions,
 	type EngineRowPatch,
-	type EngineTextChange
+	type EngineTextChange,
+	type EngineTextSource
 } from './coreEngine';
 import type {
 	DiffFindResult,
@@ -61,21 +62,11 @@ interface LiveDocument {
 	/** The id the host holds; never changes. */
 	id: number;
 	uri: string;
-	/** Last text the host reported, so a replay reopens what the user sees. */
-	text: string;
+	/** Reads the host's current text, so a replay reopens what the user sees. */
+	readText: EngineTextSource;
 	options: EngineRowOptions;
 	/** The current process's id; replaced after a replay. */
 	processId?: number;
-}
-
-/** Sorts and applies UTF-16 edits the same way the engine does. */
-export function applyTextChanges(text: string, edits: readonly EngineTextChange[]): string {
-	const ordered = [...edits].sort((left, right) => right.start - left.start);
-	let next = text;
-	for (const edit of ordered) {
-		next = `${next.slice(0, edit.start)}${edit.text}${next.slice(edit.end)}`;
-	}
-	return next;
 }
 
 const PROCESS_FAILURES = new Set(['exited', 'protocol', 'fatal', 'disposed']);
@@ -182,11 +173,11 @@ export class EngineSupervisor implements CoreEngine {
 		await this.ensureEngine();
 	}
 
-	public async openDocument(uri: string, text: string, options: EngineRowOptions): Promise<number> {
+	public async openDocument(uri: string, readText: EngineTextSource, options: EngineRowOptions): Promise<number> {
 		return this.withEngine(async (engine) => {
-			const processId = await engine.openDocument(uri, text, options);
+			const processId = await engine.openDocument(uri, readText, options);
 			const id = this.nextDocumentId++;
-			this.documents.set(id, { id, uri, text, options, processId });
+			this.documents.set(id, { id, uri, readText, options, processId });
 			return id;
 		});
 	}
@@ -199,19 +190,7 @@ export class EngineSupervisor implements CoreEngine {
 		docId: number,
 		edits: readonly EngineTextChange[]
 	): Promise<EngineRowPatch | undefined> {
-		const document = this.requireDocument(docId);
-		const previous = document.text;
-		document.text = applyTextChanges(document.text, edits);
-		try {
-			return await this.withDocument(docId, (_live, engine, processId) =>
-				engine.updateDocument(processId, edits)
-			);
-		} catch (error) {
-			if (!isProcessFailure(error)) {
-				document.text = previous;
-			}
-			throw error;
-		}
+		return this.withDocument(docId, (_live, engine, processId) => engine.updateDocument(processId, edits));
 	}
 
 	public async computeDiff(
@@ -426,7 +405,7 @@ export class EngineSupervisor implements CoreEngine {
 		const version = validated.version;
 		const engine = createEngine(client, version);
 		for (const document of this.documents.values()) {
-			document.processId = await engine.openDocument(document.uri, document.text, document.options);
+			document.processId = await engine.openDocument(document.uri, document.readText, document.options);
 		}
 		return { engine, version };
 	}

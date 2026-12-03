@@ -100,7 +100,7 @@ async function firstDocument(
 
 /** The engine builds the rows and the diff; the host only uploads text. */
 async function prepareSide(engine: CoreEngine, document: vscode.TextDocument): Promise<PreparedSide> {
-	const docId = await engine.openDocument(document.uri.toString(), document.getText(), {
+	const docId = await engine.openDocument(document.uri.toString(), () => document.getText(), {
 		sort: 'all',
 		sortExcept: SORT_EXCEPTIONS
 	});
