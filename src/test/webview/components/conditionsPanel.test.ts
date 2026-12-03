@@ -92,11 +92,16 @@ suite('ConditionsPanel component', () => {
 			assert.deepStrictEqual(childClasses(first), [
 				'condition-name-text',
 				'punct',
+				'condition-value-slot',
 				'condition-actions',
 			]);
 			assert.deepStrictEqual(
 				Array.from(first.children[2].children).map((child: any) => child.className),
-				['condition-state', 'act-btn condition-edit']
+				['condition-state']
+			);
+			assert.deepStrictEqual(
+				Array.from(first.children[3].children).map((child: any) => child.className),
+				['act-btn condition-edit']
 			);
 			const state = first.querySelector('.condition-state');
 			assert.strictEqual(state.textContent, 'unknown');
@@ -115,14 +120,18 @@ suite('ConditionsPanel component', () => {
 			assert.deepStrictEqual(childClasses(manual), [
 				'condition-name-text',
 				'punct',
-				'condition-value-text',
+				'condition-value-slot',
 				'condition-actions',
 			]);
 			assert.strictEqual(manual.querySelector('.condition-value-text').title, 'Value: 3');
 			assert.strictEqual(manual.querySelector('.condition-state').hidden, true);
 			assert.deepStrictEqual(
+				Array.from(manual.children[2].children).map((child: any) => child.className),
+				['condition-value-text', 'condition-state']
+			);
+			assert.deepStrictEqual(
 				Array.from(manual.children[3].children).map((child: any) => child.className),
-				['condition-state', 'act-btn condition-edit', 'act-btn condition-remove']
+				['act-btn condition-edit', 'act-btn condition-remove']
 			);
 		} finally {
 			dom.restore();

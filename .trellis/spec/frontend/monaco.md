@@ -144,6 +144,9 @@ Ownership:
   `arxml-copied-line-bg` for the same ids (`copyDirty` on the editor protocol). Neither
   uses diff paint classes, so added/removed/changed meaning is unchanged; both clear on a
   save acknowledgement.
+- Condition-disabled rows and their descendants use `inlineClassName: 'arxml-disabled'`,
+  not a whole-line `className`: Monaco renders the latter on the empty `.cdr` overlay under
+  `.view-overlays`, so it dims nothing. The class must land on the text spans.
 - `Show all` / `Show diff` and `Context` change `hideUnchangedRegions`:
   `enabled = changesOnly`, `contextLineCount = contextActive ? 5 : 0`,
   `minimumLineCount: 3`. The toolbar control only changes these options.

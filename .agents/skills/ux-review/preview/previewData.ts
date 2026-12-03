@@ -54,6 +54,7 @@ export const STATES: PreviewState[] = [
 	{ name: 'editor', page: 'editor', width: 1400, height: 900, select: true },
 	{ name: 'editor-syntax', page: 'editor', width: 1400, height: 900 },
 	{ name: 'editor-syscond', page: 'editor', width: 1400, height: 900 },
+	{ name: 'editor-condition-disabled', page: 'editor', width: 1400, height: 900, select: true },
 	{ name: 'editor-labels', page: 'editor', width: 1400, height: 900 },
 	{ name: 'editor-dirty', page: 'editor', width: 1400, height: 900, edit: '42' },
 	{ name: 'editor-copied', page: 'editor', width: 1400, height: 900, copied: true },
@@ -397,6 +398,20 @@ function syscondDocument(): { rows: EcucRow[]; selectedId?: string } {
 	return { rows, selectedId: selected?.id };
 }
 
+/** A container whose SYSCOND is false, so the container and its child are disabled. */
+const CONDITION_DISABLED_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<AUTOSAR xmlns="http://autosar.org/schema/r4.0"><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS><ECUC-MODULE-CONFIGURATION-VALUES><SHORT-NAME>Cond</SHORT-NAME><DEFINITION-REF DEST="ECUC-MODULE-DEF">/P/Cond</DEFINITION-REF><CONTAINERS><ECUC-CONTAINER-VALUE><SHORT-NAME>Outer</SHORT-NAME><DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/P/Cond/Outer</DEFINITION-REF><VARIATION-POINT><SW-SYSCOND>(<SYSC-REF DEST="SW-SYSTEMCONST">/P/Cond/ENABLE_SC</SYSC-REF> == 1)</SW-SYSCOND></VARIATION-POINT><PARAMETER-VALUES><ECUC-NUMERICAL-PARAM-VALUE><DEFINITION-REF DEST="ECUC-INTEGER-PARAM-DEF">/P/Cond/Outer/Value</DEFINITION-REF><VALUE>9</VALUE></ECUC-NUMERICAL-PARAM-VALUE></PARAMETER-VALUES></ECUC-CONTAINER-VALUE></CONTAINERS></ECUC-MODULE-CONFIGURATION-VALUES></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`;
+
+function conditionDisabledDocument(): { rows: EcucRow[]; selectedId?: string } {
+	const rows = buildRows(scanEcucValues(CONDITION_DISABLED_XML), {
+		sort: 'all',
+		sortExcept: SORT_EXCEPTIONS,
+		conditions: new Map([['ENABLE_SC', 0]])
+	}).rows;
+	const selected = rows.find((row) => row.label === 'Outer') ?? rows[0];
+	return { rows, selectedId: selected?.id };
+}
+
 /** A module with a normal container, a parameter and a container with no DEFINITION-REF. */
 const LABELS_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <AUTOSAR xmlns="http://autosar.org/schema/r4.0"><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS><ECUC-MODULE-CONFIGURATION-VALUES><SHORT-NAME>Labels</SHORT-NAME><DEFINITION-REF DEST="ECUC-MODULE-DEF">/P/Labels</DEFINITION-REF><CONTAINERS><ECUC-CONTAINER-VALUE><SHORT-NAME>Items</SHORT-NAME><DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/P/Labels/Items</DEFINITION-REF><PARAMETER-VALUES><ECUC-NUMERICAL-PARAM-VALUE><DEFINITION-REF DEST="ECUC-INTEGER-PARAM-DEF">/P/Labels/Items/P0000</DEFINITION-REF><VALUE>42</VALUE></ECUC-NUMERICAL-PARAM-VALUE></PARAMETER-VALUES></ECUC-CONTAINER-VALUE><ECUC-CONTAINER-VALUE><SHORT-NAME>EmptyDef</SHORT-NAME></ECUC-CONTAINER-VALUE></CONTAINERS></ECUC-MODULE-CONFIGURATION-VALUES></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`;
@@ -477,6 +492,7 @@ function syntaxText(): EditorFixture {
 const EDITOR_FIXTURES: Record<string, () => EditorFixture> = {
 	'editor-syntax': syntaxDocument,
 	'editor-syscond': syscondDocument,
+	'editor-condition-disabled': conditionDisabledDocument,
 	'editor-labels': labelsDocument,
 	'editor-details-rename': syntaxContainer,
 	'editor-rename-refusal': syntaxContainer,

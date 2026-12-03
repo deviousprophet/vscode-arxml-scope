@@ -42,6 +42,9 @@ export function mountConditionsPanel(): void;
 - The committed `data-value` is the only value read; a draft input is never persisted.
 - Clear empties values but keeps rows; Add creates an unsaved draft and sends nothing before Save.
 - Entries are reported through `onConditionsChange`, never `vscode.postMessage`.
+- Every row renders one stable `.condition-value-slot` in the value column. A committed
+  `.condition-value-text` and the `unknown` `.condition-state` both live inside it;
+  `.condition-actions` holds only the Edit/Remove or Save/Cancel buttons.
 - The name rule is shared by Save and the tests.
 
 ## Behaviour

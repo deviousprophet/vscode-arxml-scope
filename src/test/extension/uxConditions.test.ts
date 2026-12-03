@@ -75,6 +75,23 @@ suite('conditions panel (design §6)', () => {
 		}
 	});
 
+	test('a committed value and an unknown state share the value column', () => {
+		const dom = mount([
+			{ name: 'A_SC', value: '0' },
+			{ name: 'B_SC', value: '' },
+		]);
+		try {
+			const committed = panelRow(dom, 'A_SC');
+			const unknown = panelRow(dom, 'B_SC');
+			assert.ok(committed.querySelector('.condition-value-slot .condition-value-text'), 'the committed value lives in the value slot');
+			assert.ok(unknown.querySelector('.condition-value-slot .condition-state'), 'the unknown badge lives in the value slot');
+			assert.strictEqual(committed.querySelector('.condition-actions .condition-state'), null, 'the actions column has no state');
+			assert.strictEqual(unknown.querySelector('.condition-actions .condition-state'), null, 'the actions column has no state');
+		} finally {
+			dom.restore();
+		}
+	});
+
 	test('a committed empty value shows the unknown state; a draft does not', () => {
 		const dom = mount([{ name: 'A_SC', value: '' }]);
 		try {
