@@ -192,8 +192,36 @@ export async function saveDiffDocument(uri: vscode.Uri): Promise<DiffSaveOutcome
 	return (await document.save()) ? 'saved' : 'refused';
 }
 
+/** Optional overrides for a compare that has no ordinary pair of file labels. */
+export interface DiffPanelOptions {
+	/** Pane label for the left side, e.g. `<ref>:<path>` for a Git revision. */
+	leftLabel?: FileLabel;
+	/** Pane label for the right side. */
+	rightLabel?: FileLabel;
+	/** A side whose document is virtual and must never be saved. */
+	readOnlySide?: 'left' | 'right';
+}
+
+interface DiffSnapshot {
+	document: DiffDocument;
+	active: boolean;
+}
+
 export class DiffPanel {
 	public static readonly viewType = 'vscode-arxml-scope.diff';
+	private static readonly panels = new Map<vscode.WebviewPanel, DiffSnapshot>();
+
+	/** The document of the active diff panel, or the most recently updated one. */
+	public static currentDocument(): DiffDocument | undefined {
+		let fallback: DiffDocument | undefined;
+		for (const snapshot of DiffPanel.panels.values()) {
+			fallback = snapshot.document;
+			if (snapshot.active) {
+				return snapshot.document;
+			}
+		}
+		return fallback;
+	}
 
 	/**
 	 * Reads and validates both sides, then opens the read-only diff panel.
@@ -203,7 +231,8 @@ export class DiffPanel {
 		context: vscode.ExtensionContext,
 		leftUri: vscode.Uri,
 		rightUri: vscode.Uri,
-		engine: CoreEngine
+		engine: CoreEngine,
+		options: DiffPanelOptions = {}
 	): Promise<boolean> {
 		const sides = await readBoth(leftUri, rightUri);
 		if (sides === undefined) {
@@ -215,8 +244,9 @@ export class DiffPanel {
 			return false;
 		}
 
-		const leftLabel = label(leftUri);
-		const rightLabel = label(rightUri);
+		const leftLabel = options.leftLabel ?? label(leftUri);
+		const rightLabel = options.rightLabel ?? label(rightUri);
+		const readOnlySide = options.readOnlySide;
 		const initial = await firstDocument(engine, sides, leftLabel, rightLabel);
 		if (initial === undefined) {
 			return false;
@@ -233,6 +263,11 @@ export class DiffPanel {
 				localResourceRoots: [context.extensionUri],
 			}
 		);
+		const snapshot: DiffSnapshot = { document: current, active: true };
+		DiffPanel.panels.set(panel, snapshot);
+		panel.onDidChangeViewState(() => {
+			snapshot.active = panel.active;
+		});
 		const disposables: vscode.Disposable[] = [];
 		let disposed = false;
 		let refreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -282,6 +317,7 @@ export class DiffPanel {
 
 		const postDocument = async (): Promise<void> => {
 			current = { ...current, labels: labelsNow() };
+			snapshot.document = current;
 			await panel.webview.postMessage({ type: 'document', document: current, semantic });
 		};
 
@@ -292,6 +328,7 @@ export class DiffPanel {
 			}
 			const labels = labelsNow();
 			current = { ...current, labels };
+			snapshot.document = current;
 			await panel.webview.postMessage({ type: 'labels', labels });
 		};
 
@@ -613,6 +650,7 @@ export class DiffPanel {
 				return false;
 			}
 			current = applyDiffPatch(current, result.patch);
+			snapshot.document = current;
 			await panel.webview.postMessage({ type: 'documentPatch', patch: result.patch });
 			return true;
 		};
@@ -969,6 +1007,10 @@ export class DiffPanel {
 			if (!mergeMode) {
 				return;
 			}
+			if (otherSideOf(side) === readOnlySide) {
+				await refuseCopy(side, key, 'the Git revision side is read-only');
+				return;
+			}
 			if (copyInFlight) {
 				await refuseCopy(side, key, 'another copy is still running');
 				return;
@@ -1108,6 +1150,10 @@ export class DiffPanel {
 
 		/** Saves one side; a failure keeps the markers and reaches the page's error notice. */
 		const handleSave = async (side: 'left' | 'right'): Promise<void> => {
+			if (side === readOnlySide) {
+				await postError(`"${(side === 'left' ? leftLabel : rightLabel).name}" is a read-only Git revision and cannot be saved.`);
+				return;
+			}
 			const uri = side === 'left' ? leftUri : rightUri;
 			try {
 				await reportSaveOutcome(uri, await saveDiffDocument(uri));
@@ -1204,6 +1250,7 @@ export class DiffPanel {
 
 		panel.onDidDispose(() => {
 			disposed = true;
+			DiffPanel.panels.delete(panel);
 			boot.dispose();
 			clearRefreshTimer();
 			void engine.closeDocument(preparedLeft.docId);
