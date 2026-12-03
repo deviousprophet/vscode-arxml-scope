@@ -13,15 +13,15 @@ import { readFile } from 'node:fs/promises';
 
 import type { DiffDocument } from '../../core/diff/diffModel';
 import type { EcucRow } from '../../core/ecuc/renderRows';
-import type { DefinitionInfo } from '../../core/index/definitions';
 import type {
+	DefinitionInfo,
 	FileIndex,
 	IndexDefinition,
 	IndexElement,
 	IndexReference,
 	IndexStats
 } from '../../core/index/indexModel';
-import type { ElementResolution } from '../../core/index/workspaceIndex';
+import type { ElementResolution } from '../../core/index/workspaceView';
 import { EngineError, EXPECTED_PROTOCOL, type EngineClient, type EngineSpawner } from './engineClient';
 import {
 	createEngine,

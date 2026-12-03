@@ -29,8 +29,8 @@ src/
   core/               pure logic. NO `vscode` imports and no DOM.
     ecuc/             detect.ts  scanner.ts  model.ts  conditionEntry.ts  order.ts  resolve.ts
                       validate.ts  syscond.ts  nodeId.ts  renderRows.ts  haystack.ts
-    index/            xmlStream.ts (chunk-fed XML events)  indexBuilder.ts (FileIndex)
-                      indexModel.ts  workspaceIndex.ts (cross-file lookup)  definitions.ts
+    index/            xmlStream.ts (chunk-fed XML events)  indexModel.ts (engine values)
+                      workspaceView.ts (read-only snapshot projection; no store)
     validation/       types.ts  position.ts  validate.ts (seven ECUC rules)
     text/             offsets.ts (line/offset index)  xmlText.ts (entity decode)
                       arxmlFeatures.ts (ref tokens and document symbols)
@@ -100,7 +100,7 @@ testable without a running editor.
 |---|---|
 | Parsing, ordering, validation, anything over text | `src/core/` |
 | A row/document model rule | `src/core/ecuc/` |
-| A workspace index, XML stream or definition rule | `src/core/index/` |
+| An XML stream, index value type or snapshot projection | `src/core/index/` |
 | A validation rule, severity or diagnostic position rule | `src/core/validation/` |
 | An ARXML ref token or document-symbol rule | `src/core/text/arxmlFeatures.ts` |
 | Workspace discovery, streamed reads, the file watcher or the status bar | `src/host/indexService.ts` |

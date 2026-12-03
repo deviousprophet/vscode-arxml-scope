@@ -117,15 +117,17 @@ that is not obvious from the code.
 - **Types and formats live in details.** `ParameterNode.definitionDest` feeds the details Type row;
   integer values show Decimal/Hexadecimal/Binary (`0x0F`, `0b00001111`). Do not put `(= 0x…)` back
   into the Document meta; the Document shows the value once.
-- **Definition data is optional and additive.** `EcucRow.definition` is filled only when the workspace
-  index resolves the row's `DEFINITION-REF`; without a lookup no row carries the field. The Details
-  projection order is Definition type, Range, Default, Multiplicity, Values, Destination, Definition
-  description, Definition file. Do not warn about a missing definition or fall back to a guessed type.
-- **The workspace index is memory-only.** `IndexService` rebuilds it on activation and owns the
-  `**/*.arxml` watcher; the core `WorkspaceIndex` has no file or `vscode` access. A file is read through
-  a stream, upserted as one `FileIndex`, and never copied into another file's entry. A save from the
-  ECUC editor that changed only parameter values marks the file's projection stable, so the watcher's
-  one reindex is skipped; a structural, reference, unknown or still-building file always reindexes.
+- **Definition data is optional and additive.** `EcucRow.definition` is filled only when the engine
+  workspace resolves the row's `DEFINITION-REF`; without an answer no row carries the field. The
+  Details projection order is Definition type, Range, Default, Multiplicity, Values, Destination,
+  Definition description, Definition file. Do not warn about a missing definition or fall back to a
+  guessed type.
+- **The engine owns the workspace index.** `IndexService` rebuilds it on activation and owns the
+  `**/*.arxml` watcher, but it keeps only the indexed URIs and the change bookkeeping: parsing, the
+  per-URI store, definitions, the reverse map and navigation live in Rust. A file is read as text,
+  loaded once, and never copied into a TypeScript index. A save from the ECUC editor that changed only
+  parameter values marks the file's projection stable, so the watcher's one reindex is skipped; a
+  structural, reference, unknown or still-building file always reindexes.
   The status bar is hidden at zero files when the window has a workspace folder; a folder that exists
   but has no indexed `.arxml` still shows the mode so `cross-file checks off (no project)` is visible.
   Do not show `0 files indexed`.
@@ -142,11 +144,11 @@ that is not obvious from the code.
   is not followable and carries a `Target note` reason; the Document value is plain text (no
   `data-follow`/link). A same-file target selects the row; an ECUC-Values target opens that file in the
   custom editor; any other target opens the text editor.
-- **Text-editor features reuse the same index.** Document symbols, definition, references, links and
+- **Text-editor features reuse the engine index.** Document symbols, definition, references, links and
   hover are registered once for `.arxml` and return nothing when `arxmlScope.index.enabled` is false or
   the document matches `arxmlScope.index.exclude`. The text editor uses the live document text, not the
   indexed disk bytes.
-- **Copies of one path resolve together, never by guessing.** `WorkspaceIndex` keeps every candidate.
+- **Copies of one path resolve together, never by guessing.** The engine workspace keeps every candidate.
   Candidates that share kind and `DEFINITION-REF` are copies: resolution prefers the copy in the
   referencing file, otherwise returns all copies sorted; multiple local copies with one identity are
   all returned with the earliest local copy first. Differing identities stay ambiguous.

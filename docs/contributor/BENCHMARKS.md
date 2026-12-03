@@ -12,10 +12,9 @@ npm run benchmark:index                      # small and large release-size case
 npm run benchmark:index -- --smoke           # compile-and-run check, small case only
 ```
 
-`npm run benchmark` still runs the TypeScript benchmark suite, including
-`indexBenchmark` for the TypeScript oracle. `npm run benchmark:index` runs the
-Rust benchmark directly against `arxml-core`; it does not start the engine or
-serialise `FileIndex` JSON.
+`npm run benchmark` runs the TypeScript benchmark suite; the TypeScript index benchmark was retired
+with the index fallback. `npm run benchmark:index` runs the Rust benchmark directly against
+`arxml-core`; it does not start the engine or serialise `FileIndex` JSON.
 
 Each run prints one JSON record per stage. `retainedMiB` is the live Rust heap
 over the pre-fixture baseline after the source text is dropped, measured with a

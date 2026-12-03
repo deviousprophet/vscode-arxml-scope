@@ -8,8 +8,6 @@ import { isEcucValues } from '../core/ecuc/detect';
 import { buildNodeIndex } from '../core/ecuc/nodeId';
 import type { NodeEntry } from '../core/ecuc/nodeId';
 import { scanEcucValues } from '../core/ecuc/scanner';
-import { definitionInfo } from '../core/index/definitions';
-import { buildFileIndex } from '../core/index/indexBuilder';
 import { positionAt } from '../core/validation/position';
 import { documentSymbols, refTokenAt, refTokens } from '../core/text/arxmlFeatures';
 import { IndexService, indexSettings, isIndexableUri } from './indexService';
@@ -318,12 +316,11 @@ class TextFeatures
 	}
 
 	private async definitionDescription(rawPath: string): Promise<string | undefined> {
-		const definition = await this.index.definitionEntryAsync(rawPath);
-		if (definition === undefined) {
+		const info = await this.index.definitionAsync(rawPath);
+		if (info === undefined) {
 			return undefined;
 		}
-		const info = definitionInfo(definition);
-		const lines = [`**${info.type}** \`${definition.path}\``];
+		const lines = [`**${info.type}** \`${rawPath}\``];
 		appendOptionalLine(lines, 'Range', info.range);
 		appendOptionalLine(lines, 'Multiplicity', info.multiplicity);
 		appendOptionalText(lines, info.description);
@@ -466,12 +463,9 @@ class TextFeatures
 		this.cache.delete(uri);
 	}
 
-	/** Engine projection first; the TypeScript builder is only the fallback. */
+	/** The engine's projection of the document; the engine owns parsing. */
 	private async fileIndex(document: vscode.TextDocument): Promise<FileIndex> {
-		return (
-			(await this.index.fileIndexAsync(document.uri, document.getText())) ??
-			buildFileIndex(document.uri.toString(), document.getText())
-		);
+		return this.index.fileIndexAsync(document.uri, document.getText());
 	}
 }
 

@@ -8,12 +8,11 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
-import type { ElementResolution } from '../../core/index/workspaceIndex';
+import type { ElementResolution } from '../../core/index/workspaceView';
 import { buildRows } from '../../core/ecuc/renderRows';
 import { scanEcucValues } from '../../core/ecuc/scanner';
 import type { DefinitionSource, EcucEditorProvider } from '../../host/ecucEditorProvider';
 import { EcucEditorProvider as Provider } from '../../host/ecucEditorProvider';
-import type { DefinitionInfo } from '../../core/index/definitions';
 import { fixtureText } from '../core/modelTestUtils';
 import { sleep } from './testUtils';
 
@@ -73,9 +72,8 @@ suite('cross-file provider follow (extension)', () => {
 		const targetUri = vscode.Uri.file(target);
 		try {
 			const sourceIndex: DefinitionSource = {
-				definition: (_ref: string): DefinitionInfo | undefined => undefined,
 				subscribe: () => ({ dispose: () => undefined }),
-				resolveTarget: (targetPath: string): ElementResolution => {
+				resolveTargetAsync: async (targetPath: string): Promise<ElementResolution> => {
 					const targetElement = {
 						kind: 'container' as const,
 						path: '/P/T/Target',

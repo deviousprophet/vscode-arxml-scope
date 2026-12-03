@@ -30,7 +30,7 @@ import { SORT_EXCEPTIONS, orderContainers, orderMembers, orderModules } from './
 import { haystack } from './haystack';
 import { NodeIndex, buildNodeIndex } from './nodeId';
 import { ecucIntegerValue } from './numeric';
-import type { DefinitionInfo, DefinitionLookup } from '../index/definitions';
+import type { DefinitionInfo, DefinitionLookup } from '../index/indexModel';
 
 /** One quiet-source meta fragment (short name, variant, context, condition, annotation). */
 export interface MetaPart {

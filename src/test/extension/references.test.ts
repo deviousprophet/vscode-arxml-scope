@@ -3,13 +3,15 @@
  * ambiguous suffix each produce a message and no navigation, with no exception thrown.
  */
 import * as assert from 'assert';
+import * as path from 'path';
 import * as vscode from 'vscode';
 
 import { ReferenceNode } from '../../core/ecuc/model';
 import { scanEcucValues } from '../../core/ecuc/scanner';
 import { buildNodeIndex } from '../../core/ecuc/nodeId';
-import { buildFileIndex } from '../../core/index/indexBuilder';
-import { WorkspaceIndex } from '../../core/index/workspaceIndex';
+import type { FileIndex } from '../../core/index/indexModel';
+import { EngineClient } from '../../host/engine/engineClient';
+import { enginePath } from '../../host/engine/engineLoader';
 import { followReference, nodeIdForRange } from '../../host/navigation';
 import { fixtureText, slice } from '../core/modelTestUtils';
 import { fixtureUri } from './testUtils';
@@ -77,22 +79,25 @@ suite('editor references (AC6)', () => {
 		}
 	});
 
-	test('NAV-05 a parameter target with zero references lists nothing and posts no notice', () => {
-		const file = buildFileIndex(
-			'file:///params.arxml',
-			`<AUTOSAR><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS><ECUC-MODULE-CONFIGURATION-VALUES><SHORT-NAME>M</SHORT-NAME><CONTAINERS><ECUC-CONTAINER-VALUE><SHORT-NAME>C</SHORT-NAME><PARAMETER-VALUES><ECUC-NUMERICAL-PARAM-VALUE><DEFINITION-REF DEST="ECUC-INTEGER-PARAM-DEF">/P/M/C/Value</DEFINITION-REF><VALUE>7</VALUE></ECUC-NUMERICAL-PARAM-VALUE></PARAMETER-VALUES></ECUC-CONTAINER-VALUE></CONTAINERS></ECUC-MODULE-CONFIGURATION-VALUES></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`
-		);
-		const index = new WorkspaceIndex();
-		index.upsert(file);
-		const parameter = file.elements.find((element) => element.kind === 'parameter');
-		assert.ok(parameter, 'the index keeps the parameter element');
-		assert.strictEqual(parameter.path, undefined, 'a parameter has no AR path to key references by');
-		assert.deepStrictEqual(index.referencesFor(parameter), [], 'the list is empty, not a refusal');
-		assert.strictEqual(
-			index.stats().references,
-			0,
-			'a zero-reference file has no reverse-reference contribution to report'
-		);
+	test('NAV-05 a parameter target with zero references lists nothing and posts no notice', async () => {
+		const client = await EngineClient.start({ binary: enginePath(path.resolve(__dirname, '..', '..', '..')), root: path.resolve(__dirname, '..', '..', '..') });
+		try {
+			const text = `<AUTOSAR><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS><ECUC-MODULE-CONFIGURATION-VALUES><SHORT-NAME>M</SHORT-NAME><CONTAINERS><ECUC-CONTAINER-VALUE><SHORT-NAME>C</SHORT-NAME><PARAMETER-VALUES><ECUC-NUMERICAL-PARAM-VALUE><DEFINITION-REF DEST="ECUC-INTEGER-PARAM-DEF">/P/M/C/Value</DEFINITION-REF><VALUE>7</VALUE></ECUC-NUMERICAL-PARAM-VALUE></PARAMETER-VALUES></ECUC-CONTAINER-VALUE></CONTAINERS></ECUC-MODULE-CONFIGURATION-VALUES></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`;
+			const loaded = await client.request('index.load', { reset: true, uri: 'file:///params.arxml' }, text);
+			assert.ok(loaded.header.ok, String(loaded.header.reason ?? 'engine failed'));
+			const file = JSON.parse(loaded.body.toString('utf8')) as FileIndex;
+			const parameter = file.elements.find((element) => element.kind === 'parameter');
+			assert.ok(parameter, 'the index keeps the parameter element');
+			assert.strictEqual(parameter.path, undefined, 'a parameter has no AR path to key references by');
+			const references = await client.request('index.referencesFor', { element: parameter });
+			assert.ok(references.header.ok, String(references.header.reason ?? 'engine failed'));
+			assert.deepStrictEqual(JSON.parse(references.body.toString('utf8')), [], 'the list is empty, not a refusal');
+			const stats = await client.request('index.stats');
+			assert.ok(stats.header.ok, String(stats.header.reason ?? 'engine failed'));
+			assert.strictEqual((JSON.parse(stats.body.toString('utf8')) as { references: number }).references, 0);
+		} finally {
+			client.dispose();
+		}
 	});
 
 	test('NAV-02 AC6: following from the command selects the target, and resolves nothing otherwise', async () => {

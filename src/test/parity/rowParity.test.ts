@@ -33,13 +33,29 @@ function clip(value: string): string {
 	return value.length > 400 ? `${value.slice(0, 400)}...` : value;
 }
 
+/**
+ * The host row path no longer owns definition or followability annotation: the
+ * engine adds those from its workspace after row building. Row parity compares
+ * the structural store, so those engine-only fields are left out of both sides.
+ */
+function comparable(row: unknown): unknown {
+	if (row === null || typeof row !== 'object') {
+		return row;
+	}
+	const copy = { ...(row as Record<string, unknown>) };
+	delete copy.definition;
+	delete copy.definitionCount;
+	delete copy.followReason;
+	return copy;
+}
+
 /** The first row difference, or `undefined` when the stores are equal. */
 function firstDifference(actual: readonly unknown[], expected: readonly unknown[]): string | undefined {
 	if (actual.length !== expected.length) {
 		return `row count ${actual.length} !== ${expected.length}`;
 	}
 	for (let at = 0; at < actual.length; at++) {
-		if (!isDeepStrictEqual(actual[at], expected[at])) {
+		if (!isDeepStrictEqual(comparable(actual[at]), comparable(expected[at]))) {
 			return `row ${at}: engine ${clip(JSON.stringify(actual[at]))} !== oracle ${clip(JSON.stringify(expected[at]))}`;
 		}
 	}

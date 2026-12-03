@@ -18,15 +18,15 @@ import type {
 	ReplaceResult
 } from '../../core/searchModel';
 import type { EcucRow } from '../../core/ecuc/renderRows';
-import type { DefinitionInfo } from '../../core/index/definitions';
 import type {
+	DefinitionInfo,
 	FileIndex,
 	IndexDefinition,
 	IndexElement,
 	IndexReference,
 	IndexStats
 } from '../../core/index/indexModel';
-import type { ElementResolution } from '../../core/index/workspaceIndex';
+import type { ElementResolution } from '../../core/index/workspaceView';
 import { EXPECTED_PROTOCOL, EngineError, type EngineClient } from './engineClient';
 import type { EngineHealth, EngineStateListener } from './engineHealth';
 

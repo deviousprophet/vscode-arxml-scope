@@ -1,21 +1,29 @@
 import * as assert from 'assert';
 
-import { buildFileIndex } from '../../core/index/indexBuilder';
-import { WorkspaceIndex } from '../../core/index/workspaceIndex';
 import { DEFAULT_SEVERITIES, normalizeSeverities } from '../../core/validation/types';
 import { validateWorkspace, validateWorkspaceSlices } from '../../core/validation/validate';
+import { createWorkspaceView, type WorkspaceView } from '../../core/index/workspaceView';
+import { parseFile } from '../support/syncEngine';
 import { fixtureText } from './modelTestUtils';
 
 const DEFINITIONS = fixtureText('index/module-def.arxml');
 
-function workspace(valuesText: string, definitionsText = DEFINITIONS): WorkspaceIndex {
-	const index = new WorkspaceIndex();
-	index.upsert(buildFileIndex('file:///values.arxml', valuesText));
-	index.upsert(buildFileIndex('file:///module-def.arxml', definitionsText));
-	return index;
+function workspace(
+	valuesText: string,
+	definitionsText = DEFINITIONS,
+	extras: ReadonlyArray<[uri: string, text: string]> = []
+): WorkspaceView {
+	const files = [
+		parseFile('file:///values.arxml', valuesText),
+		parseFile('file:///module-def.arxml', definitionsText)
+	];
+	for (const [uri, text] of extras) {
+		files.push(parseFile(uri, text));
+	}
+	return createWorkspaceView(files);
 }
 
-function rules(index: WorkspaceIndex): string[] {
+function rules(index: WorkspaceView): string[] {
 	return validateWorkspace(index, DEFAULT_SEVERITIES).map((diagnostic) => diagnostic.rule);
 }
 
@@ -47,9 +55,7 @@ suite('ECUC validation (core)', () => {
 				`<ECUC-CONTAINER-VALUE><SHORT-NAME>C${at}</SHORT-NAME><DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/P/MDef/C</DEFINITION-REF></ECUC-CONTAINER-VALUE>`
 		).join('');
 		const text = `<AUTOSAR><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS><ECUC-MODULE-CONFIGURATION-VALUES><SHORT-NAME>M</SHORT-NAME><DEFINITION-REF DEST="ECUC-MODULE-DEF">/P/MDef</DEFINITION-REF><CONTAINERS>${containers}</CONTAINERS></ECUC-MODULE-CONFIGURATION-VALUES></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`;
-		const index = new WorkspaceIndex();
-		index.upsert(buildFileIndex('file:///values.arxml', text));
-		index.upsert(buildFileIndex('file:///module-def.arxml', VARIANT_DEFINITIONS));
+		const index = workspace(text, VARIANT_DEFINITIONS);
 
 		const sync = validateWorkspace(index, DEFAULT_SEVERITIES);
 		const iterator = validateWorkspaceSlices(index, DEFAULT_SEVERITIES);
@@ -84,8 +90,7 @@ suite('ECUC validation (core)', () => {
 	});
 
 	test('identical copies across files are silent', () => {
-		const index = workspace(CLEAN);
-		index.upsert(buildFileIndex('file:///duplicate.arxml', CLEAN));
+		const index = workspace(CLEAN, DEFINITIONS, [['file:///duplicate.arxml', CLEAN]]);
 		const diagnostics = validateWorkspace(index, DEFAULT_SEVERITIES);
 		assert.deepStrictEqual(
 			diagnostics.filter(
@@ -144,8 +149,7 @@ suite('ECUC validation (core)', () => {
 	test('cross-file copies are not summed by multiplicity', () => {
 		const definitions = `<AUTOSAR><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS><ECUC-MODULE-DEF><SHORT-NAME>MDef</SHORT-NAME><CONTAINERS><ECUC-PARAM-CONF-CONTAINER-DEF><SHORT-NAME>C</SHORT-NAME><LOWER-MULTIPLICITY>1</LOWER-MULTIPLICITY><UPPER-MULTIPLICITY>1</UPPER-MULTIPLICITY></ECUC-PARAM-CONF-CONTAINER-DEF></CONTAINERS></ECUC-MODULE-DEF></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`;
 		const values = `<AUTOSAR><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS><ECUC-MODULE-CONFIGURATION-VALUES><SHORT-NAME>M</SHORT-NAME><DEFINITION-REF DEST="ECUC-MODULE-DEF">/P/MDef</DEFINITION-REF><CONTAINERS><ECUC-CONTAINER-VALUE><SHORT-NAME>C</SHORT-NAME><DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/P/MDef/C</DEFINITION-REF></ECUC-CONTAINER-VALUE></CONTAINERS></ECUC-MODULE-CONFIGURATION-VALUES></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`;
-		const index = workspace(values, definitions);
-		index.upsert(buildFileIndex('file:///copy.arxml', values));
+		const index = workspace(values, definitions, [['file:///copy.arxml', values]]);
 		assert.ok(!rules(index).includes('multiplicity'));
 	});
 
@@ -255,8 +259,7 @@ suite('ECUC validation (core)', () => {
 		const diagnostics = validateWorkspace(index, DEFAULT_SEVERITIES, 'never');
 		assert.ok(diagnostics.some((diagnostic) => diagnostic.rule === 'duplicateShortName'));
 
-		const cross = workspace(CLEAN);
-		cross.upsert(buildFileIndex('file:///duplicate.arxml', CLEAN));
+		const cross = workspace(CLEAN, DEFINITIONS, [['file:///duplicate.arxml', CLEAN]]);
 		const hidden = validateWorkspace(cross, DEFAULT_SEVERITIES, 'never');
 		assert.ok(!hidden.some((diagnostic) => diagnostic.rule === 'duplicateShortName'));
 	});
@@ -275,8 +278,7 @@ suite('ECUC validation (core)', () => {
 			'<ECUC-NUMERICAL-PARAM-VALUE><DEFINITION-REF DEST="ECUC-INTEGER-PARAM-DEF">/Synthetic/SampleModuleDef/Main/TimeoutSeconds</DEFINITION-REF><VALUE>42</VALUE></ECUC-NUMERICAL-PARAM-VALUE>',
 			'<ECUC-TEXTUAL-PARAM-VALUE><DEFINITION-REF DEST="ECUC-STRING-PARAM-DEF">/Synthetic/SampleModuleDef/Main/Greeting</DEFINITION-REF><VALUE>hi</VALUE></ECUC-TEXTUAL-PARAM-VALUE>'
 		);
-		const index = workspace(CLEAN);
-		index.upsert(buildFileIndex('file:///split.arxml', other));
+		const index = workspace(CLEAN, DEFINITIONS, [['file:///split.arxml', other]]);
 		const duplicates = validateWorkspace(index, DEFAULT_SEVERITIES).filter(
 			(diagnostic) => diagnostic.rule === 'duplicateShortName'
 		);
@@ -486,7 +488,7 @@ suite('ECUC validation (core)', () => {
 			'</CONTAINERS>',
 			'<ECUC-CONTAINER-VALUE><SHORT-NAME>Main</SHORT-NAME><DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Synthetic/SampleModuleDef/Main</DEFINITION-REF></ECUC-CONTAINER-VALUE></CONTAINERS>'
 		);
-		const messages = (index: WorkspaceIndex, severities = DEFAULT_SEVERITIES): string[] =>
+		const messages = (index: WorkspaceView, severities = DEFAULT_SEVERITIES): string[] =>
 			validateWorkspace(index, severities)
 				.filter((diagnostic) => diagnostic.rule === 'duplicateShortName' && diagnostic.message.includes('/Synthetic/SampleModule/Main'))
 				.map((diagnostic) => diagnostic.message);
@@ -494,8 +496,9 @@ suite('ECUC validation (core)', () => {
 			'SHORT-NAME "Main" is declared 2 times for /Synthetic/SampleModule/Main (1 file).',
 		]);
 
-		const changed = workspace(CLEAN);
-		changed.upsert(buildFileIndex('file:///changed.arxml', CLEAN.replace('<VALUE>42</VALUE>', '<VALUE>43</VALUE>')));
+		const changed = workspace(CLEAN, DEFINITIONS, [
+			['file:///changed.arxml', CLEAN.replace('<VALUE>42</VALUE>', '<VALUE>43</VALUE>')]
+		]);
 		const conflicts = validateWorkspace(changed, DEFAULT_SEVERITIES).filter(
 			(diagnostic) => diagnostic.rule === 'duplicateShortName' && diagnostic.message.includes('/Synthetic/SampleModule/Main')
 		);

@@ -1,6 +1,6 @@
 /**
- * The provider's definition seam: rows carry the resolved definition and an
- * index change re-pushes an open panel without touching the document.
+ * The provider's index seam: an index change re-pushes an open panel without
+ * touching the document. Definition metadata itself arrives on the engine rows.
  */
 import * as assert from 'assert';
 import * as fs from 'fs';
@@ -9,12 +9,11 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 
 import { EcucEditorProvider, DefinitionSource } from '../../host/ecucEditorProvider';
-import type { DefinitionInfo } from '../../core/index/definitions';
 import { sleep } from './testUtils';
 
 interface PushedDocument {
 	type?: string;
-	document?: { rows?: Array<{ label?: string; definition?: DefinitionInfo }> };
+	document?: { rows?: Array<{ label?: string }> };
 }
 
 interface StubPanel {
@@ -55,40 +54,10 @@ function stubPanel(): StubPanel {
 	};
 }
 
-const DEFINITION: DefinitionInfo = {
-	kind: 'ECUC-INTEGER-PARAM-DEF',
-	type: 'Integer',
-	range: '0 .. 65535',
-	defaultValue: '30',
-	description: 'Timeout in seconds.',
-	file: 'file:///work/module-def.arxml',
-	fileName: 'module-def.arxml',
-};
-
-function assertInitialRows(messages: readonly PushedDocument[]): void {
-	const first = messages.filter((message) => message.type === 'document').pop();
-	assert.ok(first?.document?.rows, 'the initial push carries rows');
-	const timeout = first!.document!.rows!.find((row) => row.label === 'TimeoutSeconds');
-	assert.ok(timeout, 'the parameter row is present');
-	assert.strictEqual(timeout!.definition?.type, 'Integer');
-	assert.strictEqual(timeout!.definition?.range, '0 .. 65535');
-}
-
-function assertRepushedDescription(messages: readonly PushedDocument[]): void {
-	const pushes = messages.filter((message) => message.type === 'document');
-	assert.ok(pushes.length >= 2, 'the index change re-pushed the document');
-	const last = pushes[pushes.length - 1];
-	assert.strictEqual(
-		last.document!.rows!.find((row) => row.label === 'TimeoutSeconds')?.definition?.description,
-		'Timeout in seconds.'
-	);
-}
-
 suite('provider definitions (extension)', () => {
-	test('a document push carries the resolved definition and an index change re-pushes', async () => {
+	test('an index change re-pushes the open document', async () => {
 		let listener: (() => void) | undefined;
 		const source: DefinitionSource = {
-			definition: (ref) => (ref.endsWith('/TimeoutSeconds') ? DEFINITION : undefined),
 			subscribe: (next) => {
 				listener = next;
 				return { dispose: () => undefined };
@@ -106,11 +75,19 @@ suite('provider definitions (extension)', () => {
 		stub.send({ type: 'ready' });
 		await sleep(50);
 
-		assertInitialRows(stub.messages);
+		const first = stub.messages.filter((message) => message.type === 'document').pop();
+		assert.ok(first?.document?.rows, 'the initial push carries rows');
+		assert.ok(
+			first!.document!.rows!.some((row) => row.label === 'TimeoutSeconds'),
+			'the parameter row is present'
+		);
 
 		listener!();
 		await sleep(50);
-		assertRepushedDescription(stub.messages);
+		assert.ok(
+			stub.messages.filter((message) => message.type === 'document').length >= 2,
+			'the index change re-pushed the document'
+		);
 
 		stub.dispose();
 		fs.rmSync(path.dirname(file), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

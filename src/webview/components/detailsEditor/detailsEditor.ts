@@ -9,7 +9,7 @@
 import './detailsEditor.css';
 import { inspectorElement } from '../../render/dom';
 import type { EditorProviderToWebview } from '../../../webviewProtocol';
-import type { DefinitionInfo } from '../../../core/index/definitions';
+import type { DefinitionInfo } from '../../../core/index/indexModel';
 import { getSidebarState, showSidebarSection, showSidebarTab } from '../sidebar/sidebar';
 
 /**

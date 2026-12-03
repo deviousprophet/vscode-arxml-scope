@@ -1,44 +1,38 @@
 /**
  * The host-side client for the engine's workspace index.
  *
- * The engine owns the index; the host only forwards file contributions and asks
- * the navigation queries. The engine is a process, so a restart starts with an
- * empty workspace: `stale` is set on every state change and the next request
- * replays the host's snapshot once. Replay is lazy, like the document replay in
- * `EngineSupervisor`, so a crashed engine costs a restart and one replay, not a
- * rebuild on every transition.
- *
- * Mutations and queries run through one queue: a query cannot overtake an
- * upsert from the same read, and a replay always lands before the operation
- * that needed it.
+ * The engine owns every workspace lookup. This class only serializes calls,
+ * batches bulk loads, and replays the indexed files when the engine process is
+ * replaced: it keeps the URIs, not a TypeScript copy of their contents.
  */
 import type {
+	DefinitionInfo,
 	FileIndex,
 	IndexDefinition,
 	IndexElement,
 	IndexReference
 } from '../../core/index/indexModel';
-import type { ElementResolution } from '../../core/index/workspaceIndex';
-import type { EngineStateListener } from './engineHealth';
+import type { ElementResolution } from '../../core/index/workspaceView';
 import type { CoreEngine } from './coreEngine';
 
 /** The workspace-index surface the engine must expose. `CoreEngine` implements it. */
 export type WorkspaceEngine = Pick<
 	CoreEngine,
-	| 'replaceWorkspace'
-	| 'upsertWorkspace'
 	| 'loadWorkspace'
 	| 'loadWorkspaceMany'
 	| 'workspaceSnapshot'
 	| 'removeWorkspace'
 	| 'resolveWorkspaceTarget'
 	| 'workspaceReferencesFor'
+	| 'workspaceDefinition'
 	| 'workspaceDefinitionEntry'
 	| 'workspaceDefinitionCandidateCount'
 	| 'workspaceDefinitionUsers'
-> & {
-	onDidChangeState?(listener: EngineStateListener): { dispose(): void };
-};
+	| 'onDidChangeState'
+>;
+
+/** Reloads the text of indexed URIs, for replay after an engine restart. */
+export type WorkspaceReload = (uris: readonly string[]) => Promise<Array<{ uri: string; text: string }>>;
 
 /** Keep each bulk-load frame well under the 64 MiB protocol limit. */
 const LOAD_BATCH_CHARS = 4 * 1024 * 1024;
@@ -65,67 +59,59 @@ function batchTexts(
 }
 
 export class EngineWorkspace {
-	/** A new process starts with an empty workspace; the first request replays. */
-	private stale = true;
-	private tail: Promise<void> = Promise.resolve();
-	private readonly subscription?: { dispose(): void };
+	/** URIs whose text the engine currently holds; replay reloads exactly these. */
+	private readonly indexed = new Set<string>();
+	private stale = false;
+	private queue: Promise<unknown> = Promise.resolve();
 
 	constructor(
 		private readonly engine: WorkspaceEngine,
-		private readonly snapshotFallback: () => readonly FileIndex[]
+		private readonly reload: WorkspaceReload
 	) {
-		this.subscription = engine.onDidChangeState?.(() => {
-			this.stale = true;
+		engine.onDidChangeState?.((change) => {
+			if (change.state === 'running') {
+				this.stale = true;
+			}
 		});
 	}
 
 	public dispose(): void {
-		this.subscription?.dispose();
+		this.indexed.clear();
 	}
 
-	/** Replaces the whole engine workspace; the snapshot already is the truth. */
-	public replaceAll(files: readonly FileIndex[]): Promise<void> {
-		return this.schedule(async () => {
-			await this.engine.replaceWorkspace(files);
-			this.stale = false;
-		}, false);
-	}
-
-	public upsert(file: FileIndex): Promise<void> {
-		return this.schedule(() => this.engine.upsertWorkspace(file));
-	}
-
-	/** Parses one text in the engine and mirrors the returned projection. */
 	public load(uri: string, text: string): Promise<FileIndex> {
-		return this.schedule(() => this.engine.loadWorkspace(uri, text));
+		return this.schedule(async () => {
+			const file = await this.engine.loadWorkspace(uri, text);
+			this.indexed.add(uri);
+			return file;
+		});
 	}
 
-	/** Bulk replace, split into frame-sized batches; mirrors each batch's projection. */
-	public async loadMany(files: readonly { uri: string; text: string }[]): Promise<FileIndex[]> {
-		const batches = batchTexts(files);
-		if (batches.length === 0) {
-			await this.schedule(() => this.engine.loadWorkspaceMany([], true));
-			return [];
-		}
-		const loaded: FileIndex[] = [];
-		for (const [index, batch] of batches.entries()) {
-			const files = await this.schedule(() => this.engine.loadWorkspaceMany(batch, index === 0));
-			loaded.push(...files);
-		}
-		return loaded;
+	/** Replaces the whole workspace with these texts and remembers their URIs. */
+	public loadMany(files: readonly { uri: string; text: string }[]): Promise<FileIndex[]> {
+		return this.schedule(async () => {
+			const loaded = await this.loadBatches(files);
+			this.indexed.clear();
+			for (const file of files) {
+				this.indexed.add(file.uri);
+			}
+			return loaded;
+		});
 	}
 
-	/** The engine's `FileIndex[]` snapshot, read-only for validation. */
 	public snapshot(): Promise<FileIndex[]> {
 		return this.schedule(() => this.engine.workspaceSnapshot());
 	}
 
-	public definitionCandidateCount(rawPath: string): Promise<number> {
-		return this.schedule(() => this.engine.workspaceDefinitionCandidateCount(rawPath));
+	public remove(uri: string): Promise<void> {
+		return this.schedule(async () => {
+			await this.engine.removeWorkspace(uri);
+			this.indexed.delete(uri);
+		});
 	}
 
-	public remove(uri: string): Promise<void> {
-		return this.schedule(() => this.engine.removeWorkspace(uri));
+	public definitionCandidateCount(rawPath: string): Promise<number> {
+		return this.schedule(() => this.engine.workspaceDefinitionCandidateCount(rawPath));
 	}
 
 	public resolveTarget(
@@ -142,49 +128,80 @@ export class EngineWorkspace {
 		return this.schedule(() => this.engine.workspaceReferencesFor(target));
 	}
 
+	public definition(definitionRef: string): Promise<DefinitionInfo | undefined> {
+		return this.schedule(() => this.engine.workspaceDefinition(definitionRef));
+	}
+
 	public definitionEntry(rawPath: string): Promise<IndexDefinition | undefined> {
 		return this.schedule(() => this.engine.workspaceDefinitionEntry(rawPath));
 	}
 
-	public definitionUsers(
-		definitionPath: string
-	): Promise<Array<IndexElement | IndexReference>> {
+	public definitionUsers(definitionPath: string): Promise<Array<IndexElement | IndexReference>> {
 		return this.schedule(() => this.engine.workspaceDefinitionUsers(definitionPath));
 	}
 
-	/** Resolves after every queued operation has run; used by tests and shutdown. */
+	/** Resolves after every queued operation has run. */
 	public whenIdle(): Promise<void> {
-		return this.tail;
+		return this.queue.then(() => undefined);
+	}
+
+	/** Loads every batch; the workspace is replaced on the first one. */
+	private async loadBatches(
+		files: readonly { uri: string; text: string }[]
+	): Promise<FileIndex[]> {
+		const batches = batchTexts(files);
+		if (batches.length === 0) {
+			await this.engine.loadWorkspaceMany([], true);
+			return [];
+		}
+		const loaded: FileIndex[] = [];
+		for (const [index, batch] of batches.entries()) {
+			loaded.push(...(await this.engine.loadWorkspaceMany(batch, index === 0)));
+		}
+		return loaded;
+	}
+
+	/** Re-reads the indexed files and replaces the restarted engine's workspace. */
+	private async replay(): Promise<void> {
+		const uris = [...this.indexed];
+		const texts = await this.reload(uris);
+		await this.loadBatches(texts);
+		this.indexed.clear();
+		for (const file of texts) {
+			this.indexed.add(file.uri);
+		}
 	}
 
 	private async replayIfStale(replay: boolean): Promise<boolean> {
 		if (!replay || !this.stale) {
 			return false;
 		}
-		await this.engine.replaceWorkspace(this.snapshotFallback());
+		await this.replay();
 		this.stale = false;
 		return true;
 	}
 
 	private schedule<T>(run: () => Promise<T>, replay = true): Promise<T> {
-		const next = this.tail.then(async () => {
-			await this.replayIfStale(replay);
-			const result = await run();
-			// A crash can install a new process while the request is in flight, and
-			// the state listener marks the workspace stale without the reply noticing.
-			// Replay once and repeat the (idempotent) operation so the answer is not
-			// silently read from the new, empty workspace.
-			if (await this.replayIfStale(replay)) {
-				return run();
+		const next = this.queue.then(async () => {
+			let replayed = false;
+			let result: T;
+			try {
+				replayed = await this.replayIfStale(replay);
+				result = await run();
+			} catch (error) {
+				// A failed replay keeps the stale flag set; retry once so the answer is
+				// never silently read from a workspace the host did not rebuild.
+				if (!replayed && (await this.replayIfStale(true))) {
+					result = await run();
+				} else {
+					throw error;
+				}
 			}
 			return result;
 		});
 		// A failed operation must not poison the queue; the state listener marks
 		// the process stale and the next request replays in order.
-		this.tail = next.then(
-			() => undefined,
-			() => undefined
-		);
+		this.queue = next.catch(() => undefined);
 		return next;
 	}
 }

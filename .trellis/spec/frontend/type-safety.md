@@ -10,10 +10,9 @@ compiler cannot see: persisted webview state and `postMessage` payloads.
 |---|---|
 | `src/core/ecuc/model.ts` | The scanned document model: `Range`, `Suffixes`, `ModuleNode`, `ContainerNode`, `ParameterNode`, `ReferenceNode`, `EcucDocumentModel`, `SortMode`, `lastShortName`. Offsets are UTF-16 code units into the source text. |
 | `src/core/ecuc/renderRows.ts` | The row document the page receives: `EcucRow`, `RowDocument`, `RowBuildOptions`, `MetaPart`, `RowCondition`, `ParameterFormat`, plus `buildRows`, `parameterType`, `parameterFormats`, `conditionTooltip`. |
-| `src/core/index/indexModel.ts` | The workspace index values: `IndexElement`, `IndexReference`, `IndexDefinition`, `FileIndex`, `IndexStats`, `emptyFileIndex`. |
-| `src/core/index/workspaceIndex.ts` | The per-URI store and lookup surface: `WorkspaceIndex`, `IndexSubscription`; exact/unique-suffix resolution and the `revision` counter live here. |
+| `src/core/index/indexModel.ts` | The workspace index values the engine returns: `IndexElement`, `IndexReference`, `IndexDefinition`, `FileIndex`, `IndexStats`, `DefinitionInfo`, `DefinitionLookup`, `emptyFileIndex`. |
+| `src/core/index/workspaceView.ts` | The read-only snapshot projection validation consumes: `WorkspaceView`, `createWorkspaceView`, `ElementResolution`, `ReferenceResolution`, `IndexSubscription`. |
 | `src/core/index/rebuildGuard.ts` | `RebuildGuard`: the rebuild generation token that makes a pre-rebuild file read stale. |
-| `src/core/index/definitions.ts` | The display shape and normalization: `DefinitionInfo`, `DefinitionLookup`, `definitionInfo`, `definitionType`, `definitionRange`, `multiplicityValue`, `multiplicityText`. |
 | `src/core/validation/types.ts` | `DiagnosticRule`, `DiagnosticSeverity`, `EcucDiagnostic`, `SeveritySettings`, `DEFAULT_SEVERITIES`, `normalizeSeverities`. |
 | `src/core/validation/validate.ts` | `validateWorkspace`, `validateWorkspaceSlices` (the yielding form) and the seven-rule engine. |
 | `src/core/text/encoding.ts` | `DetectedEncoding`, `detectEncoding`: BOM and XML-declaration detection for the streamed index reader. |
@@ -141,10 +140,11 @@ Rules:
   the loader test.
 - The TypeScript side is the VS Code host/UI layer. Do not add a second document core
   implementation, an engine-selection setting, or a document-engine runtime fallback.
-- The workspace index is a transitional exception: the in-process `WorkspaceIndex`
-  remains the parity oracle and fallback while the Rust index is proven by
-  `npm run parity:index`. Remove the TypeScript index only after that gate passes;
-  until then the fallback logs once when the engine is unavailable.
+- The engine owns the workspace index: parsing, the workspace store, definitions, the
+  reverse map and navigation. `IndexService` keeps only the URIs and the change
+  bookkeeping; validation consumes a read-only snapshot projection and never builds a
+  TypeScript index. `npm run parity:index` compares the engine against the committed
+  golden answers, not against an in-process oracle.
 
 ## Numeric and Value Rules
 

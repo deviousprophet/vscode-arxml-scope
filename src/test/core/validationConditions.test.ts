@@ -1,23 +1,22 @@
 import * as assert from 'assert';
 
-import { buildFileIndex } from '../../core/index/indexBuilder';
-import { WorkspaceIndex } from '../../core/index/workspaceIndex';
+import { createWorkspaceView, type WorkspaceView } from '../../core/index/workspaceView';
+import { parseFile } from '../support/syncEngine';
 import { DEFAULT_SEVERITIES } from '../../core/validation/types';
 import { validateWorkspace } from '../../core/validation/validate';
 import { fixtureText } from './modelTestUtils';
 
 const FOLDER = 'validation/conditions';
 
-function conditionWorkspace(files: readonly string[]): WorkspaceIndex {
-	const index = new WorkspaceIndex();
-	index.upsert(buildFileIndex('file:///defs.arxml', fixtureText(`${FOLDER}/defs.arxml`)));
+function conditionWorkspace(files: readonly string[]): WorkspaceView {
+	const parsed = [parseFile('file:///defs.arxml', fixtureText(`${FOLDER}/defs.arxml`))];
 	for (const file of files) {
-		index.upsert(buildFileIndex(`file:///${file}.arxml`, fixtureText(`${FOLDER}/${file}.arxml`)));
+		parsed.push(parseFile(`file:///${file}.arxml`, fixtureText(`${FOLDER}/${file}.arxml`)));
 	}
-	return index;
+	return createWorkspaceView(parsed);
 }
 
-function duplicates(index: WorkspaceIndex) {
+function duplicates(index: WorkspaceView) {
 	return validateWorkspace(index, DEFAULT_SEVERITIES).filter(
 		(diagnostic) => diagnostic.rule === 'duplicateShortName'
 	);

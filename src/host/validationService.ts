@@ -3,9 +3,9 @@
  * editor. The rule engine is pure; this module owns only VS Code effects.
  */
 import * as vscode from 'vscode';
-import { WorkspaceIndex } from '../core/index/workspaceIndex';
 import type { FileIndex } from '../core/index/indexModel';
-import type { IndexSubscription } from '../core/index/workspaceIndex';
+import { createWorkspaceView } from '../core/index/workspaceView';
+import type { IndexSubscription } from '../core/index/workspaceView';
 import { positionAt } from '../core/validation/position';
 import { DEFAULT_SEVERITIES, normalizeSeverities } from '../core/validation/types';
 import type { CrossFileMode, DiagnosticRelated, EcucDiagnostic, SeveritySettings } from '../core/validation/types';
@@ -152,6 +152,12 @@ export class ValidationService implements vscode.Disposable {
 			if (diagnostics !== undefined) {
 				this.publish(diagnostics);
 			}
+		} catch {
+			// The engine is the only index owner: when it cannot answer there is no
+			// validation result to publish, and no stale snapshot to reuse.
+			if (token === this.runToken) {
+				this.collection.clear();
+			}
 		} finally {
 			if (token === this.runToken) {
 				this.status.hide();
@@ -165,8 +171,7 @@ export class ValidationService implements vscode.Disposable {
 		if (token !== this.runToken) {
 			return undefined;
 		}
-		const snapshot = new WorkspaceIndex();
-		snapshot.replaceAll([...files]);
+		const snapshot = createWorkspaceView(files);
 		this.lineStarts = new Map(files.map((file: FileIndex) => [file.uri, file.lineStarts]));
 		const iterator = validateWorkspaceSlices(snapshot, validationSeverities(), crossFileRules());
 		while (true) {

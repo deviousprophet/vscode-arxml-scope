@@ -7,8 +7,7 @@
 import type { Range } from '../ecuc/model';
 import type { IndexDefinition, IndexElement, IndexReference } from '../index/indexModel';
 import { ecucIntegerValue } from '../ecuc/numeric';
-import { multiplicityValue } from '../index/definitions';
-import type { ReferenceResolution, WorkspaceIndex } from '../index/workspaceIndex';
+import type { ReferenceResolution, WorkspaceView } from '../index/workspaceView';
 import { DEFAULT_SEVERITIES } from './types';
 import type {
 	CrossFileMode,
@@ -28,7 +27,7 @@ const YIELD_SCAN = 1000;
 const YIELD_GROUPS = 500;
 
 export function validateWorkspace(
-	index: WorkspaceIndex,
+	index: WorkspaceView,
 	severities: SeveritySettings = DEFAULT_SEVERITIES,
 	crossFileRules: CrossFileMode = 'auto'
 ): EcucDiagnostic[] {
@@ -46,7 +45,7 @@ export function validateWorkspace(
  * extension host responsive. The generator's return value is the complete list.
  */
 export function* validateWorkspaceSlices(
-	index: WorkspaceIndex,
+	index: WorkspaceView,
 	severities: SeveritySettings = DEFAULT_SEVERITIES,
 	crossFileRules: CrossFileMode = 'auto'
 ): Generator<void, EcucDiagnostic[], void> {
@@ -74,7 +73,7 @@ export function* validateWorkspaceSlices(
 
 /** State shared by every rule stage. */
 interface ValidationContext {
-	index: WorkspaceIndex;
+	index: WorkspaceView;
 	severities: SeveritySettings;
 	out: EcucDiagnostic[];
 }
@@ -126,7 +125,7 @@ function* appendWithYield<T>(target: T[], items: readonly T[], counter: { count:
 }
 
 /** Flattens every indexed file's contributions into three ordered lists. */
-function* flattenWorkspace(index: WorkspaceIndex): Generator<void, WorkspaceItems> {
+function* flattenWorkspace(index: WorkspaceView): Generator<void, WorkspaceItems> {
 	const elements: IndexElement[] = [];
 	const references: IndexReference[] = [];
 	const definitions: IndexDefinition[] = [];
@@ -712,7 +711,7 @@ interface MultiplicityBounds {
 	upper: number | undefined;
 }
 
-function multiplicityBounds(index: WorkspaceIndex, definitionRef: string): MultiplicityBounds | undefined {
+function multiplicityBounds(index: WorkspaceView, definitionRef: string): MultiplicityBounds | undefined {
 	const definition = index.definitionEntry(definitionRef);
 	if (definition === undefined) {
 		return undefined;
@@ -833,7 +832,7 @@ interface MissingGroup {
 }
 
 /** The path when the definition has no candidates, otherwise undefined. */
-function missingDefinitionPath(index: WorkspaceIndex, definitionRef: string | undefined): string | undefined {
+function missingDefinitionPath(index: WorkspaceView, definitionRef: string | undefined): string | undefined {
 	if (definitionRef === undefined) {
 		return undefined;
 	}
@@ -841,7 +840,7 @@ function missingDefinitionPath(index: WorkspaceIndex, definitionRef: string | un
 }
 
 function addMissingOccurrence(
-	index: WorkspaceIndex,
+	index: WorkspaceView,
 	definitionRef: string | undefined,
 	file: string,
 	range: Range,
@@ -1017,7 +1016,7 @@ function isModuleOrContainer(element: IndexElement): boolean {
 	return element.kind === 'module' || element.kind === 'container';
 }
 
-function requiredTarget(element: IndexElement, index: WorkspaceIndex): RequiredTarget | undefined {
+function requiredTarget(element: IndexElement, index: WorkspaceView): RequiredTarget | undefined {
 	const path = element.path;
 	const definitionRef = element.definitionRef;
 	if (path === undefined || definitionRef === undefined) {
@@ -1027,7 +1026,7 @@ function requiredTarget(element: IndexElement, index: WorkspaceIndex): RequiredT
 	return definition === undefined ? undefined : { definition, path };
 }
 
-function requiredInput(element: IndexElement, index: WorkspaceIndex): RequiredTarget | undefined {
+function requiredInput(element: IndexElement, index: WorkspaceView): RequiredTarget | undefined {
 	if (!isModuleOrContainer(element)) {
 		return undefined;
 	}
@@ -1047,14 +1046,14 @@ function childrenDefinitions(definitions: readonly IndexDefinition[]): Map<strin
 }
 
 /** A memoized `definitionRef` → canonical definition path resolver. */
-function canonicalPathOf(index: WorkspaceIndex): (definitionRef: string | undefined) => string | undefined {
+function canonicalPathOf(index: WorkspaceView): (definitionRef: string | undefined) => string | undefined {
 	const canonical = new Map<string, string | undefined>();
 	return (definitionRef) => canonicalDefinitionPath(canonical, index, definitionRef);
 }
 
 function canonicalDefinitionPath(
 	canonical: Map<string, string | undefined>,
-	index: WorkspaceIndex,
+	index: WorkspaceView,
 	definitionRef: string | undefined
 ): string | undefined {
 	if (definitionRef === undefined) {
@@ -1071,7 +1070,7 @@ function requiredScope(
 	childrenByDefinition: ReadonlyMap<string, readonly IndexDefinition[]>,
 	elementsByParent: ReadonlyMap<string, readonly IndexElement[]>,
 	referencesBySource: ReadonlyMap<string, readonly IndexReference[]>,
-	index: WorkspaceIndex
+	index: WorkspaceView
 ): RequiredScope {
 	return {
 		pathOf: canonicalPathOf(index),
@@ -1331,5 +1330,21 @@ function numberValue(raw: string | undefined): number | undefined {
 		return undefined;
 	}
 	const value = Number(raw.trim());
+	return Number.isFinite(value) ? value : undefined;
+}
+
+/** Parses a multiplicity token; `*` and `UNBOUNDED` mean unlimited. */
+function multiplicityValue(raw: string | undefined): number | undefined {
+	if (raw === undefined) {
+		return undefined;
+	}
+	const text = raw.trim();
+	if (text === '*' || /^unbounded$/i.test(text)) {
+		return -1;
+	}
+	if (!/^\d+$/.test(text)) {
+		return undefined;
+	}
+	const value = Number.parseInt(text, 10);
 	return Number.isFinite(value) ? value : undefined;
 }
