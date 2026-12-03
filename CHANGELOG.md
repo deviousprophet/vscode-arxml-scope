@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The ECUC Values editor and diff support documents up to 20 MiB; larger files open in the text editor with a clear message instead of risking extension-host memory exhaustion
 - Editing a large ARXML file retains far less source text and applies edits much faster by replaying the document text on demand
 - The webview loads Monaco from shared ESM chunks, shipping roughly 45% less JavaScript and cutting cold boot by about 215 ms
-- Workspace index storage and cross-file navigation now use the Rust engine when it is available, with the in-process index as fallback
+- Workspace parsing, indexing and cross-file navigation now run only in the Rust engine; the TypeScript workspace index and its runtime fallback are gone
+- The 59 MiB benchmark workspace builds its index in about 0.1 s instead of 2.15 s and retains about 30 MiB instead of 164 MiB
 
 ### Fixed
 
