@@ -2,13 +2,15 @@
 //!
 //! One plain object per entity in DFS/display order, with children contiguous after
 //! their parent so `subtreeSize` is a complete collapse index. This is the port of
-//! the structural half of `core/ecuc/renderRows.ts`; the workspace-index fields
-//! (`definition`, `definitionCount`, cross-file `followable`) are added by the host,
-//! which owns the index.
+//! the structural half of `core/ecuc/renderRows.ts`. The engine annotates the
+//! workspace-index fields (`definition`, `definitionCount`, cross-file
+//! `followable`) after building the structural rows.
 
 use std::collections::HashMap;
 
 use serde::Serialize;
+
+use crate::index::DefinitionInfo;
 
 use super::model::{
     last_short_name, resolve_path, Annotation, ContainerNode, EcucDocumentModel, ModuleNode,
@@ -67,6 +69,10 @@ pub struct Row {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub definition_dest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub definition: Option<DefinitionInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub definition_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parameter_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub formats: Option<Vec<ParameterFormat>>,
@@ -78,6 +84,9 @@ pub struct Row {
     pub shown_value: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The reference target's `DEST`; annotation input only, never serialized.
+    #[serde(skip)]
+    pub target_dest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub followable: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -409,6 +418,7 @@ fn reference_row(
         value: Some(value.clone()),
         shown_value: Some(value.clone()),
         target: Some(raw),
+        target_dest: reference.target_dest.clone(),
         followable: Some(same_file),
         context_paths: if has_context {
             Some(reference.context_paths.clone())

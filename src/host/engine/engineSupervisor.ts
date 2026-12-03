@@ -12,6 +12,7 @@
 import { readFile } from 'node:fs/promises';
 
 import type { DiffDocument } from '../../core/diff/diffModel';
+import type { EcucRow } from '../../core/ecuc/renderRows';
 import type { DefinitionInfo } from '../../core/index/definitions';
 import type {
 	FileIndex,
@@ -228,6 +229,12 @@ export class EngineSupervisor implements CoreEngine {
 		return this.withDocument(docId, (_live, engine, processId) => engine.updateDocument(processId, edits));
 	}
 
+	public async documentRows(docId: number, options: EngineRowOptions): Promise<EcucRow[]> {
+		return this.withDocument(docId, (_live, engine, processId) =>
+			engine.documentRows(processId, options)
+		);
+	}
+
 	public async computeDiff(
 		left: EngineDiffSide,
 		right: EngineDiffSide,
@@ -294,6 +301,21 @@ export class EngineSupervisor implements CoreEngine {
 
 	public async replaceWorkspace(files: readonly FileIndex[]): Promise<void> {
 		return this.withEngine((engine) => engine.replaceWorkspace(files));
+	}
+
+	public async loadWorkspace(uri: string, text: string): Promise<FileIndex> {
+		return this.withEngine((engine) => engine.loadWorkspace(uri, text));
+	}
+
+	public async loadWorkspaceMany(
+		files: readonly { uri: string; text: string }[],
+		reset: boolean
+	): Promise<FileIndex[]> {
+		return this.withEngine((engine) => engine.loadWorkspaceMany(files, reset));
+	}
+
+	public async workspaceSnapshot(): Promise<FileIndex[]> {
+		return this.withEngine((engine) => engine.workspaceSnapshot());
 	}
 
 	public async upsertWorkspace(file: FileIndex): Promise<void> {
@@ -789,11 +811,15 @@ export async function createEngineSupervisor(options: EngineSupervisorOptions): 
 			openDocument: (uri, text, rowOptions) => supervisor.openDocument(uri, text, rowOptions),
 			planEdit: (docId, request) => supervisor.planEdit(docId, request),
 			updateDocument: (docId, edits) => supervisor.updateDocument(docId, edits),
+			documentRows: (docId, options) => supervisor.documentRows(docId, options),
 			computeDiff: (left, right, diffOptions) => supervisor.computeDiff(left, right, diffOptions),
 			patchDiff: (left, right, edit) => supervisor.patchDiff(left, right, edit),
 			planCopy: (request) => supervisor.planCopy(request),
 			projectionFor: (uri) => supervisor.projectionFor(uri),
 			replaceWorkspace: (files) => supervisor.replaceWorkspace(files),
+			loadWorkspace: (uri, text) => supervisor.loadWorkspace(uri, text),
+			loadWorkspaceMany: (files, reset) => supervisor.loadWorkspaceMany(files, reset),
+			workspaceSnapshot: () => supervisor.workspaceSnapshot(),
 			upsertWorkspace: (file) => supervisor.upsertWorkspace(file),
 			removeWorkspace: (uri) => supervisor.removeWorkspace(uri),
 			workspaceStats: () => supervisor.workspaceStats(),

@@ -282,6 +282,20 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		};
 	}
 
+	/** Engine-built rows, annotated from its own workspace instead of a host lookup. */
+	private async engineRows(session: EditorSession): Promise<ReturnType<typeof buildRows>['rows']> {
+		const engine = this.engine;
+		if (engine === undefined || session.engineDocId === undefined) {
+			throw new Error('no engine document');
+		}
+		const settings = editorSettings();
+		return engine.documentRows(session.engineDocId, {
+			sort: settings.sort,
+			sortExcept: settings.sortExcept,
+			conditions: Object.fromEntries(this.conditionValues())
+		});
+	}
+
 	public resolveCustomTextEditor(
 		document: vscode.TextDocument,
 		panel: vscode.WebviewPanel,
@@ -334,19 +348,28 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 				rescanModel();
 			}
 			const current = this.selections.get(key);
-			const rowDocument = buildRows(model, this.rowOptions(key));
-			// The page owns the row store; a re-scan replaces it without markup.
-			void panel.webview.postMessage({
-				type: 'document',
-				document: {
-					rows: rowDocument.rows,
-					selectedId: current,
-					header: documentHeader(model),
-					settings: monacoSettings(),
-					revision: document.version,
-					dirty: document.isDirty
-				},
-			});
+			const post = (rows: ReturnType<typeof buildRows>['rows']): void => {
+				// The page owns the row store; a re-scan replaces it without markup.
+				void panel.webview.postMessage({
+					type: 'document',
+					document: {
+						rows,
+						selectedId: current,
+						header: documentHeader(model),
+						settings: monacoSettings(),
+						revision: document.version,
+						dirty: document.isDirty
+					},
+				});
+			};
+			const active = bootSession;
+			const localRows = buildRows(model, this.rowOptions(key)).rows;
+			post(localRows);
+			if (active?.engineDocId !== undefined && this.engine !== undefined) {
+				void this.engineRows(active)
+					.then(post)
+					.catch(() => undefined);
+			}
 			this.updateTitle(session);
 		};
 
@@ -1506,6 +1529,9 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 				sortExcept: settings.sortExcept,
 				conditions
 			});
+			if (session.engineDocId !== undefined) {
+				session.push();
+			}
 		} catch {
 			session.engineDocId = undefined;
 			this.noteEngineQuarantine(session);

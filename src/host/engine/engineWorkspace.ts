@@ -27,14 +27,42 @@ export type WorkspaceEngine = Pick<
 	CoreEngine,
 	| 'replaceWorkspace'
 	| 'upsertWorkspace'
+	| 'loadWorkspace'
+	| 'loadWorkspaceMany'
+	| 'workspaceSnapshot'
 	| 'removeWorkspace'
 	| 'resolveWorkspaceTarget'
 	| 'workspaceReferencesFor'
 	| 'workspaceDefinitionEntry'
+	| 'workspaceDefinitionCandidateCount'
 	| 'workspaceDefinitionUsers'
 > & {
 	onDidChangeState?(listener: EngineStateListener): { dispose(): void };
 };
+
+/** Keep each bulk-load frame well under the 64 MiB protocol limit. */
+const LOAD_BATCH_CHARS = 4 * 1024 * 1024;
+
+function batchTexts(
+	files: readonly { uri: string; text: string }[]
+): Array<Array<{ uri: string; text: string }>> {
+	const batches: Array<Array<{ uri: string; text: string }>> = [];
+	let batch: Array<{ uri: string; text: string }> = [];
+	let chars = 0;
+	for (const file of files) {
+		if (batch.length > 0 && chars + file.text.length > LOAD_BATCH_CHARS) {
+			batches.push(batch);
+			batch = [];
+			chars = 0;
+		}
+		batch.push(file);
+		chars += file.text.length;
+	}
+	if (batch.length > 0) {
+		batches.push(batch);
+	}
+	return batches;
+}
 
 export class EngineWorkspace {
 	/** A new process starts with an empty workspace; the first request replays. */
@@ -44,7 +72,7 @@ export class EngineWorkspace {
 
 	constructor(
 		private readonly engine: WorkspaceEngine,
-		private readonly snapshot: () => readonly FileIndex[]
+		private readonly snapshotFallback: () => readonly FileIndex[]
 	) {
 		this.subscription = engine.onDidChangeState?.(() => {
 			this.stale = true;
@@ -65,6 +93,35 @@ export class EngineWorkspace {
 
 	public upsert(file: FileIndex): Promise<void> {
 		return this.schedule(() => this.engine.upsertWorkspace(file));
+	}
+
+	/** Parses one text in the engine and mirrors the returned projection. */
+	public load(uri: string, text: string): Promise<FileIndex> {
+		return this.schedule(() => this.engine.loadWorkspace(uri, text));
+	}
+
+	/** Bulk replace, split into frame-sized batches; mirrors each batch's projection. */
+	public async loadMany(files: readonly { uri: string; text: string }[]): Promise<FileIndex[]> {
+		const batches = batchTexts(files);
+		if (batches.length === 0) {
+			await this.schedule(() => this.engine.loadWorkspaceMany([], true));
+			return [];
+		}
+		const loaded: FileIndex[] = [];
+		for (const [index, batch] of batches.entries()) {
+			const files = await this.schedule(() => this.engine.loadWorkspaceMany(batch, index === 0));
+			loaded.push(...files);
+		}
+		return loaded;
+	}
+
+	/** The engine's `FileIndex[]` snapshot, read-only for validation. */
+	public snapshot(): Promise<FileIndex[]> {
+		return this.schedule(() => this.engine.workspaceSnapshot());
+	}
+
+	public definitionCandidateCount(rawPath: string): Promise<number> {
+		return this.schedule(() => this.engine.workspaceDefinitionCandidateCount(rawPath));
 	}
 
 	public remove(uri: string): Promise<void> {
@@ -104,7 +161,7 @@ export class EngineWorkspace {
 		if (!replay || !this.stale) {
 			return false;
 		}
-		await this.engine.replaceWorkspace(this.snapshot());
+		await this.engine.replaceWorkspace(this.snapshotFallback());
 		this.stale = false;
 		return true;
 	}

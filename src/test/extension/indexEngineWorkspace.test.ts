@@ -12,6 +12,10 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 
 import { buildFileIndex } from '../../core/index/indexBuilder';
+import { buildRows } from '../../core/ecuc/renderRows';
+import { scanEcucValues } from '../../core/ecuc/scanner';
+import { resolveDefinition } from '../../core/index/definitions';
+import { WorkspaceIndex } from '../../core/index/workspaceIndex';
 import type { DefinitionInfo } from '../../core/index/definitions';
 import type {
 	FileIndex,
@@ -53,6 +57,9 @@ class FakeWorkspaceEngine implements WorkspaceEngine {
 	public readonly replacements: Array<readonly FileIndex[]> = [];
 	public readonly upserts: FileIndex[] = [];
 	public readonly removals: string[] = [];
+	public readonly loads: string[] = [];
+	public readonly bulkLoads: Array<readonly { uri: string; text: string }[]> = [];
+	public readonly snapshotFiles: FileIndex[] = [];
 	public fail = false;
 	public restartDuringNextResolve = false;
 	private listener?: EngineStateListener;
@@ -61,11 +68,39 @@ class FakeWorkspaceEngine implements WorkspaceEngine {
 	public async replaceWorkspace(files: readonly FileIndex[]): Promise<void> {
 		this.throwIfFailed();
 		this.replacements.push(files);
+		this.snapshotFiles.splice(0, this.snapshotFiles.length, ...files);
 	}
 
 	public async upsertWorkspace(file: FileIndex): Promise<void> {
 		this.throwIfFailed();
 		this.upserts.push(file);
+	}
+
+	public async loadWorkspace(uri: string, _text: string): Promise<FileIndex> {
+		this.throwIfFailed();
+		this.loads.push(uri);
+		const file = fileOf(uri);
+		this.snapshotFiles.push(file);
+		return file;
+	}
+
+	public async loadWorkspaceMany(
+		files: readonly { uri: string; text: string }[],
+		reset: boolean
+	): Promise<FileIndex[]> {
+		this.throwIfFailed();
+		this.bulkLoads.push(files);
+		if (reset) {
+			this.snapshotFiles.splice(0, this.snapshotFiles.length);
+		}
+		const loaded = files.map((file) => fileOf(file.uri));
+		this.snapshotFiles.push(...loaded);
+		return loaded;
+	}
+
+	public async workspaceSnapshot(): Promise<FileIndex[]> {
+		this.throwIfFailed();
+		return [...this.snapshotFiles];
 	}
 
 	public async removeWorkspace(uri: string): Promise<void> {
@@ -172,13 +207,14 @@ suite('engine workspace (extension)', () => {
 		const folder = vscode.workspace.workspaceFolders?.[0];
 		assert.ok(folder, 'the test host has a workspace folder');
 		const uri = vscode.Uri.file(path.join(folder!.uri.fsPath, 'b2b-navigation.arxml'));
+		fs.writeFileSync(uri.fsPath, '<AR-PACKAGES></AR-PACKAGES>');
 		const engine = new FakeWorkspaceEngine();
 		const service = new IndexService(async () => fileOf(uri.toString()), undefined, engine);
 
 		try {
 			await service.reindexFile(uri, false);
 			await service.whenEngineIndexSynced();
-			assert.deepStrictEqual(engine.upserts.map((file) => file.uri), [uri.toString()]);
+			assert.deepStrictEqual(engine.loads, [uri.toString()]);
 			assert.strictEqual(service.workspaceIndex.file(uri.toString())?.uri, uri.toString(), 'the fallback keeps the read');
 
 			const target: IndexElement = {
@@ -208,6 +244,7 @@ suite('engine workspace (extension)', () => {
 			assert.strictEqual(await service.definitionEntryAsync('/Pack/Def'), undefined);
 		} finally {
 			service.dispose();
+			fs.rmSync(uri.fsPath, { force: true });
 		}
 	});
 
@@ -215,6 +252,7 @@ suite('engine workspace (extension)', () => {
 		const folder = vscode.workspace.workspaceFolders?.[0];
 		assert.ok(folder, 'the test host has a workspace folder');
 		const uri = vscode.Uri.file(path.join(folder!.uri.fsPath, 'b2b-removed.arxml'));
+		fs.writeFileSync(uri.fsPath, '<AR-PACKAGES></AR-PACKAGES>');
 		let file: FileIndex | undefined = fileOf(uri.toString());
 		const engine = new FakeWorkspaceEngine();
 		const service = new IndexService(async () => file, undefined, engine);
@@ -222,15 +260,102 @@ suite('engine workspace (extension)', () => {
 		try {
 			await service.reindexFile(uri, false);
 			await service.whenEngineIndexSynced();
-			assert.strictEqual(engine.upserts.length, 1);
+			assert.deepStrictEqual(engine.loads, [uri.toString()]);
 
 			file = undefined;
+			fs.rmSync(uri.fsPath, { force: true });
 			await service.reindexFile(uri, false);
 			await service.whenEngineIndexSynced();
 			assert.deepStrictEqual(engine.removals, [uri.toString()]);
 			assert.strictEqual(service.workspaceIndex.file(uri.toString()), undefined);
 		} finally {
 			service.dispose();
+			fs.rmSync(uri.fsPath, { force: true });
+		}
+	});
+
+	test('bulk load batches once and the snapshot mirrors the engine', async () => {
+		const engine = new FakeWorkspaceEngine();
+		const workspace = new EngineWorkspace(engine, () => []);
+		const files = await workspace.loadMany([
+			{ uri: 'file:///a.arxml', text: '<a/>' },
+			{ uri: 'file:///b.arxml', text: '<b/>' }
+		]);
+		assert.deepStrictEqual(files.map((file) => file.uri), ['file:///a.arxml', 'file:///b.arxml']);
+		assert.strictEqual(engine.bulkLoads.length, 1);
+		assert.deepStrictEqual(await workspace.snapshot(), files);
+	});
+
+	test('validation snapshots come from the engine, not the local index', async () => {
+		const engine = new FakeWorkspaceEngine();
+		const uri = 'file:///snapshot.arxml';
+		const file = fileOf(uri);
+		engine.snapshotFiles.push(file);
+		const service = new IndexService(undefined, undefined, engine);
+		service.workspaceIndex.replaceAll([file]);
+		try {
+			const snapshot = await service.snapshotAsync();
+			assert.deepStrictEqual(
+				snapshot.map((file) => file.uri),
+				[uri],
+				'the engine projection is the validation input'
+			);
+		} finally {
+			service.dispose();
+		}
+	});
+
+	test('engine rows carry the same definition annotation the host row builder did', async () => {
+		const valuesPath = path.join(repoRoot, 'src', 'test', 'fixtures', 'index', 'values.arxml');
+		const definitionsPath = path.join(repoRoot, 'src', 'test', 'fixtures', 'index', 'module-def.arxml');
+		const valuesUri = vscode.Uri.file(valuesPath).toString();
+		const files = [valuesPath, definitionsPath].map((fixture) =>
+			buildFileIndex(vscode.Uri.file(fixture).toString(), fs.readFileSync(fixture, 'utf8'))
+		);
+		const binary = enginePath(repoRoot);
+		const client = await EngineClient.start({ binary });
+		const engine = createEngine(client, 'test');
+		let docId: number | undefined;
+		try {
+			await engine.replaceWorkspace(files);
+			docId = await engine.openDocument(valuesUri, () => fs.readFileSync(valuesPath, 'utf8'), {
+				sort: 'all',
+				sortExcept: []
+			});
+			const engineRows = await engine.documentRows(docId, { sort: 'all', sortExcept: [] });
+
+			const index = new WorkspaceIndex();
+			index.replaceAll(files);
+			const localRows = buildRows(scanEcucValues(fs.readFileSync(valuesPath, 'utf8')), {
+				sort: 'all',
+				sortExcept: [],
+				definitions: (ref) => resolveDefinition(index, ref),
+				ambiguousDefinitions: (ref) => index.definitionCandidateCount(ref),
+				referenceResolver: (target, dest) => {
+					const resolution = index.resolveTarget(target, dest, valuesUri);
+					return resolution.ok
+						? { followable: true }
+						: { followable: false, reason: resolution.reason };
+				}
+			}).rows;
+
+			assert.strictEqual(engineRows.length, localRows.length);
+			for (let i = 0; i < localRows.length; i++) {
+				const engineRow = engineRows[i];
+				const localRow = localRows[i];
+				assert.deepStrictEqual(
+					engineRow.definition,
+					localRow.definition,
+					`row ${i} definition metadata matches the TypeScript builder`
+				);
+				assert.strictEqual(engineRow.definitionCount, localRow.definitionCount);
+				assert.strictEqual(engineRow.followable, localRow.followable);
+			}
+		} finally {
+			if (docId !== undefined) {
+				await engine.closeDocument(docId).catch(() => undefined);
+			}
+			client.dispose();
 		}
 	});
 
