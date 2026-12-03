@@ -25,6 +25,7 @@ export interface PreviewState extends PreviewStateFields {
 
 export const STATES: PreviewState[] = [
 	{ name: 'diff-off', page: 'diff', width: 1400, height: 900, sash: true },
+	{ name: 'diff-adjacent', page: 'diff', width: 1400, height: 900, merge: true },
 	{ name: 'diff-collapsed', page: 'diff', width: 1400, height: 900, merge: true, foldLabel: 'Items "Items"' },
 	{ name: 'diff-collapsed-onesided', page: 'diff', width: 1400, height: 900, foldLabel: 'Items "Items"' },
 	{ name: 'diff-collapse-all', page: 'diff', width: 1400, height: 900, collapseAll: true },
@@ -265,6 +266,52 @@ function collapsedOneSidedPair(): DiffDocument {
 	);
 }
 
+/**
+ * Three sibling containers: the first has a changed value, the middle exists on
+ * the left only, the third is unchanged. A removed middle block must stop at its
+ * own block, never reaching the first container's closing brace or the third's
+ * header.
+ */
+function adjacentDocument(side: 'left' | 'right'): string {
+	const first = oneSidedContainer(
+		'Shared',
+		'First',
+		oneSidedValue('Shared', 'First', 'FirstValue', side === 'left' ? '1' : '9')
+	);
+	const second =
+		side === 'left'
+			? oneSidedContainer(
+					'Shared',
+					'Second',
+					oneSidedValue('Shared', 'Second', 'SecondValue', '2')
+				)
+			: '';
+	const third = oneSidedContainer(
+		'Shared',
+		'Third',
+		oneSidedValue('Shared', 'Third', 'ThirdValue', '3')
+	);
+	const items = oneSidedContainer('Shared', 'Items', first + second + third);
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<AUTOSAR xmlns="http://autosar.org/schema/r4.0"><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS>${oneSidedModule('Shared', items)}</ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`;
+}
+
+/** Adjacent sibling containers with a changed first value and a left-only middle container. */
+function adjacentPair(): DiffDocument {
+	const leftSide = rowsOf(adjacentDocument('left'));
+	const rightSide = rowsOf(adjacentDocument('right'));
+	return buildDiffDocument(
+		{ name: 'left.arxml', path: '/preview/left.arxml' },
+		{ name: 'right.arxml', path: '/preview/right.arxml' },
+		leftSide.rows,
+		rightSide.rows,
+		leftSide.rangeOf,
+		rightSide.rangeOf,
+		PAIR_HEADERS,
+		{ semanticMatching: true }
+	);
+}
+
 /** The shared module alone, so the other side has a real deletion block. */
 function sharedOnlyDocument(changed: string): string {
 	return `<?xml version="1.0" encoding="UTF-8"?>
@@ -443,6 +490,9 @@ function diffFixtureFor(state: PreviewState): DiffDocument {
 	}
 	if (state.name === 'diff-collapsed-onesided') {
 		return collapsedOneSidedPair();
+	}
+	if (state.name === 'diff-adjacent') {
+		return adjacentPair();
 	}
 	if (state.name === 'diff-collapse-all') {
 		return removedPair();
