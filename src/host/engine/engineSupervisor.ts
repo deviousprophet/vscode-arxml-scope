@@ -25,6 +25,7 @@ import {
 	type EngineDiffSide,
 	type EngineEditPlan,
 	type EngineEditRequest,
+	type EngineQuarantine,
 	type EngineRowOptions,
 	type EngineRowPatch,
 	type EngineTextChange
@@ -105,9 +106,14 @@ export class EngineSupervisor implements CoreEngine {
 	private readonly maxRestarts: number;
 	private readonly listeners = new Set<EngineStateListener>();
 	private readonly documents = new Map<number, LiveDocument>();
+	private readonly quarantined = new Map<string, EngineQuarantine>();
 
 	private client: EngineClient | undefined;
 	private engine: CoreEngine | undefined;
+	/** The document whose request is running, used to attribute a process exit. */
+	private activeUri: string | undefined;
+	/** The document the failed request belonged to, captured before cleanup. */
+	private failedUri: string | undefined;
 	private connecting: Promise<CoreEngine> | undefined;
 	private warmTimer: NodeJS.Timeout | undefined;
 	private nextDocumentId = 1;
@@ -136,6 +142,14 @@ export class EngineSupervisor implements CoreEngine {
 	public onDidChangeState(listener: EngineStateListener): { dispose(): void } {
 		this.listeners.add(listener);
 		return { dispose: () => this.listeners.delete(listener) };
+	}
+
+	public quarantineFor(uri: string): EngineQuarantine | undefined {
+		return this.quarantined.get(uri);
+	}
+
+	public clearQuarantine(uri: string): void {
+		this.quarantined.delete(uri);
 	}
 
 	public async health(): Promise<EngineHealth> {
@@ -183,12 +197,25 @@ export class EngineSupervisor implements CoreEngine {
 	}
 
 	public async openDocument(uri: string, text: string, options: EngineRowOptions): Promise<number> {
-		return this.withEngine(async (engine) => {
-			const processId = await engine.openDocument(uri, text, options);
-			const id = this.nextDocumentId++;
-			this.documents.set(id, { id, uri, text, options, processId });
-			return id;
-		});
+		const previous = this.activeUri;
+		this.activeUri = uri;
+		try {
+			return await this.withEngine(async (engine) => {
+				const processId = await engine.openDocument(uri, text, options);
+				const id = this.nextDocumentId++;
+				this.documents.set(id, { id, uri, text, options, processId });
+				// An explicit reopen is the retry; a stale entry must not outlive it.
+				this.quarantined.delete(uri);
+				return id;
+			});
+		} catch (error) {
+			if (isProcessFailure(error)) {
+				this.failedUri = uri;
+			}
+			throw error;
+		} finally {
+			this.activeUri = previous;
+		}
 	}
 
 	public async planEdit(docId: number, request: EngineEditRequest): Promise<EngineEditPlan> {
@@ -220,7 +247,11 @@ export class EngineSupervisor implements CoreEngine {
 		options?: EngineDiffOptions
 	): Promise<DiffDocument> {
 		return this.withEngine(async (engine) => {
-			return engine.computeDiff(this.translateSide(left), this.translateSide(right), options);
+			const [leftSide, rightSide] = await Promise.all([
+				this.translateSide(engine, left),
+				this.translateSide(engine, right)
+			]);
+			return engine.computeDiff(leftSide, rightSide, options);
 		});
 	}
 
@@ -230,7 +261,11 @@ export class EngineSupervisor implements CoreEngine {
 		edit: EngineDiffEdit
 	): Promise<EngineDiffPatchResult> {
 		return this.withEngine(async (engine) => {
-			return engine.patchDiff(this.translateSide(left), this.translateSide(right), edit);
+			const [leftSide, rightSide] = await Promise.all([
+				this.translateSide(engine, left),
+				this.translateSide(engine, right)
+			]);
+			return engine.patchDiff(leftSide, rightSide, edit);
 		});
 	}
 
@@ -239,12 +274,13 @@ export class EngineSupervisor implements CoreEngine {
 			if (engine.planCopy === undefined) {
 				throw new EngineError('the engine does not plan copies', 'unsupported');
 			}
+			const targetDocId = await this.translateDocumentId(engine, request.targetDocId);
 			const translated: EngineCopyRequest = {
 				...request,
-				targetDocId: this.translateDocumentId(request.targetDocId),
+				targetDocId,
 				...(request.sourceDocId === undefined
 					? {}
-					: { sourceDocId: this.translateDocumentId(request.sourceDocId) })
+					: { sourceDocId: await this.translateDocumentId(engine, request.sourceDocId) })
 			};
 			return engine.planCopy(translated);
 		});
@@ -297,7 +333,11 @@ export class EngineSupervisor implements CoreEngine {
 			if (engine.searchDiff === undefined) {
 				throw new EngineError('the engine does not search diffs', 'unsupported');
 			}
-			return engine.searchDiff(this.translateSide(left), this.translateSide(right), query, options, changesOnly);
+			const [leftSide, rightSide] = await Promise.all([
+				this.translateSide(engine, left),
+				this.translateSide(engine, right)
+			]);
+			return engine.searchDiff(leftSide, rightSide, query, options, changesOnly);
 		});
 	}
 
@@ -425,9 +465,7 @@ export class EngineSupervisor implements CoreEngine {
 		}
 		const version = validated.version;
 		const engine = createEngine(client, version);
-		for (const document of this.documents.values()) {
-			document.processId = await engine.openDocument(document.uri, document.text, document.options);
-		}
+		// Documents are replayed lazily: the next request for one opens it in this process.
 		return { engine, version };
 	}
 
@@ -440,6 +478,9 @@ export class EngineSupervisor implements CoreEngine {
 		this.client = client;
 		this.engine = engine;
 		this.version = version;
+		for (const document of this.documents.values()) {
+			document.processId = undefined;
+		}
 		this.startedAt = Date.now();
 		this.failedProcess = false;
 		this.setState('running');
@@ -514,11 +555,20 @@ export class EngineSupervisor implements CoreEngine {
 		run: (document: LiveDocument, engine: CoreEngine, processId: number) => Promise<T>
 	): Promise<T> {
 		const document = this.requireDocument(docId);
-		return this.withEngine((engine) => {
-			if (document.processId === undefined) {
-				throw new EngineError('document is not open in the engine', 'doc');
+		return this.withEngine(async (engine) => {
+			const processId = await this.openInProcess(engine, document);
+			const previous = this.activeUri;
+			this.activeUri = document.uri;
+			try {
+				return await run(document, engine, processId);
+			} catch (error) {
+				if (isProcessFailure(error)) {
+					this.failedUri = document.uri;
+				}
+				throw error;
+			} finally {
+				this.activeUri = previous;
 			}
-			return run(document, engine, document.processId);
 		});
 	}
 
@@ -530,20 +580,29 @@ export class EngineSupervisor implements CoreEngine {
 		return document;
 	}
 
-	private translateSide(side: EngineDiffSide): EngineDiffSide {
-		const document = this.requireDocument(side.docId);
-		if (document.processId === undefined) {
-			throw new EngineError('document is not open in the engine', 'doc');
+	/** Replays or opens the document on first use after a process change. */
+	private async openInProcess(engine: CoreEngine, document: LiveDocument): Promise<number> {
+		if (document.processId !== undefined) {
+			return document.processId;
 		}
-		return { ...side, docId: document.processId };
+		const previous = this.activeUri;
+		this.activeUri = document.uri;
+		try {
+			document.processId = await engine.openDocument(document.uri, document.text, document.options);
+			return document.processId;
+		} finally {
+			this.activeUri = previous;
+		}
 	}
 
-	private translateDocumentId(docId: number): number {
+	private async translateSide(engine: CoreEngine, side: EngineDiffSide): Promise<EngineDiffSide> {
+		const document = this.requireDocument(side.docId);
+		return { ...side, docId: await this.openInProcess(engine, document) };
+	}
+
+	private async translateDocumentId(engine: CoreEngine, docId: number): Promise<number> {
 		const document = this.requireDocument(docId);
-		if (document.processId === undefined) {
-			throw new EngineError('document is not open in the engine', 'doc');
-		}
-		return document.processId;
+		return this.openInProcess(engine, document);
 	}
 
 	private noteProcessFailure(error: unknown): void {
@@ -555,6 +614,21 @@ export class EngineSupervisor implements CoreEngine {
 		this.lastError = error instanceof Error ? error.message : String(error);
 		this.engine = undefined;
 		this.client = undefined;
+		const crashedUri = this.failedUri ?? this.activeUri;
+		this.failedUri = undefined;
+		if (crashedUri !== undefined) {
+			this.quarantined.set(crashedUri, {
+				uri: crashedUri,
+				reason: this.lastError ?? 'the engine process exited'
+			});
+			for (const [id, document] of this.documents) {
+				if (document.uri === crashedUri) {
+					this.documents.delete(id);
+				} else {
+					document.processId = undefined;
+				}
+			}
+		}
 		this.afterProcessFailure();
 	}
 
@@ -640,6 +714,8 @@ export async function createEngineSupervisor(options: EngineSupervisorOptions): 
 			engineVersion: () => supervisor.engineVersion(),
 			health: () => supervisor.health(),
 			restart: () => supervisor.restart(),
+			quarantineFor: (uri) => supervisor.quarantineFor(uri),
+			clearQuarantine: (uri) => supervisor.clearQuarantine(uri),
 			onDidChangeState: (listener) => supervisor.onDidChangeState(listener),
 			dispose: () => supervisor.dispose()
 		};

@@ -18,6 +18,8 @@ class FakeClient {
 	public readonly pid: number;
 	public readonly opened = new Map<number, { uri: string; text: string }>();
 	private nextDocument = 1;
+	/** Crash the process instead of answering the update for this engine doc id. */
+	public crashOnUpdate: number | undefined;
 	private readonly onExit: ((error: EngineError) => void) | undefined;
 
 	public constructor(onExit?: (error: EngineError) => void, pid = 100) {
@@ -60,8 +62,14 @@ class FakeClient {
 					})
 				)
 			),
-		'doc.update': () =>
-			this.chunk({}, Buffer.from(JSON.stringify({ at: 0, remove: 0, rows: [], structural: false })))
+		'doc.update': (header) => {
+			if (this.crashOnUpdate !== undefined && Number(header.docId) === this.crashOnUpdate) {
+				this.crashOnUpdate = undefined;
+				this.crash();
+				throw new EngineError('engine exited (1, crash)', 'exited');
+			}
+			return this.chunk({}, Buffer.from(JSON.stringify({ at: 0, remove: 0, rows: [], structural: false })));
+		}
 	};
 
 	public async request(op: string, header: Record<string, unknown> = {}, body?: string | Buffer): Promise<EngineChunk> {
@@ -145,6 +153,37 @@ suite('engine supervisor', () => {
 			const second = await engine.openDocument('mem://right.arxml', '<B/>', ROW_OPTIONS);
 			assert.strictEqual(second, 2, 'host ids are stable across processes');
 			assert.strictEqual((await engine.health?.())?.openDocuments, 2);
+		} finally {
+			engine.dispose();
+		}
+	});
+
+	test('quarantines the document that crashed the engine and keeps the rest usable', async () => {
+		const { clients, start } = fakeSpawner();
+		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
+		try {
+			const left = await engine.openDocument('mem://left.arxml', '<A/>', ROW_OPTIONS);
+			const right = await engine.openDocument('mem://right.arxml', '<B/>', ROW_OPTIONS);
+
+			clients[0].crashOnUpdate = left;
+			await assert.rejects(
+				() => engine.updateDocument(left, [{ start: 1, end: 2, text: 'XY' }]),
+				/engine exited/
+			);
+
+			await waitForClients(clients, 2);
+			await waitForRunning(engine);
+			assert.match(engine.quarantineFor?.('mem://left.arxml')?.reason ?? '', /engine exited/);
+			assert.strictEqual(engine.quarantineFor?.('mem://right.arxml'), undefined);
+
+			// Lazy replay: only the surviving document is opened in the new process.
+			const planned = await engine.planEdit(right, { kind: 'value', nodeId: 'n', value: '2' });
+			assert.strictEqual(planned.ok, true);
+			assert.deepStrictEqual([...clients[1].opened.values()], [{ uri: 'mem://right.arxml', text: '<B/>' }]);
+			await assert.rejects(
+				() => engine.planEdit(left, { kind: 'value', nodeId: 'n', value: '2' }),
+				/unknown document/
+			);
 		} finally {
 			engine.dispose();
 		}
