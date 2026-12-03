@@ -12,7 +12,7 @@ Two independent webview surfaces use the same static-shell + `postMessage` patte
 - the ECUC custom text editor (`EcucEditorProvider`, `VIEW_TYPE = 'vscode-arxml-scope.ecucEditor'`);
 - the semantic diff panel (`DiffPanel.viewType = 'vscode-arxml-scope.diff'`); merge mode is off by default.
 
-The rendering surface is `monaco-editor@0.57.0`, pinned exactly and bundled by esbuild. The
+The rendering surface is `monaco-editor@0.58.0`, pinned exactly and bundled by esbuild. The
 page serializes the existing rows into a synthetic ECUC document (`src/webview/monaco/synthetic.ts`)
 and keeps a line -> row -> field-span map; the Monaco model is not a second source of truth.
 The editor's Monaco model always has one trailing newline: sticky scroll converts a folding

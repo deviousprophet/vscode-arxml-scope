@@ -1,6 +1,6 @@
 # Monaco Surface Code-Spec
 
-The editor and diff pages render through `monaco-editor@0.57.0`, pinned exactly and
+The editor and diff pages render through `monaco-editor@0.58.0`, pinned exactly and
 bundled by esbuild. Monaco is a text editor, not a row renderer: the page serializes the
 row model into a synthetic ECUC text and maps the editable field spans back. The row
 store stays the source of truth; the Monaco model is a projection.
@@ -185,7 +185,7 @@ one-sided hunks keep the native fill.
   per hunk from the hunk mapping. Both keys are true when either side owns a semantic row;
   both are false on a header/gap hunk. A one-sided hunk therefore shows both directions:
   copying from the owning side adds, copying from the empty side deletes.
-- The checked-in `patches/monaco-editor+0.57.0.patch` scopes a context-key service per
+- The checked-in `patches/monaco-editor+0.58.0.patch` scopes a context-key service per
   `.gutterItem` and initialises the two keys from
   `globalThis.__ARXML_GUTTER_AVAILABILITY__`; `toolbar.js` uses that scoped service. Without
   the patch, the no-row hunk would hide or show actions globally.

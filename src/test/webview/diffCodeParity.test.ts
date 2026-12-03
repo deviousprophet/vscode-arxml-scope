@@ -26,16 +26,16 @@ function webviewFiles(extension: string): string[] {
  * behavioural test; the preview suite exercises the rendered DOM.
  */
 suite('VS Code diff source contract', () => {
-	test('source contract: monaco-editor is pinned to the VS Code 1.125 release', () => {
+	test('source contract: monaco-editor is pinned to the VS Code 1.148 release', () => {
 		const lock = JSON.parse(read('package-lock.json')) as {
 			packages: Record<string, { version?: string; integrity?: string }>;
 		};
 		const monaco = lock.packages['node_modules/monaco-editor'];
 		assert.ok(monaco !== undefined, 'monaco-editor is locked');
-		assert.strictEqual(monaco.version, '0.57.0');
+		assert.strictEqual(monaco.version, '0.58.0');
 		assert.strictEqual(
 			monaco.integrity,
-			'sha512-5BkI9KGoqrNvBGUe15/QlZq3OooZ8WLg1AxTpaqHRCP3HNpzPPZKE2EDz8M7c+VRmCeUw1Brp4cx/PWm3kI/5A=='
+			'sha512-Lj5hlfT4zdM5GSG9VxTHslWnwibGBvO6d9Mq/+9zmb1CkTZnib4+uAZUKl1zg+tMHRgY2OGax6hHKZNBtldR1g=='
 		);
 
 		const pkg = JSON.parse(read('package.json')) as {
@@ -43,7 +43,7 @@ suite('VS Code diff source contract', () => {
 			devDependencies?: Record<string, string>;
 			scripts?: Record<string, string>;
 		};
-		assert.strictEqual(pkg.dependencies?.['monaco-editor'], '0.57.0');
+		assert.strictEqual(pkg.dependencies?.['monaco-editor'], '0.58.0');
 		assert.strictEqual(pkg.devDependencies?.['patch-package'], '^8.0.1');
 		assert.strictEqual(pkg.scripts?.['postinstall'], 'patch-package');
 	});
@@ -51,17 +51,17 @@ suite('VS Code diff source contract', () => {
 	test('source contract: the built-in gutter, sash and diff editor files match the pinned release', () => {
 		const expected: Record<string, string> = {
 			'node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/features/gutterFeature.js':
-				'26895e826aa577208097ddd126ecae16b1785f1cdf45cea9b6e17ce5aa9dd13a',
+				'10c7844a7548302422f400538f12bc886b5e1474b8926ecea4478d0806de7442',
 			'node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/components/diffEditorSash.js':
 				'0ada5415d0c7716760816f11f9b01a12f2f508cf511e49dee2a5d30c1fcdd5a3',
 			'node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/diffEditorWidget.js':
 				'b7095044c8e7e01a9b4a5aeb105c9502aa90bc32cbed0042f0a0a809fc2afc3a',
 			'node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/diffEditor.contribution.js':
-				'4872c4050da0c60b1f6e7cdecf636b176584dcc16d72b3ded77d983ef3693bbd',
+				'9439f2380523da7676888d422a9d9b214ecd53c3357b7276b79de116b8afd7da',
 			'node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/components/diffEditorViewZones/diffEditorViewZones.js':
-				'ca5771457cad0f06ffd6a8ae0d3b10ec2d72bf43ae7e961523866f029d94ea91',
+				'd4aa5e74257f984be8c98359b60bee2587432536397efeb6e1dd82eae4aa87a4',
 			'node_modules/monaco-editor/esm/vs/platform/actions/browser/toolbar.js':
-				'4382bca3d09f4679e77f9f690d8e088419d842379ef0aa055cc09fbb9e495f09'
+				'0dd39ab76a6afb8d0d47c925cb934a2ddf10deb2d3e86f70cb2c2e88c5950de3'
 		};
 		for (const [file, expectedHash] of Object.entries(expected)) {
 			assert.ok(existsSync(path.join(root, file)), `${file} exists`);
@@ -70,7 +70,7 @@ suite('VS Code diff source contract', () => {
 	});
 
 	test('source contract: the checked-in patch is the only upstream modification', () => {
-		const patch = read('patches/monaco-editor+0.57.0.patch');
+		const patch = read('patches/monaco-editor+0.58.0.patch');
 		assert.ok(patch.includes('features/gutterFeature.js'), 'the patch scopes the gutter toolbar');
 		assert.ok(patch.includes('platform/actions/browser/toolbar.js'), 'the patch scopes the menu');
 		assert.ok(patch.includes('__arxmlGutterItem'), 'the patch exposes the hovered hunk');

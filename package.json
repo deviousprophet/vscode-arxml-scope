@@ -344,12 +344,12 @@
     "@vscode/test-cli": "^0.0.15",
     "@vscode/test-electron": "^3.0.0",
     "esbuild": "^0.28.1",
-    "eslint": "^10.15.0",
+    "eslint": "^10.16.0",
     "jsdom": "^31.0.1",
     "npm-run-all": "^4.1.5",
     "patch-package": "^8.0.1",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.73.0"
+    "typescript-eslint": "^8.74.0"
   },
   "overrides": {
     "diff": "^8.0.4",
@@ -362,6 +362,6 @@
     "esbuild@0.28.2": true
   },
   "dependencies": {
-    "monaco-editor": "0.57.0"
+    "monaco-editor": "0.58.0"
   }
 }
