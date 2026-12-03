@@ -38,7 +38,7 @@ interface ExportDocument {
 }
 
 /** Every row the comparison reports as added, removed or changed. */
-export function changedDiffRows(document: DiffDocument): DiffRow[] {
+function changedDiffRows(document: DiffDocument): DiffRow[] {
 	return document.rows.filter((row) => row.status !== 'unchanged');
 }
 
@@ -58,26 +58,37 @@ function exportCell(cell: DiffCell | undefined): ExportCell | null {
 	return value;
 }
 
+function exportChange(change: DiffRow['changes'][number]): ExportChange {
+	const exported: ExportChange = { field: change.field, left: change.left, right: change.right };
+	return change.renameImplied ? { ...exported, renameImplied: true } : exported;
+}
+
+function rowCell(row: DiffRow): DiffCell | undefined {
+	return row.left ?? row.right;
+}
+
+function rowKind(cell: DiffCell | undefined): ExportRow['kind'] {
+	return cell?.kind ?? 'container';
+}
+
+function rowLabel(cell: DiffCell | undefined): string {
+	return cell?.label ?? '';
+}
+
 function exportRow(row: DiffRow): ExportRow {
-	const cell = row.left ?? row.right;
+	const cell = rowCell(row);
 	return {
 		status: row.status,
-		kind: cell?.kind ?? 'container',
-		label: cell?.label ?? '',
+		kind: rowKind(cell),
+		label: rowLabel(cell),
 		left: exportCell(row.left),
 		right: exportCell(row.right),
-		changes: row.changes.map((change) => {
-			const exported: ExportChange = { field: change.field, left: change.left, right: change.right };
-			if (change.renameImplied) {
-				exported.renameImplied = true;
-			}
-			return exported;
-		})
+		changes: row.changes.map(exportChange)
 	};
 }
 
 /** The complete export payload before JSON encoding. */
-export function exportDiffData(document: DiffDocument): ExportDocument {
+function exportDiffData(document: DiffDocument): ExportDocument {
 	return {
 		left: document.left,
 		right: document.right,
@@ -103,20 +114,29 @@ function summaryTable(summary: DiffSummary): string {
 	].join('\n');
 }
 
+function tableCellValue(cell: ExportRow['left']): string {
+	return escapeMarkdown(cell?.value ?? '');
+}
+
+function fieldText(row: ExportRow): string {
+	const fields = row.changes
+		.map((change) => `${change.field}: ${change.left} → ${change.right}`)
+		.join('<br>');
+	return escapeMarkdown(fields);
+}
+
 function changedRowsTable(rows: readonly ExportRow[]): string {
 	if (rows.length === 0) {
 		return 'No changed rows.';
 	}
 	const header = '| Status | Kind | Label | Left | Right | Fields |';
 	const rule = '| --- | --- | --- | --- | --- | --- |';
-	const body = rows.map((row) => {
-		const fields = row.changes
-			.map((change) => `${change.field}: ${change.left} → ${change.right}`)
-			.join('<br>');
-		return `| ${row.status} | ${row.kind} | ${escapeMarkdown(row.label)} | ${escapeMarkdown(
-			row.left?.value ?? ''
-		)} | ${escapeMarkdown(row.right?.value ?? '')} | ${escapeMarkdown(fields)} |`;
-	});
+	const body = rows.map(
+		(row) =>
+			`| ${row.status} | ${row.kind} | ${escapeMarkdown(row.label)} | ${tableCellValue(row.left)} | ${tableCellValue(
+				row.right
+			)} | ${fieldText(row)} |`
+	);
 	return [header, rule, ...body].join('\n');
 }
 

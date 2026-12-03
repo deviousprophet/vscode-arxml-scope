@@ -32,7 +32,7 @@ import type { EngineHealth, EngineStateListener } from './engineHealth';
 
 export { EXPECTED_PROTOCOL };
 
-export type EngineKind = 'rust';
+type EngineKind = 'rust';
 
 /** One document's row options; the engine must build the same rows the page shows. */
 export interface EngineRowOptions {
@@ -95,7 +95,7 @@ export interface EngineDiffEdit {
 }
 
 /** The engine's patch is the same shape the host and page apply. */
-export type EngineDiffPatch = DiffPatch;
+type EngineDiffPatch = DiffPatch;
 
 export interface EngineDiffPatchResult {
 	patch?: EngineDiffPatch;
@@ -109,10 +109,10 @@ export interface EngineTextChange {
 	text: string;
 }
 
-export type EngineCopyRange = CopyRange;
+type EngineCopyRange = CopyRange;
 
 /** One missing container the copy must synthesize around the element. */
-export type EngineMissingAncestor = MissingAncestor;
+type EngineMissingAncestor = MissingAncestor;
 
 /** One merge-mode arrow, addressed by the engine's document ids. */
 export interface EngineCopyRequest {

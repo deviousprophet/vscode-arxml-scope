@@ -193,7 +193,7 @@ export async function saveDiffDocument(uri: vscode.Uri): Promise<DiffSaveOutcome
 }
 
 /** Optional overrides for a compare that has no ordinary pair of file labels. */
-export interface DiffPanelOptions {
+interface DiffPanelOptions {
 	/** Pane label for the left side, e.g. `<ref>:<path>` for a Git revision. */
 	leftLabel?: FileLabel;
 	/** Pane label for the right side. */
@@ -223,6 +223,17 @@ export class DiffPanel {
 		return fallback;
 	}
 
+	private static paneLabels(
+		leftUri: vscode.Uri,
+		rightUri: vscode.Uri,
+		options: DiffPanelOptions
+	): { leftLabel: FileLabel; rightLabel: FileLabel } {
+		return {
+			leftLabel: options.leftLabel ?? label(leftUri),
+			rightLabel: options.rightLabel ?? label(rightUri)
+		};
+	}
+
 	/**
 	 * Reads and validates both sides, then opens the read-only diff panel.
 	 * Returns false (with one warning and no panel) when either side is refused.
@@ -244,8 +255,7 @@ export class DiffPanel {
 			return false;
 		}
 
-		const leftLabel = options.leftLabel ?? label(leftUri);
-		const rightLabel = options.rightLabel ?? label(rightUri);
+		const { leftLabel, rightLabel } = DiffPanel.paneLabels(leftUri, rightUri, options);
 		const readOnlySide = options.readOnlySide;
 		const initial = await firstDocument(engine, sides, leftLabel, rightLabel);
 		if (initial === undefined) {
@@ -1003,16 +1013,23 @@ export class DiffPanel {
 		 */
 		let copyInFlight = false;
 
+		const copyRefusal = (side: 'left' | 'right'): string | undefined => {
+			if (otherSideOf(side) === readOnlySide) {
+				return 'the Git revision side is read-only';
+			}
+			if (copyInFlight) {
+				return 'another copy is still running';
+			}
+			return undefined;
+		};
+
 		const copyRow = async (side: 'left' | 'right', key: string): Promise<void> => {
 			if (!mergeMode) {
 				return;
 			}
-			if (otherSideOf(side) === readOnlySide) {
-				await refuseCopy(side, key, 'the Git revision side is read-only');
-				return;
-			}
-			if (copyInFlight) {
-				await refuseCopy(side, key, 'another copy is still running');
+			const refusal = copyRefusal(side);
+			if (refusal !== undefined) {
+				await refuseCopy(side, key, refusal);
 				return;
 			}
 			const located = locateCopy(side, key);
@@ -1148,13 +1165,16 @@ export class DiffPanel {
 			}
 		};
 
+		const sideName = (side: 'left' | 'right'): string => (side === 'left' ? leftLabel : rightLabel).name;
+		const sideUri = (side: 'left' | 'right'): vscode.Uri => (side === 'left' ? leftUri : rightUri);
+
 		/** Saves one side; a failure keeps the markers and reaches the page's error notice. */
 		const handleSave = async (side: 'left' | 'right'): Promise<void> => {
 			if (side === readOnlySide) {
-				await postError(`"${(side === 'left' ? leftLabel : rightLabel).name}" is a read-only Git revision and cannot be saved.`);
+				await postError(`"${sideName(side)}" is a read-only Git revision and cannot be saved.`);
 				return;
 			}
-			const uri = side === 'left' ? leftUri : rightUri;
+			const uri = sideUri(side);
 			try {
 				await reportSaveOutcome(uri, await saveDiffDocument(uri));
 			} catch (error) {

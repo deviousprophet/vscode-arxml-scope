@@ -11,7 +11,7 @@ import * as path from 'path';
 export const GIT_REVISION_SCHEME = 'arxml-git';
 
 /** A repository-relative path, always with forward slashes. */
-export function normalizeRepoPath(filePath: string): string {
+function normalizeRepoPath(filePath: string): string {
 	return filePath.replace(/\\/g, '/').replace(/^\/+/, '');
 }
 
@@ -48,10 +48,17 @@ export function gitRevisionLabel(displayRef: string, relativePath: string): stri
  * The path relative to `repoRoot`, or `undefined` when `filePath` is outside the
  * repository (including the repository root itself, which is never a file).
  */
+function isOutsideRepository(relative: string): boolean {
+	if (relative === '' || relative === '..') {
+		return true;
+	}
+	if (relative.startsWith(`..${path.sep}`)) {
+		return true;
+	}
+	return path.isAbsolute(relative);
+}
+
 export function repoRelativePath(repoRoot: string, filePath: string): string | undefined {
 	const relative = path.relative(repoRoot, filePath);
-	if (relative === '' || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-		return undefined;
-	}
-	return normalizeRepoPath(relative);
+	return isOutsideRepository(relative) ? undefined : normalizeRepoPath(relative);
 }

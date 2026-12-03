@@ -23,6 +23,70 @@ const esbuildProblemMatcherPlugin = {
 	},
 };
 
+function currentChunkNames(path, metafile) {
+	const current = new Set();
+	if (!metafile) {
+		return current;
+	}
+	for (const output of Object.keys(metafile.outputs)) {
+		const match = path.basename(output).match(/^(chunk-[^.]+)\./);
+		if (match) current.add(match[1]);
+	}
+	return current;
+}
+
+function pruneStaleChunks(fs, path, files, currentChunks) {
+	for (const file of files) {
+		const match = file.match(/^(chunk-[^.]+)\./);
+		if (match && !currentChunks.has(match[1])) {
+			fs.rmSync(path.join('dist', file), { force: true });
+		}
+	}
+}
+
+function isReadableJs(fs, full, file) {
+	return file.endsWith('.js') && fs.existsSync(full);
+}
+
+function referencedCssFiles(fs, path, files) {
+	const referenced = new Set();
+	for (const file of files) {
+		const full = path.join('dist', file);
+		if (!isReadableJs(fs, full, file)) continue;
+		const text = fs.readFileSync(full, 'utf8');
+		for (const match of text.matchAll(/import\s*["']([^"']+\.css)["']/g)) {
+			referenced.add(path.basename(match[1]));
+		}
+	}
+	return referenced;
+}
+
+function isCssChunk(file) {
+	return file.startsWith('chunk-') && file.endsWith('.css');
+}
+
+function shouldPruneCss(fs, full, file, referenced) {
+	return isCssChunk(file) && !referenced.has(file) && fs.existsSync(full);
+}
+
+function pruneUnreferencedCss(fs, path, files, referenced) {
+	for (const file of files) {
+		const full = path.join('dist', file);
+		if (shouldPruneCss(fs, full, file, referenced)) {
+			fs.rmSync(full, { force: true });
+		}
+	}
+}
+
+function pruneSourceMaps(fs, path, files) {
+	for (const file of files) {
+		const full = path.join('dist', file);
+		if (file.endsWith('.map') && fs.existsSync(full)) {
+			fs.rmSync(full, { force: true });
+		}
+	}
+}
+
 /**
  * Shared chunks get content-hashed names. esbuild never deletes an old chunk,
  * so prune chunks from a previous build and drop `chunk-*.css` files that no
@@ -44,44 +108,13 @@ const pruneChunkOutputsPlugin = {
 			} catch {
 				return;
 			}
-			const currentChunks = new Set();
-			if (result.metafile) {
-				for (const output of Object.keys(result.metafile.outputs)) {
-					const match = path.basename(output).match(/^(chunk-[^.]+)\./);
-					if (match) currentChunks.add(match[1]);
-				}
-			}
-			for (const file of files) {
-				const match = file.match(/^(chunk-[^.]+)\./);
-				if (match && !currentChunks.has(match[1])) {
-					fs.rmSync(path.join('dist', file), { force: true });
-				}
-			}
-
-			const referenced = new Set();
-			for (const file of files) {
-				const full = path.join('dist', file);
-				if (!file.endsWith('.js') || !fs.existsSync(full)) continue;
-				const text = fs.readFileSync(full, 'utf8');
-				for (const match of text.matchAll(/import\s*["']([^"']+\.css)["']/g)) {
-					referenced.add(path.basename(match[1]));
-				}
-			}
-			for (const file of files) {
-				const full = path.join('dist', file);
-				if (file.startsWith('chunk-') && file.endsWith('.css') && !referenced.has(file) && fs.existsSync(full)) {
-					fs.rmSync(full, { force: true });
-				}
-			}
-
+			const currentChunks = currentChunkNames(path, result.metafile);
+			pruneStaleChunks(fs, path, files, currentChunks);
+			const referenced = referencedCssFiles(fs, path, files);
+			pruneUnreferencedCss(fs, path, files, referenced);
 			// Production emits no source maps; clear any left by a previous dev build.
 			if (production) {
-				for (const file of files) {
-					const full = path.join('dist', file);
-					if (file.endsWith('.map') && fs.existsSync(full)) {
-						fs.rmSync(full, { force: true });
-					}
-				}
+				pruneSourceMaps(fs, path, files);
 			}
 		});
 	},

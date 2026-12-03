@@ -22,7 +22,7 @@ import { readFileSync } from 'node:fs';
 import * as assert from 'node:assert';
 import path from 'node:path';
 
-export interface RecordedDifference {
+interface RecordedDifference {
 	/** Stable comparison id. See the module comment for the id shapes. */
 	id: string;
 	/** Why the Rust engine may differ from the TypeScript oracle here. */
@@ -56,11 +56,51 @@ export function recordedDifferences(): Map<string, RecordedDifference> {
 	return map;
 }
 
+function isObjectLike(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null;
+}
+
+/** True when the two values cannot be walked as matching object/array shapes. */
+function shapeMismatch(actual: unknown, expected: unknown): boolean {
+	if (!isObjectLike(actual) || !isObjectLike(expected)) {
+		return true;
+	}
+	return Array.isArray(actual) !== Array.isArray(expected);
+}
+
+function firstKeyDifference(
+	actual: Record<string, unknown>,
+	expected: Record<string, unknown>,
+	at: string
+): string | undefined {
+	const keys = new Set([...Object.keys(actual), ...Object.keys(expected)]);
+	for (const key of keys) {
+		const difference = firstDifference(actual[key], expected[key], `${at}/${key}`);
+		if (difference !== undefined) {
+			return difference;
+		}
+	}
+	return undefined;
+}
+
 /**
  * The first differing JSON path, or `undefined` when the values are equal.
  * Kept local so the gate reports the same shape as the Rust tests.
  */
-export function firstDifference(
+function atPath(at: string): string {
+	return at || '/';
+}
+
+/** The first key that differs under `at`, or the path itself when none does. */
+function firstDifferenceAt(
+	actual: Record<string, unknown>,
+	expected: Record<string, unknown>,
+	at: string
+): string {
+	return firstKeyDifference(actual, expected, at) ?? atPath(at);
+}
+
+function firstDifference(
 	actual: unknown,
 	expected: unknown,
 	at = ''
@@ -68,29 +108,10 @@ export function firstDifference(
 	if (isDeepStrictEqual(actual, expected)) {
 		return undefined;
 	}
-	if (
-		typeof actual !== 'object' ||
-		actual === null ||
-		typeof expected !== 'object' ||
-		expected === null ||
-		Array.isArray(actual) !== Array.isArray(expected)
-	) {
-		return `${at || '/'}: ${JSON.stringify(expected)} != ${JSON.stringify(actual)}`;
+	if (shapeMismatch(actual, expected)) {
+		return `${atPath(at)}: ${JSON.stringify(expected)} != ${JSON.stringify(actual)}`;
 	}
-	const actualRecord = actual as Record<string, unknown>;
-	const expectedRecord = expected as Record<string, unknown>;
-	const keys = new Set([...Object.keys(actualRecord), ...Object.keys(expectedRecord)]);
-	for (const key of keys) {
-		const difference = firstDifference(
-			actualRecord[key],
-			expectedRecord[key],
-			`${at}/${key}`
-		);
-		if (difference !== undefined) {
-			return difference;
-		}
-	}
-	return at || '/';
+	return firstDifferenceAt(actual as Record<string, unknown>, expected as Record<string, unknown>, at);
 }
 
 /**

@@ -5,6 +5,7 @@
 
 import { createHash } from 'crypto';
 import { readdir, readFile } from 'fs/promises';
+import type { Dirent } from 'fs';
 import * as path from 'path';
 import type { FolderSideEntry } from '../core/diff/folderCompare';
 
@@ -14,6 +15,21 @@ function contentHash(content: Buffer): string {
 	return createHash('sha256').update(content).digest('hex');
 }
 
+function isTraversableDirectory(dirent: Dirent): boolean {
+	return dirent.isDirectory() && !SKIPPED_DIRECTORIES.has(dirent.name);
+}
+
+function isArxmlFile(dirent: Dirent): boolean {
+	return dirent.isFile() && dirent.name.toLowerCase().endsWith('.arxml');
+}
+
+async function arxmlEntry(root: string, fullPath: string): Promise<FolderSideEntry> {
+	return {
+		relativePath: path.relative(root, fullPath).replace(/\\/g, '/'),
+		hash: contentHash(await readFile(fullPath))
+	};
+}
+
 /** Every `.arxml` file under `root`, keyed by folder-relative path. */
 export async function scanArxmlFolder(root: string): Promise<FolderSideEntry[]> {
 	const entries: FolderSideEntry[] = [];
@@ -21,19 +37,13 @@ export async function scanArxmlFolder(root: string): Promise<FolderSideEntry[]> 
 		const dirents = await readdir(directory, { withFileTypes: true });
 		for (const dirent of dirents) {
 			const fullPath = path.join(directory, dirent.name);
-			if (dirent.isDirectory()) {
-				if (!SKIPPED_DIRECTORIES.has(dirent.name)) {
-					await walk(fullPath);
-				}
+			if (isTraversableDirectory(dirent)) {
+				await walk(fullPath);
 				continue;
 			}
-			if (!dirent.isFile() || !dirent.name.toLowerCase().endsWith('.arxml')) {
-				continue;
+			if (isArxmlFile(dirent)) {
+				entries.push(await arxmlEntry(root, fullPath));
 			}
-			entries.push({
-				relativePath: path.relative(root, fullPath).replace(/\\/g, '/'),
-				hash: contentHash(await readFile(fullPath))
-			});
 		}
 	};
 	await walk(root);

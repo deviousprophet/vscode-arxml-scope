@@ -16,7 +16,7 @@ export type DiagnosticRule =
 	| 'missingDefinition'
 	| 'missingRequired';
 
-export type DiagnosticSeverity = 'error' | 'warning' | 'information' | 'off';
+type DiagnosticSeverity = 'error' | 'warning' | 'information' | 'off';
 export type DiagnosticLevel = Exclude<DiagnosticSeverity, 'off'>;
 export type CrossFileMode = 'auto' | 'always' | 'never';
 

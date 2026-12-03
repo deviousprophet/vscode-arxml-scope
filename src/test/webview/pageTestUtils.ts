@@ -6,7 +6,6 @@
  * loaded after the globals exist; `acquireVsCodeApi` is a message recorder so a
  * test can drive the host → page protocol and inspect what the page posts back.
  */
-import * as assert from 'assert';
 import { JSDOM } from 'jsdom';
 import './cssImportHook';
 
@@ -16,7 +15,7 @@ import type { DiffProviderToWebview } from '../../diffProtocol';
 import { findRanges } from '../../webview/render/searchPattern';
 import type { FindOptions } from '../../core/searchModel';
 
-export interface HostMessageRecorder {
+interface HostMessageRecorder {
 	messages: any[];
 	state: unknown;
 	api: { postMessage(message: any): void; getState(): unknown; setState(state: unknown): void };
@@ -293,49 +292,4 @@ export function installMarkup(html: string): InstalledDom {
 			dom.window.close();
 		},
 	};
-}
-
-/** Load a freshly evaluated copy of an entrypoint module, without its auto-boot. */
-export function loadModule<T>(path: string): T {
-	const resolved = require.resolve(path);
-	delete require.cache[resolved];
-	const globals = globalThis as unknown as Record<string, unknown>;
-	const savedDocument = globals.document;
-	const savedWindow = globals.window;
-	globals.document = undefined;
-	globals.window = undefined;
-	try {
-		return require(resolved) as T;
-	} finally {
-		globals.document = savedDocument;
-		globals.window = savedWindow;
-	}
-}
-
-/** Wait past the search debounce and two chunk timers. */
-export async function settleSearch(): Promise<void> {
-	await new Promise((resolve) => setTimeout(resolve, 220));
-}
-
-/** The rows under one Document tree window. */
-export function treeRows(document: any, selector = '#tree'): any[] {
-	return Array.from(document.querySelectorAll(`${selector} [role="treeitem"]`)) as any[];
-}
-
-/** The visible row labels in order. */
-export function rowLabels(document: any, selector = '#tree'): string[] {
-	return treeRows(document, selector).map((row: any) => row.querySelector('.label')?.textContent ?? '');
-}
-
-/** The posted messages of one type. */
-export function messagesOf(api: HostMessageRecorder, type: string): any[] {
-	return api.messages.filter((message) => message && message.type === type);
-}
-
-/** Assert the page announced a live boot. */
-export function expectReady(api: HostMessageRecorder): void {
-	assert.ok(
-		api.messages.some((message) => message && message.type === 'ready'),
-		'the page posted its ready message'
-	);
 }

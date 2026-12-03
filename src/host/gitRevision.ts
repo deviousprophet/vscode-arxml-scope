@@ -21,7 +21,7 @@ import {
 const execFileAsync = promisify(execFile);
 const MAX_BUFFER = 64 * 1024 * 1024;
 
-export type GitRevisionErrorKind = 'git-unavailable' | 'no-repo' | 'invalid-ref' | 'missing-path';
+type GitRevisionErrorKind = 'git-unavailable' | 'no-repo' | 'invalid-ref' | 'missing-path';
 
 /** A user-facing failure the command turns into one warning. */
 export class GitRevisionError extends Error {
@@ -46,12 +46,25 @@ export interface GitRevisionPick extends vscode.QuickPickItem {
 	displayRef: string;
 }
 
+function errorHolder(error: unknown): Record<string, unknown> | undefined {
+	if (typeof error !== 'object' || error === null) {
+		return undefined;
+	}
+	return 'stderr' in error ? (error as Record<string, unknown>) : undefined;
+}
+
+function errorStderr(error: unknown): string {
+	const holder = errorHolder(error);
+	if (!holder) {
+		return '';
+	}
+	return String(holder.stderr ?? '').trim();
+}
+
 function gitFailure(error: unknown): string {
-	if (error && typeof error === 'object' && 'stderr' in error) {
-		const stderr = String((error as { stderr?: unknown }).stderr ?? '').trim();
-		if (stderr !== '') {
-			return stderr;
-		}
+	const stderr = errorStderr(error);
+	if (stderr !== '') {
+		return stderr;
 	}
 	return error instanceof Error ? error.message : String(error);
 }
@@ -69,9 +82,17 @@ async function git(repoRoot: string, args: readonly string[]): Promise<string> {
 	return stdout;
 }
 
+function isParentReference(normalized: string): boolean {
+	return normalized === '..' || normalized.startsWith('../') || normalized.includes('/../');
+}
+
+function isUnsafeRelativePath(normalized: string): boolean {
+	return normalized === '' || normalized.startsWith('/') || isParentReference(normalized);
+}
+
 function safeRelativePath(relativePath: string): string {
 	const normalized = relativePath.replace(/\\/g, '/');
-	if (normalized === '' || normalized === '..' || normalized.startsWith('/') || normalized.startsWith('../') || normalized.includes('/../')) {
+	if (isUnsafeRelativePath(normalized)) {
 		throw new GitRevisionError('The file path is outside the Git repository.', 'no-repo');
 	}
 	return normalized;
@@ -115,7 +136,7 @@ export async function assertGitRevisionFile(repoRoot: string, ref: string, relat
 }
 
 /** The file text exactly as the ref stores it. */
-export async function readGitFile(repoRoot: string, ref: string, relativePath: string): Promise<string> {
+async function readGitFile(repoRoot: string, ref: string, relativePath: string): Promise<string> {
 	await assertCommit(repoRoot, ref);
 	const relative = safeRelativePath(relativePath);
 	try {
@@ -139,49 +160,52 @@ export function revisionPaneLabel(pick: GitRevisionPick, relativePath: string): 
 	return gitRevisionLabel(pick.displayRef, relativePath);
 }
 
-/** HEAD, every local branch and tag, then recent commits, with short labels. */
-export async function listGitRevisions(repoRoot: string): Promise<GitRevisionPick[]> {
-	const picks: GitRevisionPick[] = [{ label: 'HEAD', description: 'Current commit', ref: 'HEAD', displayRef: 'HEAD' }];
-	let refs = '';
+async function gitOrEmpty(repoRoot: string, args: readonly string[]): Promise<string> {
 	try {
-		refs = await git(repoRoot, ['for-each-ref', '--format=%(refname)%09%(refname:short)', 'refs/heads', 'refs/tags']);
+		return await git(repoRoot, args);
 	} catch {
-		// An empty repository has no refs; HEAD is still offered and reports clearly.
-		refs = '';
+		return '';
 	}
-	for (const line of refs.split('\n')) {
+}
+
+function refPicks(refs: string): GitRevisionPick[] {
+	return refs.split('\n').flatMap((line) => {
 		const [full, short] = line.split('\t');
 		if (!full || !short) {
-			continue;
+			return [];
 		}
-		const branch = full.startsWith('refs/heads/');
-		picks.push({
-			label: short,
-			description: branch ? 'Branch' : 'Tag',
-			ref: full,
-			displayRef: short
-		});
-	}
-	let log = '';
-	try {
-		log = await git(repoRoot, ['log', '-n', '20', '--format=%H%x09%h%x09%s']);
-	} catch {
-		// No commits yet; the list still has HEAD.
-		log = '';
-	}
-	for (const line of log.split('\n')) {
+		return [
+			{
+				label: short,
+				description: full.startsWith('refs/heads/') ? 'Branch' : 'Tag',
+				ref: full,
+				displayRef: short
+			}
+		];
+	});
+}
+
+function commitPicks(log: string): GitRevisionPick[] {
+	return log.split('\n').flatMap((line) => {
 		const [hash, short, subject] = line.split('\t');
 		if (!hash || !short) {
-			continue;
+			return [];
 		}
-		picks.push({
-			label: `${short} ${subject ?? ''}`.trim(),
-			description: 'Commit',
-			ref: hash,
-			displayRef: short
-		});
-	}
-	return picks;
+		return [{ label: `${short} ${subject ?? ''}`.trim(), description: 'Commit', ref: hash, displayRef: short }];
+	});
+}
+
+/** HEAD, every local branch and tag, then recent commits, with short labels. */
+export async function listGitRevisions(repoRoot: string): Promise<GitRevisionPick[]> {
+	const head: GitRevisionPick = { label: 'HEAD', description: 'Current commit', ref: 'HEAD', displayRef: 'HEAD' };
+	const refs = await gitOrEmpty(repoRoot, [
+		'for-each-ref',
+		'--format=%(refname)%09%(refname:short)',
+		'refs/heads',
+		'refs/tags'
+	]);
+	const log = await gitOrEmpty(repoRoot, ['log', '-n', '20', '--format=%H%x09%h%x09%s']);
+	return [head, ...refPicks(refs), ...commitPicks(log)];
 }
 
 /** Serves `arxml-git:` documents; the provider never writes anything. */

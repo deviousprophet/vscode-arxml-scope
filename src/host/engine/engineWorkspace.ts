@@ -12,36 +12,29 @@
  * upsert from the same read, and a replay always lands before the operation
  * that needed it.
  */
-import type { DefinitionInfo } from '../../core/index/definitions';
 import type {
 	FileIndex,
 	IndexDefinition,
 	IndexElement,
-	IndexReference,
-	IndexStats
+	IndexReference
 } from '../../core/index/indexModel';
 import type { ElementResolution } from '../../core/index/workspaceIndex';
 import type { EngineStateListener } from './engineHealth';
+import type { CoreEngine } from './coreEngine';
 
 /** The workspace-index surface the engine must expose. `CoreEngine` implements it. */
-export interface WorkspaceEngine {
-	replaceWorkspace(files: readonly FileIndex[]): Promise<void>;
-	upsertWorkspace(file: FileIndex): Promise<void>;
-	removeWorkspace(uri: string): Promise<void>;
-	workspaceStats(): Promise<IndexStats>;
-	workspaceElement(path: string): Promise<IndexElement | undefined>;
-	resolveWorkspaceTarget(
-		targetPath: string,
-		targetDest?: string,
-		sourceFile?: string
-	): Promise<ElementResolution>;
-	workspaceReferencesFor(target: IndexElement): Promise<IndexReference[]>;
-	workspaceDefinition(definitionRef: string): Promise<DefinitionInfo | undefined>;
-	workspaceDefinitionEntry(rawPath: string): Promise<IndexDefinition | undefined>;
-	workspaceDefinitionCandidateCount(rawPath: string): Promise<number>;
-	workspaceDefinitionUsers(definitionPath: string): Promise<Array<IndexElement | IndexReference>>;
+export type WorkspaceEngine = Pick<
+	CoreEngine,
+	| 'replaceWorkspace'
+	| 'upsertWorkspace'
+	| 'removeWorkspace'
+	| 'resolveWorkspaceTarget'
+	| 'workspaceReferencesFor'
+	| 'workspaceDefinitionEntry'
+	| 'workspaceDefinitionUsers'
+> & {
 	onDidChangeState?(listener: EngineStateListener): { dispose(): void };
-}
+};
 
 export class EngineWorkspace {
 	/** A new process starts with an empty workspace; the first request replays. */
@@ -78,14 +71,6 @@ export class EngineWorkspace {
 		return this.schedule(() => this.engine.removeWorkspace(uri));
 	}
 
-	public stats(): Promise<IndexStats> {
-		return this.schedule(() => this.engine.workspaceStats());
-	}
-
-	public element(path: string): Promise<IndexElement | undefined> {
-		return this.schedule(() => this.engine.workspaceElement(path));
-	}
-
 	public resolveTarget(
 		targetPath: string,
 		targetDest?: string,
@@ -100,16 +85,8 @@ export class EngineWorkspace {
 		return this.schedule(() => this.engine.workspaceReferencesFor(target));
 	}
 
-	public definition(definitionRef: string): Promise<DefinitionInfo | undefined> {
-		return this.schedule(() => this.engine.workspaceDefinition(definitionRef));
-	}
-
 	public definitionEntry(rawPath: string): Promise<IndexDefinition | undefined> {
 		return this.schedule(() => this.engine.workspaceDefinitionEntry(rawPath));
-	}
-
-	public definitionCandidateCount(rawPath: string): Promise<number> {
-		return this.schedule(() => this.engine.workspaceDefinitionCandidateCount(rawPath));
 	}
 
 	public definitionUsers(
@@ -123,20 +100,24 @@ export class EngineWorkspace {
 		return this.tail;
 	}
 
+	private async replayIfStale(replay: boolean): Promise<boolean> {
+		if (!replay || !this.stale) {
+			return false;
+		}
+		await this.engine.replaceWorkspace(this.snapshot());
+		this.stale = false;
+		return true;
+	}
+
 	private schedule<T>(run: () => Promise<T>, replay = true): Promise<T> {
 		const next = this.tail.then(async () => {
-			if (replay && this.stale) {
-				await this.engine.replaceWorkspace(this.snapshot());
-				this.stale = false;
-			}
+			await this.replayIfStale(replay);
 			const result = await run();
 			// A crash can install a new process while the request is in flight, and
 			// the state listener marks the workspace stale without the reply noticing.
 			// Replay once and repeat the (idempotent) operation so the answer is not
 			// silently read from the new, empty workspace.
-			if (replay && this.stale) {
-				await this.engine.replaceWorkspace(this.snapshot());
-				this.stale = false;
+			if (await this.replayIfStale(replay)) {
 				return run();
 			}
 			return result;

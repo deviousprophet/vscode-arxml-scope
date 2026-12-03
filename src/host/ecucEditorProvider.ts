@@ -30,7 +30,7 @@ import {
 	planDuplicate,
 } from './ecucStructureEdit';
 import type { StructureEditRecord } from './ecucStructureEdit';
-import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineQuarantine, EngineRowPatch } from './engine/coreEngine';
+import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineQuarantine, EngineRowOptions, EngineRowPatch } from './engine/coreEngine';
 import { isParameterValuePatch } from './engine/coreEngine';
 import { followReference, nodeIdForRange, revealRangeInTextEditor } from './navigation';
 import { watchBootPhases, type BootPhases } from './bootWatchdog';
@@ -139,7 +139,7 @@ type NavigationMessage = Extract<EditorWebviewToProvider, { type: 'reveal' | 'fo
  *
  * Deliberately not a setting: the ceiling protects the host process itself.
  */
-export const MAX_ECUC_DOCUMENT_MIB = 20;
+const MAX_ECUC_DOCUMENT_MIB = 20;
 export const MAX_ECUC_DOCUMENT_BYTES = MAX_ECUC_DOCUMENT_MIB * 1024 * 1024;
 
 /** Why a source of `bytes` bytes is too large, or `undefined` when it fits. */
@@ -1197,10 +1197,13 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	/** The index's reference lookup bound to its service, or nothing when unavailable. */
 	private referenceLookup(): ReferenceLookup | undefined {
 		const source = this.definitionSource;
-		if (source?.referencesForAsync !== undefined) {
+		if (source === undefined) {
+			return undefined;
+		}
+		if (source.referencesForAsync !== undefined) {
 			return source.referencesForAsync.bind(source);
 		}
-		if (source?.referencesFor === undefined) {
+		if (source.referencesFor === undefined) {
 			return undefined;
 		}
 		const lookup = source.referencesFor.bind(source);
@@ -1470,6 +1473,24 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		return { ok: false, reason };
 	}
 
+	/** Opens the document and accepts the handle only when the text did not move. */
+	private async openInEngine(
+		engine: CoreEngine,
+		session: EditorSession,
+		version: number,
+		options: EngineRowOptions
+	): Promise<void> {
+		const docId = await engine.openDocument(session.document.uri.toString(), () => session.document.getText(), options);
+		// The text moved while the engine was parsing: its baseline is stale, so the
+		// TypeScript path stays in charge for this panel.
+		if (session.document.version !== version) {
+			await engine.closeDocument(docId);
+			return;
+		}
+		session.engineDocId = docId;
+		session.quarantined = false;
+	}
+
 	/** Opens the engine handle for a panel; failures leave the TypeScript path in place. */
 	private async openEngineDocument(session: EditorSession): Promise<void> {
 		const engine = this.engine;
@@ -1480,19 +1501,11 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		const conditions = Object.fromEntries(this.conditionValues());
 		const version = session.document.version;
 		try {
-			const docId = await engine.openDocument(session.document.uri.toString(), () => session.document.getText(), {
+			await this.openInEngine(engine, session, version, {
 				sort: settings.sort,
 				sortExcept: settings.sortExcept,
 				conditions
 			});
-			// The text moved while the engine was parsing: its baseline is stale, so the
-			// TypeScript path stays in charge for this panel.
-			if (session.document.version !== version) {
-				await engine.closeDocument(docId);
-				return;
-			}
-			session.engineDocId = docId;
-			session.quarantined = false;
 		} catch {
 			session.engineDocId = undefined;
 			this.noteEngineQuarantine(session);
@@ -1527,23 +1540,31 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		return quarantine;
 	}
 
+	private async announceReopened(session: EditorSession): Promise<void> {
+		if (session.engineDocId === undefined) {
+			return;
+		}
+		const name = path.basename(session.document.uri.fsPath);
+		await session.panel.webview.postMessage({
+			type: 'notice',
+			message: `"${name}" is back in the Rust engine.`,
+			kind: 'info'
+		});
+	}
+
 	private async reloadQuarantinedDocument(session: EditorSession): Promise<void> {
 		const engine = this.engine;
-		if (engine === undefined || !session.quarantined) {
+		if (engine === undefined) {
+			return;
+		}
+		if (!session.quarantined) {
 			return;
 		}
 		engine.clearQuarantine?.(session.document.uri.toString());
 		session.quarantined = false;
 		session.engineDocId = undefined;
 		await this.openEngineDocument(session);
-		if (session.engineDocId !== undefined) {
-			const name = path.basename(session.document.uri.fsPath);
-			await session.panel.webview.postMessage({
-				type: 'notice',
-				message: `"${name}" is back in the Rust engine.`,
-				kind: 'info'
-			});
-		}
+		await this.announceReopened(session);
 	}
 
 	/** One text change through the engine: a one-row patch, or the full re-scan fallback. */

@@ -211,15 +211,17 @@ suite('validate (core)', () => {
 		assert.ok(reasonOf(validateDefinitionRef('A/B')).includes('absolute /-separated path'));
 		assert.ok(reasonOf(validateDefinitionRef('/A/\u0001B')).includes('XML cannot represent'));
 	});
-	test('A6: the shared value grammar table holds', () => {
-		const table = golden();
-		assert.ok(table.values.length > 0, 'the golden table has value cases');
+	function assertValueCase(c: ReturnType<typeof golden>['values'][number]): void {
+		const result = validateValue(
+			parameter(c.numeric, c.displayValue ?? 'unrelated', c.definitionDest),
+			c.input,
+		);
+		assertGoldenCase(c, result);
+	}
+
+	function assertValueCases(table: ReturnType<typeof golden>): void {
 		for (const c of table.values) {
-			const result = validateValue(
-				parameter(c.numeric, c.displayValue ?? 'unrelated', c.definitionDest),
-				c.input,
-			);
-			assertGoldenCase(c, result);
+			assertValueCase(c);
 		}
 		for (const c of table.shortNames) {
 			assertGoldenCase(c, validateShortName(c.input));
@@ -227,5 +229,11 @@ suite('validate (core)', () => {
 		for (const c of table.definitionRefs) {
 			assertGoldenCase(c, validateDefinitionRef(c.input));
 		}
+	}
+
+	test('A6: the shared value grammar table holds', () => {
+		const table = golden();
+		assert.ok(table.values.length > 0, 'the golden table has value cases');
+		assertValueCases(table);
 	});
 });

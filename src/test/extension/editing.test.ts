@@ -1691,30 +1691,41 @@ suite('plan coverage: EDIT through the engine', () => {
 		});
 	});
 
+	function quarantineEngine(): { engine: CoreEngine; quarantined: Map<string, EngineQuarantine> } {
+		const quarantined = new Map<string, EngineQuarantine>();
+		const engine = {
+			protocol: 1,
+			openDocument: async (target: string) => {
+				quarantined.set(target, { uri: target, reason: 'engine exited (1, crash)' });
+				throw new EngineError('engine exited (1, crash)', 'exited');
+			},
+			closeDocument: async () => undefined,
+			quarantineFor: (target: string) => quarantined.get(target),
+			clearQuarantine: (target: string) => {
+				quarantined.delete(target);
+			}
+		} as unknown as CoreEngine;
+		return { engine, quarantined };
+	}
+
+	function quarantineNotice(stub: StubPanel) {
+		return stub.messages.find(
+			(message) => message.type === 'notice' && /quarantined/i.test(message.message ?? '')
+		);
+	}
+
+	function noticeText(notice: { message?: string } | undefined): string {
+		return notice?.message ?? '';
+	}
+
 	test('A3 a crashed engine document gets a quarantine message with a Reload action', async () => {
 		await withEditingFixture('numeric.arxml', async (uri, document) => {
-			const quarantined = new Map<string, EngineQuarantine>();
-			const engine = {
-				protocol: 1,
-				openDocument: async (target: string) => {
-					quarantined.set(target, { uri: target, reason: 'engine exited (1, crash)' });
-					throw new EngineError('engine exited (1, crash)', 'exited');
-				},
-				closeDocument: async () => undefined,
-				quarantineFor: (target: string) => quarantined.get(target),
-				clearQuarantine: (target: string) => {
-					quarantined.delete(target);
-				}
-			} as unknown as CoreEngine;
+			const { engine, quarantined } = quarantineEngine();
 			const { stub } = open(document, engine);
-			await waitFor('the quarantine notice', () =>
-				stub.messages.some((message) => message.type === 'notice' && /quarantined/i.test(message.message ?? ''))
-			);
-			const notice = stub.messages.find(
-				(message) => message.type === 'notice' && /quarantined/i.test(message.message ?? '')
-			);
-			assert.match(notice?.message ?? '', /engine exited/);
-			assert.match(notice?.message ?? '', /Reload/);
+			await waitFor('the quarantine notice', () => quarantineNotice(stub) !== undefined);
+			const notice = quarantineNotice(stub);
+			assert.match(noticeText(notice), /engine exited/);
+			assert.match(noticeText(notice), /Reload/);
 			assert.ok(quarantined.has(uri.toString()), 'the crash is remembered by document uri');
 		});
 	});

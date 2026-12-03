@@ -22,6 +22,7 @@ import type {
 } from '../../core/index/indexModel';
 import type { ElementResolution } from '../../core/index/workspaceIndex';
 import { createEngine } from '../../host/engine/coreEngine';
+import type { CoreEngine } from '../../host/engine/coreEngine';
 import { EngineClient } from '../../host/engine/engineClient';
 import { enginePath } from '../../host/engine/engineLoader';
 import { EngineWorkspace, type WorkspaceEngine } from '../../host/engine/engineWorkspace';
@@ -233,6 +234,42 @@ suite('engine workspace (extension)', () => {
 		}
 	});
 
+	async function assertDefinitionQueries(engine: CoreEngine): Promise<void> {
+		const path$ = '/Synthetic/SampleModuleDef/Main/TimeoutSeconds';
+		const entry = await engine.workspaceDefinitionEntry(path$);
+		assert.strictEqual(entry?.kind, 'ECUC-INTEGER-PARAM-DEF');
+		assert.strictEqual(entry?.shortName, 'TimeoutSeconds');
+		const info = await engine.workspaceDefinition(path$);
+		assert.strictEqual(info?.type, 'Integer');
+		assert.strictEqual(await engine.workspaceDefinitionCandidateCount(path$), 1);
+	}
+
+	async function assertNavigationQueries(engine: CoreEngine): Promise<void> {
+		const element = await engine.workspaceElement('/Synthetic/SampleModule');
+		assert.strictEqual(element?.kind, 'module');
+		assert.strictEqual(await engine.workspaceElement('/missing/element'), undefined);
+		const resolution = await engine.resolveWorkspaceTarget('/Synthetic/SampleModule/Main/Sub');
+		assert.strictEqual(resolution.ok, true);
+		const sub = await engine.workspaceElement('/Synthetic/SampleModule/Main/Sub');
+		const references = await engine.workspaceReferencesFor(sub!);
+		assert.ok(
+			references.some((reference) => reference.targetRawPath === '/Synthetic/SampleModule/Main/Sub'),
+			'the engine index resolves the value reference back to its target'
+		);
+		const users = await engine.workspaceDefinitionUsers('/Synthetic/SampleModuleDef/Main/TimeoutSeconds');
+		assert.ok(users.some((user) => user.kind === 'parameter'));
+	}
+
+	async function assertStatsAndRemoval(engine: CoreEngine, valuesPath: string): Promise<void> {
+		const stats = await engine.workspaceStats();
+		assert.strictEqual(stats.files, 2);
+		const sub = await engine.workspaceElement('/Synthetic/SampleModule/Main/Sub');
+		await engine.removeWorkspace(vscode.Uri.file(valuesPath).toString());
+		const withoutValues = await engine.workspaceStats();
+		assert.strictEqual(withoutValues.files, 1);
+		assert.deepStrictEqual(await engine.workspaceReferencesFor(sub!), []);
+	}
+
 	test('the real engine answers the workspace and navigation ops the host sends', async () => {
 		const binary = enginePath(repoRoot);
 		assert.ok(
@@ -249,50 +286,9 @@ suite('engine workspace (extension)', () => {
 
 		try {
 			await engine.replaceWorkspace(files);
-
-			const entry = await engine.workspaceDefinitionEntry(
-				'/Synthetic/SampleModuleDef/Main/TimeoutSeconds'
-			);
-			assert.strictEqual(entry?.kind, 'ECUC-INTEGER-PARAM-DEF');
-			assert.strictEqual(entry?.shortName, 'TimeoutSeconds');
-
-			const info = await engine.workspaceDefinition(
-				'/Synthetic/SampleModuleDef/Main/TimeoutSeconds'
-			);
-			assert.strictEqual(info?.type, 'Integer');
-			assert.strictEqual(
-				await engine.workspaceDefinitionCandidateCount(
-					'/Synthetic/SampleModuleDef/Main/TimeoutSeconds'
-				),
-				1
-			);
-
-			const element = await engine.workspaceElement('/Synthetic/SampleModule');
-			assert.strictEqual(element?.kind, 'module');
-			assert.strictEqual(await engine.workspaceElement('/missing/element'), undefined);
-
-			const resolution = await engine.resolveWorkspaceTarget('/Synthetic/SampleModule/Main/Sub');
-			assert.strictEqual(resolution.ok, true);
-
-			const sub = await engine.workspaceElement('/Synthetic/SampleModule/Main/Sub');
-			const references = await engine.workspaceReferencesFor(sub!);
-			assert.ok(
-				references.some((reference) => reference.targetRawPath === '/Synthetic/SampleModule/Main/Sub'),
-				'the engine index resolves the value reference back to its target'
-			);
-
-			const users = await engine.workspaceDefinitionUsers(
-				'/Synthetic/SampleModuleDef/Main/TimeoutSeconds'
-			);
-			assert.ok(users.some((user) => user.kind === 'parameter'));
-
-			const stats = await engine.workspaceStats();
-			assert.strictEqual(stats.files, 2);
-
-			await engine.removeWorkspace(vscode.Uri.file(valuesPath).toString());
-			const withoutValues = await engine.workspaceStats();
-			assert.strictEqual(withoutValues.files, 1);
-			assert.deepStrictEqual(await engine.workspaceReferencesFor(sub!), []);
+			await assertDefinitionQueries(engine);
+			await assertNavigationQueries(engine);
+			await assertStatsAndRemoval(engine, valuesPath);
 		} finally {
 			engine.dispose();
 			client.dispose();

@@ -729,14 +729,13 @@ function isEnumDefinition(frame: Frame): boolean {
 	return frame.name === ENUM_DEF;
 }
 
+function ancestorGuards(ancestors: readonly Frame[]): string[] {
+	return ancestors.flatMap((ancestor) => (ancestor.syscond === undefined ? [] : [ancestor.syscond]));
+}
+
 /** Own guard plus every open ancestor's, joined in document order. */
 function effectiveSyscond(frame: Frame, ancestors: Frame[]): string | undefined {
-	const guards: string[] = [];
-	for (const ancestor of ancestors) {
-		if (ancestor.syscond !== undefined) {
-			guards.push(ancestor.syscond);
-		}
-	}
+	const guards = ancestorGuards(ancestors);
 	if (frame.syscond !== undefined) {
 		guards.push(frame.syscond);
 	}

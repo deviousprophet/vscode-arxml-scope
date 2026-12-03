@@ -59,7 +59,7 @@ const BASE_RESTART_DELAY_MS = 100;
 const MAX_RESTART_DELAY_MS = 2_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 
-export interface EngineSupervisorOptions {
+interface EngineSupervisorOptions {
 	binary: string;
 	root: string;
 	start: EngineSpawner;
@@ -644,29 +644,43 @@ export class EngineSupervisor implements CoreEngine {
 		return this.openInProcess(engine, document);
 	}
 
+	/** The crashed document is quarantined and every other document loses its process id. */
+	private parkCrashedDocument(crashedUri: string, reason: string): void {
+		this.quarantined.set(crashedUri, { uri: crashedUri, reason });
+		for (const [id, document] of this.documents) {
+			if (document.uri === crashedUri) {
+				this.documents.delete(id);
+				continue;
+			}
+			document.processId = undefined;
+		}
+	}
+
+	private failureMessage(error: unknown): string {
+		return error instanceof Error ? error.message : String(error);
+	}
+
+	private crashedDocumentUri(): string | undefined {
+		return this.failedUri ?? this.activeUri;
+	}
+
+	private crashReason(): string {
+		return this.lastError ?? 'the engine process exited';
+	}
+
 	private noteProcessFailure(error: unknown): void {
 		if (this.failedProcess) {
 			return;
 		}
 		this.failedProcess = true;
 		this.failures += 1;
-		this.lastError = error instanceof Error ? error.message : String(error);
+		this.lastError = this.failureMessage(error);
 		this.engine = undefined;
 		this.client = undefined;
-		const crashedUri = this.failedUri ?? this.activeUri;
+		const crashedUri = this.crashedDocumentUri();
 		this.failedUri = undefined;
 		if (crashedUri !== undefined) {
-			this.quarantined.set(crashedUri, {
-				uri: crashedUri,
-				reason: this.lastError ?? 'the engine process exited'
-			});
-			for (const [id, document] of this.documents) {
-				if (document.uri === crashedUri) {
-					this.documents.delete(id);
-				} else {
-					document.processId = undefined;
-				}
-			}
+			this.parkCrashedDocument(crashedUri, this.crashReason());
 		}
 		this.afterProcessFailure();
 	}
@@ -693,19 +707,29 @@ export class EngineSupervisor implements CoreEngine {
 
 	private async engineMemory(): Promise<number | undefined> {
 		const client = this.client;
-		if (client !== undefined && this.state === 'running') {
-			try {
-				const reply = await client.request('status', {}, undefined, 1000);
-				const bytes = reply.header.memoryBytes;
-				if (typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0) {
-					return bytes;
-				}
-			} catch {
-				// The engine may be exiting; fall back to the pid below.
-			}
+		const reported = await this.reportedMemory(client);
+		if (reported !== undefined) {
+			return reported;
 		}
 		const pid = client?.pid;
 		return pid === undefined ? undefined : readResidentBytes(pid);
+	}
+
+	/** The engine's own resident bytes, when the status request answers in time. */
+	private async reportedMemory(client: EngineClient | undefined): Promise<number | undefined> {
+		if (client === undefined) {
+			return undefined;
+		}
+		if (this.state !== 'running') {
+			return undefined;
+		}
+		try {
+			const reply = await client.request('status', {}, undefined, 1000);
+			return positiveBytes(reply.header.memoryBytes);
+		} catch {
+			// The engine may be exiting; fall back to the pid below.
+			return undefined;
+		}
 	}
 
 	private setState(state: EngineProcessState, error?: string): void {
@@ -725,6 +749,17 @@ export class EngineSupervisor implements CoreEngine {
 			}
 		}
 	}
+}
+
+/** A positive finite byte count, or nothing. */
+function positiveBytes(value: unknown): number | undefined {
+	if (typeof value !== 'number') {
+		return undefined;
+	}
+	if (!Number.isFinite(value) || value <= 0) {
+		return undefined;
+	}
+	return value;
 }
 
 /** Resident set size from `/proc`, on the platform where it is cheap to read. */

@@ -28,9 +28,28 @@ function cell(label: string, shownValue: string): DiffCell {
 	};
 }
 
+function cellName(...cells: (DiffCell | undefined)[]): string {
+	return cells.find((candidate) => candidate !== undefined)?.label ?? '';
+}
+
+function cellValue(cell: DiffCell | undefined): string {
+	return cell?.shownValue ?? '';
+}
+
+function rowChanges(
+	status: DiffRow['status'],
+	left: DiffCell | undefined,
+	right: DiffCell | undefined
+): DiffRow['changes'] {
+	if (status !== 'changed') {
+		return [];
+	}
+	return [{ field: 'value', left: cellValue(left), right: cellValue(right) }];
+}
+
 function row(status: DiffRow['status'], left: DiffCell | undefined, right: DiffCell | undefined): DiffRow {
 	return {
-		key: `${status}:${left?.label ?? right?.label ?? ''}`,
+		key: `${status}:${cellName(left, right)}`,
 		parentKey: null,
 		level: 0,
 		posinset: 1,
@@ -41,8 +60,8 @@ function row(status: DiffRow['status'], left: DiffCell | undefined, right: DiffC
 		status,
 		left,
 		right,
-		changes: status === 'changed' ? [{ field: 'value', left: left?.shownValue ?? '', right: right?.shownValue ?? '' }] : [],
-		haystack: `${left?.label ?? ''} ${right?.label ?? ''}`
+		changes: rowChanges(status, left, right),
+		haystack: `${cellValue(left)} ${cellValue(right)}`
 	};
 }
 

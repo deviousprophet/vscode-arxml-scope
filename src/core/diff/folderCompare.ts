@@ -11,7 +11,7 @@ export interface FolderSideEntry {
 	hash: string;
 }
 
-export type FolderPairStatus = 'changed' | 'added' | 'removed' | 'unchanged';
+type FolderPairStatus = 'changed' | 'added' | 'removed' | 'unchanged';
 
 export interface FolderPair {
 	relativePath: string;
@@ -20,7 +20,7 @@ export interface FolderPair {
 	status: FolderPairStatus;
 }
 
-export interface FolderPairCounts {
+interface FolderPairCounts {
 	changed: number;
 	added: number;
 	removed: number;
@@ -29,6 +29,16 @@ export interface FolderPairCounts {
 }
 
 /** Pairs entries by relative path; a side that exists only once is added or removed. */
+function pairStatus(left: FolderSideEntry | undefined, right: FolderSideEntry | undefined): FolderPairStatus {
+	if (!left) {
+		return 'added';
+	}
+	if (!right) {
+		return 'removed';
+	}
+	return left.hash === right.hash ? 'unchanged' : 'changed';
+}
+
 export function pairFolderEntries(
 	left: readonly FolderSideEntry[],
 	right: readonly FolderSideEntry[]
@@ -39,19 +49,11 @@ export function pairFolderEntries(
 	return paths.map((relativePath) => {
 		const leftEntry = leftByPath.get(relativePath);
 		const rightEntry = rightByPath.get(relativePath);
-		if (leftEntry && rightEntry) {
-			return {
-				relativePath,
-				left: leftEntry,
-				right: rightEntry,
-				status: leftEntry.hash === rightEntry.hash ? 'unchanged' : 'changed'
-			};
-		}
 		return {
 			relativePath,
 			left: leftEntry,
 			right: rightEntry,
-			status: leftEntry ? 'removed' : 'added'
+			status: pairStatus(leftEntry, rightEntry)
 		};
 	});
 }

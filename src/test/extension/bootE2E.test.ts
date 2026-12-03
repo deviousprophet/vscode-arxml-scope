@@ -96,21 +96,35 @@ function probeScript(nonce: string, options: ProbeOptions): string {
  * silent boot (watchdog test) removes that script from the first page so the
  * host really sees a page that never reports in.
  */
+/** Drop the page's own boot script, leaving a page that never reports in. */
+function withoutBootScript(shell: string): string {
+	const start = shell.lastIndexOf('<script');
+	const end = start < 0 ? -1 : shell.indexOf('</script>', start);
+	if (start < 0 || end < 0) {
+		return shell;
+	}
+	return shell.slice(0, start) + shell.slice(end + '</script>'.length);
+}
+
+function probeInsertionPoint(shell: string): number {
+	const script = shell.lastIndexOf('<script');
+	return script >= 0 ? script : shell.lastIndexOf('</body>');
+}
+
+function probeNonce(html: string): string | undefined {
+	return /nonce="([^"]+)"/.exec(html)?.[1];
+}
+
 function withProbe(html: string, options: ProbeOptions): string {
-	const nonce = /nonce="([^"]+)"/.exec(html)?.[1];
+	const nonce = probeNonce(html);
 	if (nonce === undefined) {
 		return html;
 	}
 	let shell = html;
 	if (options.silentBoot === true) {
-		const start = shell.lastIndexOf('<script');
-		const end = start < 0 ? -1 : shell.indexOf('</script>', start);
-		if (start >= 0 && end >= 0) {
-			shell = shell.slice(0, start) + shell.slice(end + '</script>'.length);
-		}
+		shell = withoutBootScript(shell);
 	}
-	const at = shell.lastIndexOf('<script');
-	const point = at >= 0 ? at : shell.lastIndexOf('</body>');
+	const point = probeInsertionPoint(shell);
 	if (point < 0) {
 		return html;
 	}

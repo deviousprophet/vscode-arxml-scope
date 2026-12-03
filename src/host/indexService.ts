@@ -32,7 +32,7 @@ const STABLE_SAVE_MS = 2000;
 /** Read chunk; large enough to keep syscall overhead low, small enough to stay responsive. */
 const CHUNK_BYTES = 64 * 1024;
 
-export interface IndexSettings {
+interface IndexSettings {
 	enabled: boolean;
 	maxBytes: number;
 	exclude: string[];
@@ -278,11 +278,6 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		return this.index.referencesFor(target);
 	}
 
-	/** Elements/references whose own definition resolves to the given definition. */
-	definitionUsers(definitionPath: string): Array<IndexElement | IndexReference> {
-		return this.index.definitionUsers(definitionPath);
-	}
-
 	/**
 	 * The engine answers below; the synchronous methods above stay the fallback
 	 * until B3 proves parity. A missing engine, a rejected request or an engine
@@ -290,7 +285,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	 */
 	async definitionEntryAsync(rawPath: string): Promise<IndexDefinition | undefined> {
 		return this.engineAnswer(
-			(workspace) => workspace.definitionEntry(rawPath),
+			(workspace: EngineWorkspace) => workspace.definitionEntry(rawPath),
 			() => this.index.definitionEntry(rawPath)
 		);
 	}
@@ -301,14 +296,14 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		sourceFile?: string
 	): Promise<ElementResolution> {
 		return this.engineAnswer(
-			(workspace) => workspace.resolveTarget(targetPath, targetDest, sourceFile),
+			(workspace: EngineWorkspace) => workspace.resolveTarget(targetPath, targetDest, sourceFile),
 			() => this.index.resolveTarget(targetPath, targetDest, sourceFile)
 		);
 	}
 
 	async referencesForAsync(target: IndexElement): Promise<IndexReference[]> {
 		return this.engineAnswer(
-			(workspace) => workspace.referencesFor(target),
+			(workspace: EngineWorkspace) => workspace.referencesFor(target),
 			() => this.index.referencesFor(target)
 		);
 	}
@@ -317,7 +312,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		definitionPath: string
 	): Promise<Array<IndexElement | IndexReference>> {
 		return this.engineAnswer(
-			(workspace) => workspace.definitionUsers(definitionPath),
+			(workspace: EngineWorkspace) => workspace.definitionUsers(definitionPath),
 			() => this.index.definitionUsers(definitionPath)
 		);
 	}

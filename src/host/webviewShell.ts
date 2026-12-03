@@ -10,7 +10,7 @@ import { renderDiffViewHtml } from '../webview/components/diffView/diffView';
 import { renderSidebarHtml } from '../webview/components/sidebar/sidebar';
 import { renderDiffToolbarHtml, renderEditorToolbarHtml } from '../webview/components/toolbar/toolbar';
 
-export interface WebviewShellAssets {
+interface WebviewShellAssets {
 	/** `webview.cspSource`. */
 	cspSource: string;
 	/** The bundled page script URI. */

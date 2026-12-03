@@ -79,57 +79,52 @@ function loadGolden(): Golden {
 	return JSON.parse(readFileSync(GOLDEN, 'utf8')) as Golden;
 }
 
+function applyMutation(file: FileIndex, mutation: Golden['mutations'][number]): void {
+	if (file.uri !== mutation.uri) {
+		return;
+	}
+	for (const element of file.elements) {
+		if (element.path === mutation.path) {
+			element.definitionRef = mutation.definitionRef;
+		}
+	}
+}
+
 function buildFiles(golden: Golden): FileIndex[] {
 	const files = golden.fixtures.map((entry) =>
 		buildFileIndex(entry.uri, readFileSync(path.join(ROOT, 'src', 'test', 'fixtures', entry.fixture), 'utf8'))
 	);
 	for (const mutation of golden.mutations) {
 		for (const file of files) {
-			if (file.uri !== mutation.uri) {
-				continue;
-			}
-			for (const element of file.elements) {
-				if (element.path === mutation.path) {
-					element.definitionRef = mutation.definitionRef;
-				}
-			}
+			applyMutation(file, mutation);
 		}
 	}
 	return files;
 }
 
+type QueryAnswer = (index: WorkspaceIndex, query: Query) => unknown;
+
+/** One handler per golden query kind; `Record` keeps the switch exhaustive. */
+const QUERY_ANSWERS: Record<Query['kind'], QueryAnswer> = {
+	element: (index, query) => plain(index.element(query.path!)),
+	resolveTarget: (index, query) => plain(index.resolveTarget(query.path!, query.dest, query.sourceFile)),
+	resolveReferenceAt: (index, query) => plain(index.resolveReference(index.file(query.uri!)!.references[query.index!])),
+	referencesForAt: (index, query) => {
+		const element = index.file(query.uri!)!.elements[query.index!];
+		const target = query.clone === true ? (JSON.parse(JSON.stringify(element)) as typeof element) : element;
+		return plain(index.referencesFor(target));
+	},
+	definitionEntry: (index, query) => plain(index.definitionEntry(query.path!)),
+	definitionInfo: (index, query) => plain(resolveDefinition(index, query.definitionRef!)),
+	definitionCandidateCount: (index, query) => index.definitionCandidateCount(query.path!),
+	definitionUsers: (index, query) => plain(index.definitionUsers(query.path!)),
+	stats: (index) => plain(index.stats()),
+	fileList: (index) => index.fileList().map((file) => file.uri),
+	packageSources: (index) => Object.fromEntries(index.packageSources())
+};
+
 function answer(index: WorkspaceIndex, query: Query): unknown {
-	switch (query.kind) {
-		case 'element':
-			return plain(index.element(query.path!));
-		case 'resolveTarget':
-			return plain(index.resolveTarget(query.path!, query.dest, query.sourceFile));
-		case 'resolveReferenceAt': {
-			const reference = index.file(query.uri!)!.references[query.index!];
-			return plain(index.resolveReference(reference));
-		}
-		case 'referencesForAt': {
-			const element = index.file(query.uri!)!.elements[query.index!];
-			const target = query.clone === true ? (JSON.parse(JSON.stringify(element)) as typeof element) : element;
-			return plain(index.referencesFor(target));
-		}
-		case 'definitionEntry':
-			return plain(index.definitionEntry(query.path!));
-		case 'definitionInfo':
-			return plain(resolveDefinition(index, query.definitionRef!));
-		case 'definitionCandidateCount':
-			return index.definitionCandidateCount(query.path!);
-		case 'definitionUsers':
-			return plain(index.definitionUsers(query.path!));
-		case 'stats':
-			return plain(index.stats());
-		case 'fileList':
-			return index.fileList().map((file) => file.uri);
-		case 'packageSources':
-			return Object.fromEntries(index.packageSources());
-		default:
-			throw new Error(`unknown golden query ${query.kind}`);
-	}
+	return QUERY_ANSWERS[query.kind](index, query);
 }
 
 function assertAnswers(index: WorkspaceIndex, golden: Golden, mode: string): void {

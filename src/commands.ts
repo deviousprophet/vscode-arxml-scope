@@ -10,7 +10,9 @@ import * as vscode from 'vscode';
 import { scanEcucValues } from './core/ecuc/scanner';
 import { ReferenceNode } from './core/ecuc/model';
 import { exportDiffJson, exportDiffMarkdown } from './core/diff/diffExport';
+import type { DiffDocument } from './core/diff/diffModel';
 import { folderPairCounts, pairFolderEntries } from './core/diff/folderCompare';
+import type { FolderPair, FolderSideEntry } from './core/diff/folderCompare';
 import { EcucEditorProvider, VIEW_TYPE, gateReason } from './host/ecucEditorProvider';
 import { buildNodeIndex } from './core/ecuc/nodeId';
 import type { NodeEntry } from './core/ecuc/nodeId';
@@ -27,6 +29,7 @@ import {
 	resolveGitContext,
 	revisionPaneLabel
 } from './host/gitRevision';
+import type { GitRevisionContext, GitRevisionPick } from './host/gitRevision';
 import { IndexService } from './host/indexService';
 
 export function registerCommands(
@@ -378,43 +381,76 @@ function reportGitRevisionError(error: unknown): void {
 	void vscode.window.showErrorMessage(`Git revision compare failed: ${errorMessage(error)}`);
 }
 
+/** Resolves the repository context, warning instead of throwing. */
+async function gitContextOrReport(filePath: string): Promise<GitRevisionContext | undefined> {
+	try {
+		return await resolveGitContext(filePath);
+	} catch (error) {
+		reportGitRevisionError(error);
+		return undefined;
+	}
+}
+
+/** Picks a revision and confirms the file exists there, warning on failure. */
+async function existingRevisionOrReport(
+	gitContext: GitRevisionContext
+): Promise<GitRevisionPick | undefined> {
+	let picks: GitRevisionPick[];
+	try {
+		picks = await listGitRevisions(gitContext.repoRoot);
+	} catch (error) {
+		reportGitRevisionError(error);
+		return undefined;
+	}
+	const picked = await vscode.window.showQuickPick(picks, {
+		placeHolder: `Compare ${path.basename(gitContext.relativePath)} with a Git revision`
+	});
+	if (!picked) {
+		return undefined;
+	}
+	try {
+		await assertGitRevisionFile(gitContext.repoRoot, picked.ref, gitContext.relativePath);
+	} catch (error) {
+		reportGitRevisionError(error);
+		return undefined;
+	}
+	return picked;
+}
+
+interface RevisionChoice {
+	gitContext: GitRevisionContext;
+	picked: GitRevisionPick;
+	target: vscode.Uri;
+}
+
+async function chooseRevision(uri?: vscode.Uri): Promise<RevisionChoice | undefined> {
+	const target = targetUri(uri);
+	if (!target) {
+		void vscode.window.showWarningMessage('Select an .arxml file to compare with a Git revision.');
+		return undefined;
+	}
+	const gitContext = await gitContextOrReport(target.fsPath);
+	if (!gitContext) {
+		return undefined;
+	}
+	const picked = await existingRevisionOrReport(gitContext);
+	if (!picked) {
+		return undefined;
+	}
+	return { gitContext, picked, target };
+}
+
 /** Compares the active file with HEAD, a branch, a tag or a recent commit. */
 async function compareWithRevision(
 	context: vscode.ExtensionContext,
 	engine: CoreEngine,
 	uri?: vscode.Uri
 ): Promise<void> {
-	const target = targetUri(uri);
-	if (!target) {
-		void vscode.window.showWarningMessage('Select an .arxml file to compare with a Git revision.');
+	const choice = await chooseRevision(uri);
+	if (!choice) {
 		return;
 	}
-	let gitContext;
-	try {
-		gitContext = await resolveGitContext(target.fsPath);
-	} catch (error) {
-		reportGitRevisionError(error);
-		return;
-	}
-	let picks;
-	try {
-		picks = await listGitRevisions(gitContext.repoRoot);
-	} catch (error) {
-		reportGitRevisionError(error);
-		return;
-	}
-	const picked = await vscode.window.showQuickPick(picks, {
-		placeHolder: `Compare ${path.basename(target.fsPath)} with a Git revision`
-	});
-	if (!picked) {
-		return;
-	}
-	try {
-		await assertGitRevisionFile(gitContext.repoRoot, picked.ref, gitContext.relativePath);
-	} catch (error) {
-		reportGitRevisionError(error);
-		return;
-	}
+	const { gitContext, picked, target } = choice;
 	await DiffPanel.open(context, gitRevisionUri(gitContext.repoRoot, picked.ref, gitContext.relativePath), target, engine, {
 		leftLabel: {
 			name: revisionPaneLabel(picked, gitContext.relativePath),
@@ -429,6 +465,70 @@ function exportFileStem(name: string): string {
 	return name.replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]+/g, '-');
 }
 
+type ExportFormat = 'markdown' | 'json';
+
+interface ExportRequest {
+	target: vscode.Uri;
+	content: string;
+}
+
+function exportFilters(json: boolean): Record<string, string[]> {
+	return json ? { JSON: ['json'] } : { Markdown: ['md'] };
+}
+
+function exportFileName(document: DiffDocument, json: boolean): string {
+	const extension = json ? 'json' : 'md';
+	return `${exportFileStem(document.left.name)}-vs-${exportFileStem(document.right.name)}.diff.${extension}`;
+}
+
+function exportDefaultUri(document: DiffDocument, json: boolean): vscode.Uri | undefined {
+	const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+	if (!folder) {
+		return undefined;
+	}
+	return vscode.Uri.joinPath(folder, exportFileName(document, json));
+}
+
+function exportSaveOptions(document: DiffDocument, json: boolean): vscode.SaveDialogOptions {
+	const options: vscode.SaveDialogOptions = {
+		saveLabel: 'Export',
+		filters: exportFilters(json)
+	};
+	const defaultUri = exportDefaultUri(document, json);
+	if (defaultUri) {
+		options.defaultUri = defaultUri;
+	}
+	return options;
+}
+
+async function requestExport(document: DiffDocument): Promise<ExportRequest | undefined> {
+	const formats: (vscode.QuickPickItem & { id: ExportFormat })[] = [
+		{ id: 'markdown', label: 'Markdown', description: 'Summary and changed rows as a table' },
+		{ id: 'json', label: 'JSON', description: 'Summary and changed rows as structured data' }
+	];
+	const format = await vscode.window.showQuickPick(formats, { placeHolder: 'Export format' });
+	if (!format) {
+		return undefined;
+	}
+	const json = format.id === 'json';
+	const target = await vscode.window.showSaveDialog(exportSaveOptions(document, json));
+	if (!target) {
+		return undefined;
+	}
+	const content = json ? exportDiffJson(document) : exportDiffMarkdown(document);
+	return { target, content };
+}
+
+async function writeExport(request: ExportRequest): Promise<boolean> {
+	try {
+		await vscode.workspace.fs.writeFile(request.target, Buffer.from(request.content, 'utf8'));
+		return true;
+	} catch (error) {
+		void vscode.window.showErrorMessage(`The diff could not be exported: ${errorMessage(error)}`);
+		return false;
+	}
+}
+
 /** Writes the active diff summary and changed rows as Markdown or JSON. */
 async function exportActiveDiff(): Promise<void> {
 	const document = DiffPanel.currentDocument();
@@ -436,84 +536,104 @@ async function exportActiveDiff(): Promise<void> {
 		void vscode.window.showInformationMessage('Open a diff comparison before exporting it.');
 		return;
 	}
-	const formats: (vscode.QuickPickItem & { id: 'markdown' | 'json' })[] = [
-		{ id: 'markdown', label: 'Markdown', description: 'Summary and changed rows as a table' },
-		{ id: 'json', label: 'JSON', description: 'Summary and changed rows as structured data' }
-	];
-	const format = await vscode.window.showQuickPick(formats, { placeHolder: 'Export format' });
-	if (!format) {
+	const request = await requestExport(document);
+	if (!request) {
 		return;
 	}
-	const json = format.id === 'json';
-	const content = json ? exportDiffJson(document) : exportDiffMarkdown(document);
-	const options: vscode.SaveDialogOptions = {
-		saveLabel: 'Export',
-		filters: json ? { JSON: ['json'] } : { Markdown: ['md'] }
-	};
-	const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
-	if (folder) {
-		const name = `${exportFileStem(document.left.name)}-vs-${exportFileStem(document.right.name)}.diff.${json ? 'json' : 'md'}`;
-		options.defaultUri = vscode.Uri.joinPath(folder, name);
-	}
-	const target = await vscode.window.showSaveDialog(options);
-	if (!target) {
+	if (!(await writeExport(request))) {
 		return;
 	}
-	try {
-		await vscode.workspace.fs.writeFile(target, Buffer.from(content, 'utf8'));
-	} catch (error) {
-		void vscode.window.showErrorMessage(`The diff could not be exported: ${errorMessage(error)}`);
-		return;
-	}
-	void vscode.window.showInformationMessage(`Diff exported to ${target.fsPath}.`);
+	void vscode.window.showInformationMessage(`Diff exported to ${request.target.fsPath}.`);
 }
 
 /** Two folders, then the changed pairs, opened through the existing diff panel. */
-async function compareFolders(context: vscode.ExtensionContext, engine: CoreEngine): Promise<void> {
+async function pickTwoFolders(): Promise<[vscode.Uri, vscode.Uri] | undefined> {
 	const left = await pickFolder('Select the left folder');
 	if (!left) {
-		return;
+		return undefined;
 	}
 	const right = await pickFolder('Select the right folder');
 	if (!right) {
-		return;
+		return undefined;
 	}
-	let entries;
+	return [left, right];
+}
+
+async function scanBothFolders(
+	folders: [vscode.Uri, vscode.Uri]
+): Promise<[FolderSideEntry[], FolderSideEntry[]] | undefined> {
 	try {
-		entries = await Promise.all([scanArxmlFolder(left.fsPath), scanArxmlFolder(right.fsPath)]);
+		return await Promise.all([scanArxmlFolder(folders[0].fsPath), scanArxmlFolder(folders[1].fsPath)]);
 	} catch (error) {
 		void vscode.window.showErrorMessage(`The folder compare could not scan both sides: ${errorMessage(error)}`);
-		return;
+		return undefined;
 	}
-	const pairs = pairFolderEntries(entries[0], entries[1]);
+}
+
+function openablePairs(pairs: readonly FolderPair[]): FolderPair[] {
+	return pairs.filter((pair) => pair.left !== undefined && pair.right !== undefined);
+}
+
+async function pickOpenablePair(pairs: readonly FolderPair[]): Promise<FolderPair | undefined> {
 	const counts = folderPairCounts(pairs);
 	if (counts.total === 0) {
 		void vscode.window.showInformationMessage('No .arxml files were found in either folder.');
-		return;
+		return undefined;
+	}
+	const openable = openablePairs(pairs);
+	if (openable.length === 0) {
+		const summary = `${counts.changed} changed, ${counts.added} added, ${counts.removed} removed, ${counts.unchanged} unchanged.`;
+		void vscode.window.showInformationMessage(`${summary} No pair has both files to open.`);
+		return undefined;
 	}
 	const summary = `${counts.changed} changed, ${counts.added} added, ${counts.removed} removed, ${counts.unchanged} unchanged.`;
-	const openable = pairs.filter((pair) => pair.left !== undefined && pair.right !== undefined);
-	if (openable.length === 0) {
-		void vscode.window.showInformationMessage(`${summary} No pair has both files to open.`);
-		return;
-	}
 	const picked = await vscode.window.showQuickPick(
 		openable.map((pair) => ({ label: pair.relativePath, description: pair.status })),
 		{ placeHolder: summary }
 	);
 	if (!picked) {
+		return undefined;
+	}
+	return openable.find((candidate) => candidate.relativePath === picked.label);
+}
+
+function pairFileUris(
+	pair: FolderPair,
+	folders: [vscode.Uri, vscode.Uri]
+): [vscode.Uri, vscode.Uri] | undefined {
+	if (!pair.left || !pair.right) {
+		return undefined;
+	}
+	return [
+		vscode.Uri.file(path.join(folders[0].fsPath, pair.relativePath)),
+		vscode.Uri.file(path.join(folders[1].fsPath, pair.relativePath))
+	];
+}
+
+function pairUris(
+	pair: FolderPair | undefined,
+	folders: [vscode.Uri, vscode.Uri]
+): [vscode.Uri, vscode.Uri] | undefined {
+	if (!pair) {
+		return undefined;
+	}
+	return pairFileUris(pair, folders);
+}
+
+async function compareFolders(context: vscode.ExtensionContext, engine: CoreEngine): Promise<void> {
+	const folders = await pickTwoFolders();
+	if (!folders) {
 		return;
 	}
-	const pair = openable.find((candidate) => candidate.relativePath === picked.label);
-	if (!pair?.left || !pair.right) {
+	const entries = await scanBothFolders(folders);
+	if (!entries) {
 		return;
 	}
-	await DiffPanel.open(
-		context,
-		vscode.Uri.file(path.join(left.fsPath, pair.relativePath)),
-		vscode.Uri.file(path.join(right.fsPath, pair.relativePath)),
-		engine
-	);
+	const uris = pairUris(await pickOpenablePair(pairFolderEntries(entries[0], entries[1])), folders);
+	if (!uris) {
+		return;
+	}
+	await DiffPanel.open(context, uris[0], uris[1], engine);
 }
 
 async function pickFolder(title: string): Promise<vscode.Uri | undefined> {
