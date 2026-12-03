@@ -120,6 +120,12 @@ export interface EngineCopyRequest {
 
 export type EngineCopyPlan = CopyPlan;
 
+/** A document the supervisor stopped sending after it crashed the engine process. */
+export interface EngineQuarantine {
+	uri: string;
+	reason: string;
+}
+
 export interface CoreEngine {
 	readonly kind: EngineKind;
 	/** The protocol version the running engine reported during the handshake. */
@@ -166,6 +172,13 @@ export interface CoreEngine {
 	health?(): Promise<EngineHealth>;
 	/** Replaces the process on demand; open documents are replayed. */
 	restart?(): Promise<void>;
+	/**
+	 * The in-memory quarantine for a document that crashed the engine, until `clearQuarantine`.
+	 * Absent outside the supervisor.
+	 */
+	quarantineFor?(uri: string): EngineQuarantine | undefined;
+	/** Lets a quarantined document be opened again, e.g. from the Reload action. */
+	clearQuarantine?(uri: string): void;
 	/** State transitions, so the host can keep the status bar current. */
 	onDidChangeState?(listener: EngineStateListener): { dispose(): void };
 	dispose(): void;

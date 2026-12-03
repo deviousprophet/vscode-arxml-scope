@@ -30,7 +30,7 @@ import {
 	planDuplicate,
 } from './ecucStructureEdit';
 import type { StructureEditRecord } from './ecucStructureEdit';
-import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineRowPatch } from './engine/coreEngine';
+import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineQuarantine, EngineRowPatch } from './engine/coreEngine';
 import { isParameterValuePatch } from './engine/coreEngine';
 import { followReference, nodeIdForRange, revealRangeInTextEditor } from './navigation';
 import { watchBootPhases, type BootPhases } from './bootWatchdog';
@@ -93,6 +93,8 @@ interface EditorSession {
 	engineDocId?: number;
 	/** The in-flight open; find/replace wait for it instead of racing the first paint. */
 	engineOpening?: Promise<void>;
+	/** True after a crash quarantined this document; the Reload action clears it. */
+	quarantined: boolean;
 	/** True when the engine moved the text but the TypeScript model has not caught up. */
 	state: { stale: boolean };
 	/** True when the last applied change cannot alter the file's index projection. Starts false. */
@@ -323,6 +325,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			bootStart,
 			state,
 			indexStable: false,
+			quarantined: false,
 			ready: false,
 			editChain: Promise.resolve(),
 			flushes: new Map(),
@@ -648,6 +651,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			const result = await target.engine.searchDocument!(target.docId, message.query, message.options);
 			await session.panel.webview.postMessage({ type: 'findResult', requestId: message.requestId, result });
 		} catch (error) {
+			this.noteEngineQuarantine(session);
 			await this.postFindError(session, message.requestId, describeError(error));
 		}
 	}
@@ -678,6 +682,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		try {
 			await this.performReplace(target.engine, message, session, target.docId);
 		} catch (error) {
+			this.noteEngineQuarantine(session);
 			await this.postReplaceError(session, message.requestId, describeError(error));
 		}
 	}
@@ -1381,7 +1386,12 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		if (engine === undefined) {
 			return { reason: 'the engine is not available' };
 		}
-		return acceptPlan(session.panel, await engine.planEdit(docId, planRequest(field, nodeId, value)));
+		try {
+			return acceptPlan(session.panel, await engine.planEdit(docId, planRequest(field, nodeId, value)));
+		} catch (error) {
+			this.noteEngineQuarantine(session);
+			throw error;
+		}
 	}
 
 	/** Verifies the planned bytes and writes them as one `WorkspaceEdit`. */
@@ -1420,7 +1430,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	/** Opens the engine handle for a panel; failures leave the TypeScript path in place. */
 	private async openEngineDocument(session: EditorSession): Promise<void> {
 		const engine = this.engine;
-		if (engine === undefined) {
+		if (engine === undefined || session.quarantined) {
 			return;
 		}
 		const settings = editorSettings();
@@ -1439,8 +1449,57 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 				return;
 			}
 			session.engineDocId = docId;
+			session.quarantined = false;
 		} catch {
 			session.engineDocId = undefined;
+			this.noteEngineQuarantine(session);
+		}
+	}
+
+	/**
+	 * A crash is only reported once per document. The document stays readable through
+	 * the TypeScript path; Reload clears the supervisor quarantine and tries again.
+	 */
+	private noteEngineQuarantine(session: EditorSession): EngineQuarantine | undefined {
+		if (session.quarantined) {
+			return undefined;
+		}
+		const quarantine = this.engine?.quarantineFor?.(session.document.uri.toString());
+		if (quarantine === undefined) {
+			return undefined;
+		}
+		session.quarantined = true;
+		session.engineDocId = undefined;
+		const name = path.basename(session.document.uri.fsPath);
+		const message =
+			`The Rust engine crashed while processing "${name}": ${quarantine.reason}. ` +
+			'This document is quarantined and stays readable; Reload to try it again. ' +
+			'Other documents keep using the engine.';
+		void session.panel.webview.postMessage({ type: 'notice', message, kind: 'warn' });
+		void vscode.window.showWarningMessage(message, 'Reload').then((choice) => {
+			if (choice === 'Reload') {
+				void this.reloadQuarantinedDocument(session);
+			}
+		});
+		return quarantine;
+	}
+
+	private async reloadQuarantinedDocument(session: EditorSession): Promise<void> {
+		const engine = this.engine;
+		if (engine === undefined || !session.quarantined) {
+			return;
+		}
+		engine.clearQuarantine?.(session.document.uri.toString());
+		session.quarantined = false;
+		session.engineDocId = undefined;
+		await this.openEngineDocument(session);
+		if (session.engineDocId !== undefined) {
+			const name = path.basename(session.document.uri.fsPath);
+			await session.panel.webview.postMessage({
+				type: 'notice',
+				message: `"${name}" is back in the Rust engine.`,
+				kind: 'info'
+			});
 		}
 	}
 
@@ -1487,6 +1546,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 				}))
 			);
 		} catch {
+			this.noteEngineQuarantine(session);
 			return undefined;
 		}
 	}
