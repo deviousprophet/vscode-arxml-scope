@@ -336,6 +336,10 @@ collection is recomputed after every index change.
 - Only AUTOSAR ECUC-Values files are supported by the editor. Other `.arxml` files stay in the text
   editor, but they still contribute packages, elements and definitions to the workspace index and get
   definition symbols, links, hover and references.
+- The editor scans and renders ECUC-Values files up to **20 MiB**. A larger file is refused with a
+  warning and stays in the text editor. The limit keeps the extension host below its 512 MiB memory
+  budget: a 25.9 MiB-per-side pair peaked at about 540 MiB, so 20 MiB per side projects to about
+  476 MiB. Raise it only with a new measurement; it is not a setting.
 - The index is in memory only and is rebuilt on activation. There is no persisted cache.
 - Validation checks ECUC-Values instances against indexed definitions. A definition file is used as
   data; its own schema is not validated.
