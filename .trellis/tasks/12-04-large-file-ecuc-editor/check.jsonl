@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/testing.md", "reason": "Verify boundary, capacity and full-gate coverage for large-file mode."}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Verify settings narrowing and that no automatic text-editor fallback remains."}
+{"file": "docs/contributor/BENCHMARKS.md", "reason": "Verify the measured limits and host growth numbers."}
+{"file": "docs/user/ECUC_EDITOR.md", "reason": "Verify the user-facing large-file mode and chooser wording."}
