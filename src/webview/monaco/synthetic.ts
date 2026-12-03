@@ -800,6 +800,26 @@ function walkDiffRow(build: DiffBuild): void {
 	walkChildren(build, row);
 	closeSideBlock(build, row, 'left', starts.left);
 	closeSideBlock(build, row, 'right', starts.right);
+	appendSiblingBoundary(build, row);
+}
+
+/**
+ * A blank line between sibling containers gives the line diff an unchanged anchor.
+ * Without it, a changed or removed container's closing brace can be grouped with
+ * the next container's header, showing one hunk across two nodes. Both sides get
+ * the blank even when one side lacks the container, so the side that keeps the
+ * siblings has an anchor on each side of the gap.
+ */
+function appendSiblingBoundary(build: DiffBuild, row: DiffRow): void {
+	if (row.kind !== 'container') {
+		return;
+	}
+	const next = build.document.rows[build.at];
+	if (next === undefined || next.level > row.level) {
+		return;
+	}
+	emitSideLine(build.left, '', undefined);
+	emitSideLine(build.right, '', undefined);
 }
 
 /** Sort and serialize a completed pair of synthetic sides. */
