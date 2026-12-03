@@ -833,7 +833,7 @@ suite('editor Document interactions', () => {
 		const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
 			dependencies?: Record<string, string>;
 		};
-		assert.deepStrictEqual(pkg.dependencies, { 'monaco-editor': '0.57.0' }, 'the pinned editor dependency');
+		assert.deepStrictEqual(pkg.dependencies, { 'monaco-editor': '0.58.0' }, 'the pinned editor dependency');
 		const html = shell();
 		assert.ok(/<script[^>]+src=/.test(html), 'the bundled page script is loaded');
 		assert.ok(html.includes('name="arxml-worker-uri"'), 'the worker asset is declared');
