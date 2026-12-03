@@ -8,12 +8,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 
 import { scanEcucValues } from '../../core/ecuc/scanner';
-import {
-	documentSizeReason,
-	gateReason,
-	MAX_ECUC_DOCUMENT_BYTES,
-	VIEW_TYPE,
-} from '../../host/ecucEditorProvider';
+import { gateReason, VIEW_TYPE } from '../../host/ecucEditorProvider';
 import { buildNodeIndex } from '../../core/ecuc/nodeId';
 import { fixtureText } from '../core/modelTestUtils';
 import { activeViewType, fixtureUri, repoRoot, sleep } from './testUtils';
@@ -46,22 +41,11 @@ suite('editor activation (AC2, AC3, AC9)', () => {
 		assert.ok(notArxml!.includes('.arxml'), notArxml!);
 	});
 
-	test('AC2: the gate enforces the 20 MiB host capacity limit at the exact byte boundary', () => {
-		assert.strictEqual(
-			documentSizeReason(MAX_ECUC_DOCUMENT_BYTES, 'huge.arxml'),
-			undefined,
-			'a source exactly at the limit is accepted'
-		);
-		assert.match(
-			documentSizeReason(MAX_ECUC_DOCUMENT_BYTES + 1, 'huge.arxml') ?? '',
-			/20 MiB/,
-			'one byte over the limit is refused'
-		);
-
-		const over = gateReason('x'.repeat(MAX_ECUC_DOCUMENT_BYTES + 1), 'huge.arxml');
-		assert.ok(over, 'the shared gate refuses an over-limit source');
-		assert.match(over!, /huge\.arxml/, over!);
-		assert.match(over!, /text editor/, over!);
+	test('AC2: size is never part of the refusal gate', () => {
+		// The open-time policy owns size and only ever warns. The shared gate keeps
+		// the path and content refusals that are still absolute.
+		const ecuc = fixtureText('basic.arxml');
+		assert.strictEqual(gateReason(ecuc, 'huge.arxml'), undefined, 'an ECUC file is accepted whatever its size');
 	});
 
 	test('AC2: a non-ECUC arxml never renders an empty view and falls back to the text editor', async () => {

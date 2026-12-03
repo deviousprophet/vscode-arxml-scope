@@ -430,4 +430,31 @@ ${elements}
 			'either compared document being newer makes the snapshot stale'
 		);
 	});
+
+	test('a large diff warns once with Open Anyway and never opens a text editor', () => {
+		// The warning modal has no webview message channel in vscode-test. Pin the
+		// decision, the two answers, the always-bypass branch and the absence of an
+		// automatic text-editor fallback.
+		const panel = panelSource();
+		assert.match(
+			panel,
+			/diffDecisionFor\(\s*Buffer\.byteLength\(sides\.left\.getText\(\), 'utf8'\),\s*Buffer\.byteLength\(sides\.right\.getText\(\), 'utf8'\)\s*\)/,
+			'the diff measures both sides with its own policy'
+		);
+		assert.match(
+			panel,
+			/showWarningMessage\(\s*sizeWarning\.message,\s*\{\s*modal: true,\s*detail:[\s\S]*\},\s*'Open Anyway',\s*'Cancel'\s*\)/,
+			'the diff warns with Open Anyway and Cancel'
+		);
+		assert.match(
+			panel,
+			/if \(choice !== 'Open Anyway'\) \{\s*return false;\s*\}/,
+			'only Open Anyway continues to the diff'
+		);
+		assert.ok(!panel.includes('openWith'), 'the diff never opens the text editor automatically');
+		assert.ok(
+			panel.indexOf('diffDecisionFor(') > panel.indexOf('firstGateReason('),
+			'the diff warning runs after the content gate'
+		);
+	});
 });

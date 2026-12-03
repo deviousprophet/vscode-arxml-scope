@@ -14,8 +14,10 @@ availability.
 - Add a soft warning threshold (`arxmlScope.ecuc.largeFileLimitMB`, default to be
   measured; proposed 100 MiB). Opening a file at or above it shows a modal that
   names the file size and the threshold.
-- Add a hard warning threshold (proposed 200 MiB). Opening a file at or above it
-  shows a stronger warning, but **Open Anyway** still opens the ECUC editor.
+- Add a hard warning threshold at 50 MiB, the VS Code extension-host
+text-document sync ceiling. Opening a file at or above it
+  shows a stronger warning, but **Open Anyway** still opens the ECUC editor where
+the host delivers the document.
 - Neither threshold blocks the file permanently. The user can always force the
   ECUC editor open, mirroring VS Code's large-file warning.
 - If the user declines, offer the text editor as an explicit secondary choice.
@@ -45,9 +47,8 @@ availability.
 
 ### Defaults and measurement
 
-- Measure the real provider + engine at 100 MiB and 200 MiB single documents to
-  choose the default thresholds and to state the expected memory cost in the
-  warning.
+- Measure the real provider + engine at 20 MiB and 50 MiB single documents to
+  confirm the defaults and to state the expected memory cost in the warning.
 - The measurement informs the defaults and wording; it is not a gate that can
   block the bypass.
 - The settings are advanced and warn that large files can exhaust extension-host
@@ -64,8 +65,9 @@ availability.
 - [ ] Changing `arxmlScope.ecuc.largeFileLimitMB` does not change indexing,
   validation or cross-file behaviour; tests cover this separation.
 - [ ] The warning is shown once per open and does not repeat on edits.
-- [ ] A 100 MiB file can be opened through the warning on the reference machine;
-  the measured memory cost is recorded.
+- [ ] A 50 MiB file can be opened through the warning on the reference machine;
+  the measured memory cost is recorded. Files above 50 MiB are blocked by VS
+  Code before the extension and that platform limit is documented.
 - [ ] Full tests, boot gate, engine smoke, Rust tests, parity and benchmark gates
   pass.
 
@@ -81,8 +83,8 @@ availability.
 
 - Changing the index or validation size limits.
 - A new diff algorithm.
-- Windowed/virtual row paging unless the 100 MiB measurement shows the normal
-  editor cannot be used at all.
+- Windowed/virtual row paging for documents above the VS Code 50 MB sync ceiling;
+  that needs a CustomEditorProvider migration.
 
 ## Notes
 

@@ -133,6 +133,21 @@ export type EditorWebviewToProvider =
 	| { type: 'find'; requestId: number; query: string; options: FindOptions }
 	| ({ type: 'replace'; requestId: number } & ReplaceRequest);
 
+/** The open-time warning content the notice page renders. */
+export interface LargeFileNoticeContent {
+	type: 'largeFileNotice';
+	name: string;
+	sizeMiB: string;
+	limitMiB: string;
+	warning: 'large' | 'hard';
+	message: string;
+}
+
+/** The notice page's two explicit choices and its ready signal. */
+export type LargeFileNoticeWebviewToProvider =
+	| { type: 'ready' }
+	| { type: 'largeFileNoticeAction'; action: 'open' | 'text' };
+
 /** The schema/packages payload for one model. One owner for both host paths. */
 export function documentHeader(model: EcucDocumentModel): EditorDocumentHeader {
 	return {

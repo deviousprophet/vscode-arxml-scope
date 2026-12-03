@@ -24,8 +24,8 @@ interface OpenSizeDecision {
 
 `src/core/ecuc/documentSize.ts` owns the pure decision:
 
-- `softLimitBytes` from `arxmlScope.ecuc.largeFileLimitMB` (proposed default 100).
-- `hardLimitBytes` a constant (proposed 200), or twice the soft limit if higher.
+- `softLimitBytes` from `arxmlScope.ecuc.largeFileLimitMB` (default 20).
+- `hardLimitBytes` a constant at 50, the VS Code text-document sync ceiling.
 - `decisionFor(bytes, settings)` returns `none`, `large` or `hard`.
 - It never returns `blocked`.
 
@@ -60,13 +60,14 @@ the text editor automatically. The diff path is otherwise unchanged.
 
 ## Measurement
 
-The opt-in capacity harness opens the real provider + engine at 100 MiB and
-200 MiB and records host RSS, peak, engine memory, row count and first paint.
+The opt-in capacity harness opens the real provider + engine at 20 MiB and
+50 MiB and records host RSS, peak, engine memory, row count and first paint.
 The result sets the default soft limit and the warning wording ("expect roughly
 N MiB"). It does not add a block: the user can always bypass.
 
-If 200 MiB cannot be opened at all, the hard warning says so and still offers the
-bypass, matching VS Code's large-file warning model.
+Files above 50 MB do not reach the extension on this VS Code build; the hard
+warning is ready for hosts that deliver the document, and the platform limit is
+documented.
 
 ## Compatibility and rollback
 

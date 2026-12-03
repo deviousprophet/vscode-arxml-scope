@@ -5,6 +5,14 @@ All notable changes to the ARXML Scope extension will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Opening an ECUC Values file above `arxmlScope.ecuc.largeFileLimitMB` (20 MiB by default) now warns with **Open Anyway** and **Open in Text Editor** instead of refusing the file; a 50 MiB hard warning is a second tier, and a dismissed modal leaves the same two actions on the editor page. The warning never blocks the editor, never opens the text editor automatically, and is evaluated once per open. Indexing and validation keep their own limits. VS Code cannot synchronize text documents above 50 MB to extensions, so 50 is the effective ceiling.
+- The semantic diff warns above 50 MiB per side and always lets **Open Anyway** continue; it never opens the text editor automatically.
+- The 20 MiB fixed cap is gone. A measurement probe now opens the real provider and engine at 20, 50 and larger synthetic sizes; see `docs/contributor/BENCHMARKS.md`.
+
 ## [0.15.0] - 2026-12-03
 
 ### Added

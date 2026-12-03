@@ -13,6 +13,14 @@ const CONTAINERS_PER_MODULE = 36;
 const SUB_CONTAINERS_PER_CONTAINER = 2;
 const PARAMETERS_PER_CONTAINER = 56;
 
+/** A larger synthetic file keeps the same shape and only repeats modules. */
+export interface EcucFixtureScale {
+	/** Modules; the default 12 builds about 26 MiB per side. */
+	moduleCount?: number;
+	/** Containers in each module; default 36. */
+	containersPerModule?: number;
+}
+
 export type FixtureSide = 'left' | 'right';
 
 /** This fixture indents with four spaces per level. */
@@ -142,9 +150,11 @@ function containerBlock(
 }
 
 /** Builds the synthetic ECUC-Values ARXML for one side of the comparison. */
-export function buildEcucArxml(side: FixtureSide): string {
+export function buildEcucArxml(side: FixtureSide, scale: EcucFixtureScale = {}): string {
+	const moduleCount = scale.moduleCount ?? MODULE_COUNT;
+	const containersPerModule = scale.containersPerModule ?? CONTAINERS_PER_MODULE;
 	const lines = arxmlPreamble(indent);
-	for (let module = 0; module < MODULE_COUNT; module++) {
+	for (let module = 0; module < moduleCount; module++) {
 		lines.push(`${indent(4)}<ECUC-MODULE-CONFIGURATION-VALUES>`);
 		lines.push(`${indent(5)}<SHORT-NAME>Module${module}</SHORT-NAME>`);
 		lines.push(
@@ -154,7 +164,7 @@ export function buildEcucArxml(side: FixtureSide): string {
 			`${indent(5)}<IMPLEMENTATION-CONFIG-VARIANT>VARIANT-PRE-COMPILE</IMPLEMENTATION-CONFIG-VARIANT>`
 		);
 		lines.push(`${indent(5)}<CONTAINERS>`);
-		for (let container = 0; container < CONTAINERS_PER_MODULE; container++) {
+		for (let container = 0; container < containersPerModule; container++) {
 			containerBlock(lines, 6, module, container, null, side);
 		}
 		lines.push(`${indent(5)}</CONTAINERS>`);

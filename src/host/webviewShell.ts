@@ -55,6 +55,33 @@ function script(assets: WebviewShellAssets): string {
 	return `<script type="module" nonce="${assets.nonce}" src="${assets.scriptUri}"></script>`;
 }
 
+/**
+ * The open-time large-file notice: a static page whose text arrives over
+ * `postMessage`. The host shows it instead of the editor until the reader picks
+ * one of the two explicit actions.
+ */
+export function largeFileNoticeShell(assets: WebviewShellAssets): string {
+	return `<!DOCTYPE html>
+<html lang="en">
+<head>
+${head(assets, 'Open large ECUC file?')}
+</head>
+<body data-view="large-file-notice">
+<main class="large-file-notice" aria-labelledby="large-file-heading">
+<h1 id="large-file-heading">This file is large</h1>
+<p id="large-file-name" class="large-file-name"></p>
+<p id="large-file-message" class="large-file-message"></p>
+<p id="large-file-limit" class="large-file-limit"></p>
+<div class="large-file-actions">
+<button id="large-file-open" type="button">Open Anyway</button>
+<button id="large-file-text" class="secondary" type="button">Open in Text Editor</button>
+</div>
+</main>
+${script(assets)}
+</body>
+</html>`;
+}
+
 /** The editor page shell: toolbar, Document tree region, sidebar and row menu. */
 export function editorShell(assets: WebviewShellAssets): string {
 	return `<!DOCTYPE html>

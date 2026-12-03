@@ -13,6 +13,11 @@ import { randomBytes } from 'crypto';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { isArxmlPath, isEcucValues } from '../core/ecuc/detect';
+import {
+	DEFAULT_LARGE_FILE_LIMIT_MB,
+	decisionFor,
+	type OpenSizeDecision,
+} from '../core/ecuc/documentSize';
 import { ReferenceNode, SortMode } from '../core/ecuc/model';
 import { SORT_EXCEPTIONS } from '../core/ecuc/order';
 import { scanEcucValues } from '../core/ecuc/scanner';
@@ -35,9 +40,9 @@ import { isParameterValuePatch } from './engine/coreEngine';
 import { followReference, nodeIdForRange, revealRangeInTextEditor } from './navigation';
 import { watchBootPhases, type BootPhases } from './bootWatchdog';
 import type { BootWatchdog } from './bootWatchdog';
-import { editorShell } from './webviewShell';
+import { editorShell, largeFileNoticeShell } from './webviewShell';
 import { editorMessageType, documentHeader } from '../webviewProtocol';
-import type { EditorWebviewToProvider, MonacoSettings } from '../webviewProtocol';
+import type { EditorWebviewToProvider, LargeFileNoticeContent, MonacoSettings } from '../webviewProtocol';
 import type { ReplaceResult } from '../core/searchModel';
 import type { IndexElement, IndexReference } from '../core/index/indexModel';
 import type { ElementResolution } from '../core/index/workspaceView';
@@ -123,42 +128,24 @@ type ReferenceLookup = (target: IndexElement) => Promise<IndexReference[]>;
 type NavigationMessage = Extract<EditorWebviewToProvider, { type: 'reveal' | 'follow' | 'references' }>;
 
 /**
- * Largest ECUC source, in bytes, that the host scans and renders.
- *
- * Measured on the 25.9 MiB fixture pair. `npm run benchmark ecucLargeFile`
- * peaks at about 492 MiB RSS in plain Node; the opt-in extension-host probe
- * starts around 260 MiB and peaks at 540 MiB, a 280 MiB growth for two scans,
- * two row builds and one diff (73,884 rows per side). Two 20 MiB sides project
- * to about 476 MiB, under the 512 MiB host budget and matching the 20 MiB
- * documents the edit and merge benchmarks already target. The text editor
- * remains the fallback above the limit.
- *
- * Deliberately not a setting: the ceiling protects the host process itself.
+ * The open-time warning limit in MiB. It is read once when a panel resolves and
+ * only feeds the size policy; indexing and validation keep their own settings.
  */
-const MAX_ECUC_DOCUMENT_MIB = 20;
-export const MAX_ECUC_DOCUMENT_BYTES = MAX_ECUC_DOCUMENT_MIB * 1024 * 1024;
-
-/** Why a source of `bytes` bytes is too large, or `undefined` when it fits. */
-export function documentSizeReason(bytes: number, name: string): string | undefined {
-	if (bytes <= MAX_ECUC_DOCUMENT_BYTES) {
-		return undefined;
-	}
-	const sizeMiB = (bytes / (1024 * 1024)).toFixed(1);
-	return `"${name}" is ${sizeMiB} MiB; the ECUC Values editor and diff support up to ${MAX_ECUC_DOCUMENT_MIB} MiB. Open it in the text editor instead.`;
+function largeFileLimitMB(): number {
+	return vscode.workspace
+		.getConfiguration('arxmlScope.ecuc')
+		.get<number>('largeFileLimitMB', DEFAULT_LARGE_FILE_LIMIT_MB);
 }
 
 /**
  * Why a document cannot be rendered, or `undefined` when it can.
  * Shared by the provider and the open command so both refuse for the same reason.
+ * Size is not a refusal: it is a warning evaluated by the provider when it opens.
  */
 export function gateReason(text: string, filePath: string): string | undefined {
 	const name = path.basename(filePath);
 	if (!isArxmlPath(filePath)) {
 		return `"${name}" is not an .arxml file, so the ECUC Values editor cannot show it.`;
-	}
-	const tooLarge = documentSizeReason(Buffer.byteLength(text, 'utf8'), name);
-	if (tooLarge) {
-		return tooLarge;
 	}
 	if (!isEcucValues(text, filePath)) {
 		return `"${name}" contains no ECUC values, so the ECUC Values editor cannot show it.`;
@@ -243,18 +230,31 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		this.log = log ?? (() => undefined);
 	}
 
+	/** A bundled page asset URI, with a plain fallback for unit-test stubs. */
+	private asset(webview: vscode.Webview, name: string): string {
+		return typeof webview.asWebviewUri === 'function'
+			? webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', name)).toString()
+			: `https://webview.test/${name}`;
+	}
+
 	/** The editor page's static shell plus its bundled script/style URIs. */
 	private html(webview: vscode.Webview): string {
 		const cspSource = webview.cspSource || 'https://webview.test';
-		const asset = (name: string): string =>
-			typeof webview.asWebviewUri === 'function'
-				? webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', name)).toString()
-				: `https://webview.test/${name}`;
 		return editorShell({
 			cspSource,
-			scriptUri: asset('editorViewer.js'),
-			styleUri: asset('editorViewer.css'),
-			workerUri: asset('monaco.worker.js'),
+			scriptUri: this.asset(webview, 'editorViewer.js'),
+			styleUri: this.asset(webview, 'editorViewer.css'),
+			workerUri: this.asset(webview, 'monaco.worker.js'),
+			nonce: randomBytes(16).toString('base64'),
+		});
+	}
+
+	/** The notice page shown before a warned file enters the editor. */
+	private noticeHtml(webview: vscode.Webview): string {
+		return largeFileNoticeShell({
+			cspSource: webview.cspSource || 'https://webview.test',
+			scriptUri: this.asset(webview, 'largeFileNotice.js'),
+			styleUri: this.asset(webview, 'largeFileNotice.css'),
 			nonce: randomBytes(16).toString('base64'),
 		});
 	}
@@ -283,6 +283,96 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		});
 	}
 
+	/**
+	 * Show the open-time notice instead of the editor, plus the modal that names
+	 * the size and the limit. A dismissed modal leaves the notice in place; both
+	 * the modal and the page offer the same two explicit actions. The decision is
+	 * not re-evaluated on edits or refreshes.
+	 */
+	private showLargeFileNotice(
+		document: vscode.TextDocument,
+		panel: vscode.WebviewPanel,
+		decision: OpenSizeDecision
+	): void {
+		const key = document.uri.toString();
+		const name = path.basename(document.uri.fsPath);
+		const content: LargeFileNoticeContent = {
+			type: 'largeFileNotice',
+			name,
+			sizeMiB: decision.sizeMiB,
+			limitMiB: String(decision.limitMB),
+			warning: decision.warning === 'hard' ? 'hard' : 'large',
+			message: decision.message,
+		};
+		let messageListener: vscode.Disposable | undefined;
+		let settled = false;
+		const stopNoticeMessages = (): void => {
+			messageListener?.dispose();
+			messageListener = undefined;
+		};
+		const start = (): void => {
+			if (settled) {
+				return;
+			}
+			settled = true;
+			stopNoticeMessages();
+			this.startEditor(document, panel);
+		};
+		const openInTextEditor = (): void => {
+			if (settled) {
+				return;
+			}
+			settled = true;
+			stopNoticeMessages();
+			void vscode.commands.executeCommand('vscode.openWith', document.uri, 'default');
+		};
+
+		panel.webview.options = {
+			enableScripts: true,
+			localResourceRoots: [this.extensionUri],
+		};
+		panel.webview.html = this.noticeHtml(panel.webview);
+
+		messageListener = panel.webview.onDidReceiveMessage((raw: unknown) => {
+			const message = raw as { type?: unknown; action?: unknown } | null | undefined;
+			if (message?.type === 'ready') {
+				void panel.webview.postMessage(content);
+				return;
+			}
+			if (message?.type !== 'largeFileNoticeAction') {
+				return;
+			}
+			if (message.action === 'open') {
+				start();
+			} else if (message.action === 'text') {
+				openInTextEditor();
+			}
+		});
+		panel.onDidDispose(() => {
+			stopNoticeMessages();
+			this.forget(key);
+		});
+
+		void vscode.window
+			.showWarningMessage(
+				`"${name}" is ${decision.sizeMiB} MiB; the ECUC editor warns above ${decision.limitMB} MiB.`,
+				{
+					modal: true,
+					detail:
+						'Opening this file may take a while and use a lot of memory. Validation, cross-file rules and indexing keep their own limits and are unaffected.',
+				},
+				'Open Anyway',
+				'Open in Text Editor'
+			)
+			.then((choice) => {
+				if (choice === 'Open Anyway') {
+					start();
+				} else if (choice === 'Open in Text Editor') {
+					openInTextEditor();
+				}
+			});
+	}
+
 	public resolveCustomTextEditor(
 		document: vscode.TextDocument,
 		panel: vscode.WebviewPanel,
@@ -291,7 +381,8 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		const key = document.uri.toString();
 		this.panels.set(key, panel);
 
-		const reason = gateReason(document.getText(), document.uri.fsPath);
+		const text = document.getText();
+		const reason = gateReason(text, document.uri.fsPath);
 		if (reason) {
 			// Explain, then hand the file back to the text editor. Nothing is rendered:
 			// `webview.html` is never set, so there is no empty shell to flash.
@@ -301,6 +392,23 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			return;
 		}
 
+		// The size warning is evaluated once per open. Choosing `Open Anyway` runs
+		// the normal path below; no feature is disabled and the text editor is only
+		// reached by an explicit choice.
+		const decision = decisionFor(Buffer.byteLength(text, 'utf8'), { limitMB: largeFileLimitMB() });
+		if (decision.warning !== 'none') {
+			this.showLargeFileNotice(document, panel, decision);
+			return;
+		}
+		this.startEditor(document, panel);
+	}
+
+	/**
+	 * The normal editor path. It is separate from `resolveCustomTextEditor` so a
+	 * warned file can enter it after `Open Anyway`, still once per open.
+	 */
+	private startEditor(document: vscode.TextDocument, panel: vscode.WebviewPanel): void {
+		const key = document.uri.toString();
 		const disposables: vscode.Disposable[] = [];
 		this.resumeSelection(key);
 		const bootStart = Date.now();

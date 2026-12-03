@@ -23,6 +23,7 @@ import type { CoreEngine, EngineCopyRequest, EngineDiffPatchResult, EngineDiffSi
 import { diffShell } from './webviewShell';
 import { fileName } from './compareSelection';
 import { gateReason } from './ecucEditorProvider';
+import { diffDecisionFor } from '../core/ecuc/documentSize';
 import { revealRangeInTextEditor } from './navigation';
 import { watchBoot } from './bootWatchdog';
 import { copyDirty } from './copyDirty';
@@ -253,6 +254,29 @@ export class DiffPanel {
 		if (reason) {
 			void vscode.window.showWarningMessage(reason);
 			return false;
+		}
+
+		// Diff size is its own open-time decision. It warns once, above its own
+		// per-side limit, and `Open Anyway` always continues. Cancel closes nothing
+		// automatically, including the text editor.
+		const sizeWarning = diffDecisionFor(
+			Buffer.byteLength(sides.left.getText(), 'utf8'),
+			Buffer.byteLength(sides.right.getText(), 'utf8')
+		);
+		if (sizeWarning.warning) {
+			const choice = await vscode.window.showWarningMessage(
+				sizeWarning.message,
+				{
+					modal: true,
+					detail:
+						'Open Anyway continues with the semantic diff. Nothing else opens automatically; validation and indexing keep their own limits.',
+				},
+				'Open Anyway',
+				'Cancel'
+			);
+			if (choice !== 'Open Anyway') {
+				return false;
+			}
 		}
 
 		const { leftLabel, rightLabel } = DiffPanel.paneLabels(leftUri, rightUri, options);

@@ -2,18 +2,18 @@
 
 ## Checkpoint 1: measure for defaults and wording
 
-- [ ] Add a scale option to `ecucLargeFixture` for 100 MiB and 200 MiB.
+- [ ] Add a scale option to `ecucLargeFixture` for 20 MiB, 50 MiB and larger
+  synthetic sizes.
 - [ ] Extend `capacityMeasure.test.ts` to open the real provider with the real
   engine, not the old TS scanner/row path.
 - [ ] Record host RSS before/after, peak RSS, row count, engine memory, first paint
-  and one edit round trip for both sizes.
+  and one edit round trip for the reachable sizes.
 - [ ] Record the same for a diff pair at the proposed diff threshold.
 - [ ] Write the numbers to the task `research/` and
   `docs/contributor/BENCHMARKS.md`.
 
-**Decision:** set the default `arxmlScope.ecuc.largeFileLimitMB` (proposed 100) and
-the hard limit (proposed 200) from the measurement and use the measured cost in
-the warning text. Do not introduce a block based on this measurement; the bypass
+**Decision:** default `arxmlScope.ecuc.largeFileLimitMB` is 20 and the hard limit is
+50, the VS Code sync ceiling. Use the measured cost in the warning text. Do not introduce a block based on this measurement; the bypass
 stays available.
 
 ## Checkpoint 2: policy and provider warning
@@ -54,7 +54,8 @@ stays available.
   `npm run check-types`, `npm run lint`, `npm run compile-tests`,
   `npx vscode-test`, boot gate, `npm run engine:smoke`, `npm run rust:test`,
   `npm run parity:index`, `npm run benchmark:index`.
-- [ ] Run the capacity harness at 100 MiB and 200 MiB and attach the numbers.
+- [ ] Run the capacity harness at 20 MiB, 50 MiB and the larger synthetic sizes and
+  attach the numbers.
 - [ ] Commit one concern per commit; no suppression or skipped warning test.
 
 ## Stop conditions
@@ -63,5 +64,5 @@ stays available.
   once-per-open scope before continuing.
 - A product choice is needed for the dismissed-dialog page. Prefer the recoverable
   notice page with the same two actions; report if that changes the intended UX.
-- The measurement cannot open 100 MiB at all. Keep the measured warning default,
+- The measurement cannot open 50 MiB at all. Keep the measured warning default,
   keep the bypass, and report the number; do not turn it back into a hard block.
