@@ -3504,6 +3504,7 @@ function mountStaleBanner(): void {
 
 async function mountEditor(): Promise<void> {
 	resetVsCodeApi();
+	postToHost({ type: 'bootStarted' });
 	resetDetailsEditorState();
 	reportError = installConsoleErrors(window, console, 'ECUC editor').report;
 	const container = document.getElementById('tree');
@@ -3612,6 +3613,5 @@ function handleThemeChanges(): void {
 }
 
 if (typeof document !== 'undefined' && document.getElementById('tree')) {
-	postToHost({ type: 'bootStarted' });
 	void mountEditor();
 }
