@@ -1,6 +1,6 @@
 # VS Code diff parity
 
-The ARXML diff is a modified VS Code 1.125 diff view. The gutter, hunk toolbar, sash,
+The ARXML diff is a modified VS Code 1.148 diff view. The gutter, hunk toolbar, sash,
 overview ruler, unchanged widgets, indicators and native body paint come from the pinned
 `monaco-editor` package. Only the ARXML toolbar, the synthetic ECUC documents and the two
 copy actions are ours. The composed page contract is in [`monaco.md`](./monaco.md); user
@@ -11,10 +11,10 @@ links this manifest from [`docs/contributor/DEVELOPMENT.md`](../../../docs/contr
 
 | Item | Value |
 |---|---|
-| VS Code | `1.125.0` |
-| `monaco-editor` | `0.57.0` |
-| npm integrity | `sha512-5BkI9KGoqrNvBGUe15/QlZq3OooZ8WLg1AxTpaqHRCP3HNpzPPZKE2EDz8M7c+VRmCeUw1Brp4cx/PWm3kI/5A==` |
-| package pin | `package.json` `dependencies.monaco-editor = "0.57.0"` |
+| VS Code | `1.148.0` |
+| `monaco-editor` | `0.58.0` |
+| npm integrity | `sha512-Lj5hlfT4zdM5GSG9VxTHslWnwibGBvO6d9Mq/+9zmb1CkTZnib4+uAZUKl1zg+tMHRgY2OGax6hHKZNBtldR1g==` |
+| package pin | `package.json` `dependencies.monaco-editor = "0.58.0"` |
 
 `src/test/webview/diffCodeParity.test.ts` asserts the version, integrity and file hashes
 below. A dependency bump fails that test until the manifest is updated and the new
@@ -24,12 +24,12 @@ surface is reviewed.
 
 | Path under `node_modules/monaco-editor/esm/vs/` | SHA-256 |
 |---|---|
-| `editor/browser/widget/diffEditor/features/gutterFeature.js` | `26895e826aa577208097ddd126ecae16b1785f1cdf45cea9b6e17ce5aa9dd13a` |
+| `editor/browser/widget/diffEditor/features/gutterFeature.js` | `10c7844a7548302422f400538f12bc886b5e1474b8926ecea4478d0806de7442` |
 | `editor/browser/widget/diffEditor/components/diffEditorSash.js` | `0ada5415d0c7716760816f11f9b01a12f2f508cf511e49dee2a5d30c1fcdd5a3` |
 | `editor/browser/widget/diffEditor/diffEditorWidget.js` | `b7095044c8e7e01a9b4a5aeb105c9502aa90bc32cbed0042f0a0a809fc2afc3a` |
-| `editor/browser/widget/diffEditor/diffEditor.contribution.js` | `4872c4050da0c60b1f6e7cdecf636b176584dcc16d72b3ded77d983ef3693bbd` |
-| `editor/browser/widget/diffEditor/components/diffEditorViewZones/diffEditorViewZones.js` | `ca5771457cad0f06ffd6a8ae0d3b10ec2d72bf43ae7e961523866f029d94ea91` |
-| `platform/actions/browser/toolbar.js` | `4382bca3d09f4679e77f9f690d8e088419d842379ef0aa055cc09fbb9e495f09` |
+| `editor/browser/widget/diffEditor/diffEditor.contribution.js` | `9439f2380523da7676888d422a9d9b214ecd53c3357b7276b79de116b8afd7da` |
+| `editor/browser/widget/diffEditor/components/diffEditorViewZones/diffEditorViewZones.js` | `d4aa5e74257f984be8c98359b60bee2587432536397efeb6e1dd82eae4aa87a4` |
+| `platform/actions/browser/toolbar.js` | `0dd39ab76a6afb8d0d47c925cb934a2ddf10deb2d3e86f70cb2c2e88c5950de3` |
 
 `gutterFeature.js`, `diffEditorViewZones.js` and `toolbar.js` are the **patched** files. The
 other three are the unmodified release files. Hashes are computed over LF text so a CRLF
@@ -37,7 +37,7 @@ checkout matches the Linux CI runner.
 
 ## The checked-in patch
 
-`patches/monaco-editor+0.57.0.patch` is applied by `patch-package` from the
+`patches/monaco-editor+0.58.0.patch` is applied by `patch-package` from the
 `postinstall` script. It changes three upstream files:
 
 - `gutterFeature.js` creates a scoped context-key service per `.gutterItem`, exposes the

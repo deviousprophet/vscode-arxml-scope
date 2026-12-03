@@ -118,6 +118,6 @@ suite('editor visual polish', () => {
 		const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
 			dependencies?: Record<string, string>;
 		};
-		assert.deepStrictEqual(pkg.dependencies, { 'monaco-editor': '0.57.0' }, 'the pinned editor dependency');
+		assert.deepStrictEqual(pkg.dependencies, { 'monaco-editor': '0.58.0' }, 'the pinned editor dependency');
 	});
 });
