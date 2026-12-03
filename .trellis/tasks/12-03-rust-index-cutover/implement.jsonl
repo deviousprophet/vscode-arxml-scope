@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend architecture index and the engine/host boundary rules for this cutover."}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Standalone-engine contract, the current transitional workspace fallback and the rule that must be removed."}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "Core vs host layering for moving index ownership into the engine."}
+{"file": ".trellis/spec/frontend/testing.md", "reason": "Parity gate, golden fixtures and the removal criterion for the TypeScript index."}
+{"file": "docs/contributor/ENGINE.md", "reason": "Current engine protocol, replay and row-building notes."}
+{"file": "docs/contributor/BENCHMARKS.md", "reason": "Measured index targets, baseline and the B4 gap this task must close."}
