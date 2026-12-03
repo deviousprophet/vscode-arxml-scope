@@ -53,6 +53,21 @@
         "category": "ARXML Scope"
       },
       {
+        "command": "vscode-arxml-scope.compareWithRevision",
+        "title": "Compare with Git Revision…",
+        "category": "ARXML Scope"
+      },
+      {
+        "command": "vscode-arxml-scope.exportDiff",
+        "title": "Export Diff…",
+        "category": "ARXML Scope"
+      },
+      {
+        "command": "vscode-arxml-scope.compareFolders",
+        "title": "Compare Two Folders…",
+        "category": "ARXML Scope"
+      },
+      {
         "command": "vscode-arxml-scope.rebuildIndex",
         "title": "Rebuild Workspace Index",
         "category": "ARXML Scope"
@@ -125,6 +140,11 @@
         {
           "command": "vscode-arxml-scope.compareSelected",
           "when": "resourceExtname == .arxml && listDoubleSelection && explorerViewletFocus",
+          "group": "navigation"
+        },
+        {
+          "command": "vscode-arxml-scope.compareWithRevision",
+          "when": "resourceExtname == .arxml && !listMultiSelection",
           "group": "navigation"
         }
       ]
