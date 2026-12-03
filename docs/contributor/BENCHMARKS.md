@@ -43,29 +43,31 @@ Node 26.13.1, rustc 1.97.1, `cargo bench` (`bench` profile, optimized), 3 Dec 20
 
 | Metric | Case | Release target | Measured | Status |
 |---|---|---:|---:|---|
-| Index build (parse + workspace + lookups) | small | — | 15.4 ms | ok |
-| Index build (parse + workspace + lookups) | large | ≤ 400 ms at 54 MiB | 881 ms (parse 773 ms, aggregate 97 ms, lookups 11 ms) | over target |
-| Retained index heap | small | — | 0.90 MiB | ok |
-| Retained index heap | large | ≤ 36 MiB | 30.19 MiB | ok |
-| Peak Rust heap during the run | large | — | 235.97 MiB | — |
+| Index build (parse + workspace + lookups) | small | — | 6.1 ms | ok |
+| Index build (parse + workspace + lookups) | large | ≤ 400 ms at 54 MiB | 89.5 ms (parse 80.4 ms, lookups 9.1 ms) | ok |
+| Retained index heap | small | — | 0.84 MiB | ok |
+| Retained index heap | large | ≤ 36 MiB | 29.37 MiB | ok |
+| Peak Rust heap during the run | large | — | 138.59 MiB | — |
 | Element hit / miss lookup | large | — | 0.0003 / 0.0006 ms | trend |
 | Definition lookup | large | — | 0.0003 ms | trend |
-| First reverse map build | large | — | 27.35 ms | trend |
-| Warm reverse lookup | large | — | 0.0007 ms | trend |
-| Reference resolution | large | — | 0.0015 ms | trend |
-| One-file save (rebuild + upsert) | large | — | 21.96 ms | trend |
+| First reverse map build | large | — | 23.69 ms | trend |
+| Warm reverse lookup | large | — | 0.0006 ms | trend |
+| Reference resolution | large | — | 0.0014 ms | trend |
+| One-file save (rebuild + upsert) | large | — | 11.10 ms | trend |
 
-The small case measured 15.4 ms build, 0.90 MiB retained and 4.1 ms per save.
+The small case measured 6.1 ms build, 0.84 MiB retained and 2.2 ms per save.
 
-The retained heap now meets the release target: the workspace converts every
-`FileIndex` into one compact per-file element store (fixed-size rows, interned
-path components, a dense definition/value arena) and the path and reverse maps
-hold indices instead of cloned elements. Build time is still over target. Parse
-dominates it: roughly 520 ms tokenizer plus 250 ms builder for the 59.20 MiB
-fixture, with 97 ms of conversion and 11 ms of lookup construction. Closing the
-remaining gap needs the tokenizer and builder to hand the compact store
-allocation-light spans instead of the owned `IndexElement` tree; this release
-records the current profile rather than changing index behaviour further in B4.
+Both release targets now pass. The workspace parses straight into the compact
+per-file store: the tokenizer scans UTF-8 bytes, hands borrowed tag, attribute
+and text spans to the builder, and the builder writes fixed-size rows with
+interned path components and a dense value arena, so no owned `IndexElement`
+tree is produced for a workspace build. The owned model remains only for the
+single-file/diagnostic builder and is covered by a test that compares it with the
+compact path on every golden fixture. A bulk workspace build parses independent
+files across the available cores and reassembles them in input order; lookup
+construction is 9 ms of the 89.5 ms build. The same build on one worker measured
+360–410 ms across repeated runs on this machine; the bulk path keeps a wide
+margin for the gate.
 
 ## Native memory in engine status
 

@@ -14,6 +14,7 @@ use std::rc::Rc;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
+use super::fast_hash::FastMap;
 use super::model::{FileIndex, IndexDefinition, IndexElement, IndexReference, IndexStats};
 use super::store::StoredFile;
 
@@ -178,17 +179,53 @@ pub enum DefinitionUser {
 /// The two candidate maps behind path resolution.
 #[derive(Clone, Debug)]
 struct PathLookup<T> {
-    exact: HashMap<String, Vec<T>>,
-    suffix: HashMap<String, Vec<T>>,
+    exact: FastMap<String, Vec<T>>,
+    suffix: FastMap<String, Vec<T>>,
 }
 
 impl<T> Default for PathLookup<T> {
     fn default() -> Self {
         Self {
-            exact: HashMap::new(),
-            suffix: HashMap::new(),
+            exact: FastMap::default(),
+            suffix: FastMap::default(),
         }
     }
+}
+
+/// Parses independent files across the available cores, preserving input order.
+fn parse_files(files: &[(String, String)]) -> Vec<StoredFile> {
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .min(files.len());
+    if workers <= 1 {
+        return files
+            .iter()
+            .map(|(uri, text)| StoredFile::from_text(uri, text))
+            .collect();
+    }
+    let chunk = files.len().div_ceil(workers);
+    let mut slots: Vec<Option<StoredFile>> = (0..files.len()).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for (target, chunk_files) in slots.chunks_mut(chunk).zip(files.chunks(chunk)) {
+            handles.push(scope.spawn(move || {
+                for (slot, (uri, text)) in target.iter_mut().zip(chunk_files) {
+                    *slot = Some(StoredFile::from_text(uri, text));
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("index parse worker");
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| slot.expect("every file parsed"))
+        .collect()
 }
 
 /// One reference in the reverse map: its file's insertion slot and its index in
@@ -210,7 +247,7 @@ pub struct WorkspaceIndex {
     lookups_valid: bool,
     /// Bumped on every mutation so a cached reverse map can never outlive a change.
     generation: u64,
-    references_by_target: Option<HashMap<String, Vec<ReferenceSlot>>>,
+    references_by_target: Option<FastMap<String, Vec<ReferenceSlot>>>,
     /// The generation the reverse map was built at.
     references_at: Option<u64>,
     reference_map_builds: usize,
@@ -239,7 +276,16 @@ impl WorkspaceIndex {
 
     /// Replaces one file's contribution.
     pub fn upsert(&mut self, file: FileIndex) {
-        let next = StoredFile::from_file(file);
+        self.upsert_stored(StoredFile::from_file(file));
+    }
+
+    /// Parses one document and replaces its contribution without building the
+    /// owned `FileIndex` element list.
+    pub fn upsert_text(&mut self, uri: &str, text: &str) {
+        self.upsert_stored(StoredFile::from_text(uri, text));
+    }
+
+    fn upsert_stored(&mut self, next: StoredFile) {
         let uri = next.uri.clone();
         let previous = self.files.remove(&uri);
         let slot = self
@@ -282,6 +328,27 @@ impl WorkspaceIndex {
         self.order.clear();
         for file in files {
             let stored = StoredFile::from_file(file);
+            let uri = stored.uri.clone();
+            let is_new = !self.files.contains_key(&uri);
+            self.files.insert(uri.clone(), stored);
+            if is_new {
+                self.order.push(uri);
+            }
+        }
+        self.invalidate_lookups();
+        self.generation += 1;
+    }
+
+    /// Parses every document and replaces the whole index in one step.
+    ///
+    /// This is the bulk-load path: files are independent, so they parse on the
+    /// available cores and land back in input order. A single-core build still
+    /// takes the same route and produces the same index.
+    pub fn replace_texts(&mut self, files: &[(String, String)]) {
+        let parsed = parse_files(files);
+        self.files.clear();
+        self.order.clear();
+        for stored in parsed {
             let uri = stored.uri.clone();
             let is_new = !self.files.contains_key(&uri);
             self.files.insert(uri.clone(), stored);
@@ -699,7 +766,7 @@ impl WorkspaceIndex {
 
     fn build_reference_map(&mut self) {
         self.ensure_lookups();
-        let mut map: HashMap<String, Vec<ReferenceSlot>> = HashMap::new();
+        let mut map: FastMap<String, Vec<ReferenceSlot>> = FastMap::default();
         for (slot, uri) in self.order.iter().enumerate() {
             let Some(file) = self.files.get(uri) else {
                 continue;
@@ -869,14 +936,15 @@ fn update_item_paths<T: Clone + PartialEq>(
     }
     let exact = format!("/{}", segments.join("/"));
     apply_to_map(&mut lookup.exact, &exact, item, add);
-    for start in 0..segments.len() {
+    // The full path is already an exact key; suffix keys start one segment down.
+    for start in 1..segments.len() {
         let suffix = format!("/{}", segments[start..].join("/"));
         apply_to_map(&mut lookup.suffix, &suffix, item, add);
     }
 }
 
 fn apply_to_map<T: Clone + PartialEq>(
-    map: &mut HashMap<String, Vec<T>>,
+    map: &mut FastMap<String, Vec<T>>,
     key: &str,
     item: &T,
     add: bool,

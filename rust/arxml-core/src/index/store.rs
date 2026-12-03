@@ -11,7 +11,7 @@
 //! preserved, so a materialised `FileIndex` is indistinguishable from the parse
 //! output.
 
-use std::collections::HashMap;
+use super::fast_hash::FastMap;
 
 use super::model::{FileIndex, IndexDefinition, IndexElement, IndexReference};
 use crate::ecuc::text::Range;
@@ -48,7 +48,7 @@ impl Span {
 struct Strings {
     bytes: Vec<u8>,
     spans: Vec<Span>,
-    index: HashMap<u64, Bucket>,
+    index: FastMap<u64, Bucket>,
 }
 
 /// Almost every hash bucket holds one string; collisions get a list.
@@ -163,6 +163,10 @@ pub(crate) struct ElementStore {
     strings: Strings,
     values: TextArena,
     extras: Vec<Extra>,
+    kind_ids: [u32; 3],
+    last_source: Option<(String, u32)>,
+    last_definition_parent: Option<(String, u32)>,
+    last_dest: Option<(String, u32)>,
 }
 
 impl ElementStore {
@@ -173,7 +177,62 @@ impl ElementStore {
             strings: Strings::default(),
             values: TextArena::default(),
             extras: Vec::new(),
+            kind_ids: [u32::MAX; 3],
+            last_source: None,
+            last_definition_parent: None,
+            last_dest: None,
         }
+    }
+
+    fn intern_kind(&mut self, kind: &str) -> u32 {
+        let slot = match kind {
+            "parameter" => Some(0),
+            "container" => Some(1),
+            "module" => Some(2),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            if self.kind_ids[slot] != u32::MAX {
+                return self.kind_ids[slot];
+            }
+            let id = self.strings.intern(kind);
+            self.kind_ids[slot] = id;
+            return id;
+        }
+        self.strings.intern(kind)
+    }
+
+    fn intern_source(&mut self, value: &str) -> u32 {
+        if let Some((cached, id)) = &self.last_source {
+            if cached == value {
+                return *id;
+            }
+        }
+        let id = self.strings.intern(value);
+        self.last_source = Some((value.to_string(), id));
+        id
+    }
+
+    fn intern_definition_parent(&mut self, value: &str) -> u32 {
+        if let Some((cached, id)) = &self.last_definition_parent {
+            if cached == value {
+                return *id;
+            }
+        }
+        let id = self.strings.intern(value);
+        self.last_definition_parent = Some((value.to_string(), id));
+        id
+    }
+
+    fn intern_dest(&mut self, value: &str) -> u32 {
+        if let Some((cached, id)) = &self.last_dest {
+            if cached == value {
+                return *id;
+            }
+        }
+        let id = self.strings.intern(value);
+        self.last_dest = Some((value.to_string(), id));
+        id
     }
 
     fn shrink(&mut self) {
@@ -195,36 +254,54 @@ impl ElementStore {
     }
 
     fn push(&mut self, element: IndexElement) {
+        self.push_fields(super::builder::ElementFields {
+            kind: &element.kind,
+            path: element.path.as_deref(),
+            source_path: element.source_path.as_deref(),
+            short_name: element.short_name.as_deref(),
+            definition_ref: element.definition_ref.as_deref(),
+            definition_dest: element.definition_dest.as_deref(),
+            uuid: element.uuid.as_deref(),
+            value: element.value.as_deref(),
+            syscond: element.syscond.as_deref(),
+            effective_syscond: element.effective_syscond.as_deref(),
+            content_hash: element.content_hash,
+            file: &element.file,
+            range: element.range,
+        });
+    }
+
+    fn push_fields(&mut self, element: super::builder::ElementFields<'_>) {
         let mut flags = 0;
-        let path = match &element.path {
+        let path = match element.path {
             Some(value) => {
                 flags |= F_PATH;
                 self.strings.intern(value)
             }
             None => 0,
         };
-        let source_path = match &element.source_path {
+        let source_path = match element.source_path {
             Some(value) => {
                 flags |= F_SOURCE;
-                self.strings.intern(value)
+                self.intern_source(value)
             }
             None => 0,
         };
-        let short_name = match &element.short_name {
+        let short_name = match element.short_name {
             Some(value) => {
                 flags |= F_SHORT;
                 self.strings.intern(value)
             }
             None => 0,
         };
-        let (definition_parent, definition_leaf) = match &element.definition_ref {
+        let (definition_parent, definition_leaf) = match element.definition_ref {
             Some(value) => {
                 flags |= F_DEFINITION;
                 // AR paths repeat a short container prefix per element; split the
                 // last segment so the shared prefix is interned once.
                 match value.rfind('/') {
                     Some(slash) if slash + 1 < value.len() => (
-                        self.strings.intern(&value[..=slash]),
+                        self.intern_definition_parent(&value[..=slash]),
                         self.strings.intern(&value[slash + 1..]),
                     ),
                     _ => (self.strings.intern(value), 0),
@@ -232,17 +309,17 @@ impl ElementStore {
             }
             None => (0, 0),
         };
-        let value = match &element.value {
+        let value = match element.value {
             Some(value) => {
                 flags |= F_VALUE;
                 self.values.push(value)
             }
             None => Span::NONE,
         };
-        let dest = match &element.definition_dest {
+        let dest = match element.definition_dest {
             Some(value) => {
                 flags |= F_DEST;
-                self.strings.intern(value)
+                self.intern_dest(value)
             }
             None => 0,
         };
@@ -260,15 +337,15 @@ impl ElementStore {
             flags |= F_EXTRA;
             let id = self.extras.len() as u32;
             self.extras.push(Extra {
-                uuid: element.uuid,
-                syscond: element.syscond,
-                effective_syscond: element.effective_syscond,
+                uuid: element.uuid.map(str::to_string),
+                syscond: element.syscond.map(str::to_string),
+                effective_syscond: element.effective_syscond.map(str::to_string),
             });
             id
         } else {
             0
         };
-        let kind = self.strings.intern(&element.kind);
+        let kind = self.intern_kind(element.kind);
         self.rows.push(Row {
             kind,
             dest,
@@ -404,6 +481,28 @@ impl StoredFile {
         &self.packages
     }
 
+    /// Builds the store directly from a document, without materialising the
+    /// owned `FileIndex` element list.
+    pub(crate) fn from_text(uri: &str, text: &str) -> Self {
+        let sink = StoredFileSink {
+            store: ElementStore::new(uri, text.len() / 512),
+        };
+        let mut builder = super::builder::FileIndexBuilder::with_sink(uri, sink);
+        builder.write(text);
+        let (file, sink) = builder.finish_parts();
+        let mut store = sink.store;
+        store.shrink();
+        Self {
+            uri: file.uri,
+            schema_release: file.schema_release,
+            packages: file.packages,
+            line_starts: file.line_starts,
+            elements: store,
+            references: file.references,
+            definitions: file.definitions,
+        }
+    }
+
     /// The parse-output shape, materialised on demand.
     pub(crate) fn materialize(&self) -> FileIndex {
         FileIndex {
@@ -456,6 +555,16 @@ impl StoredFile {
     }
 }
 
+struct StoredFileSink {
+    store: ElementStore,
+}
+
+impl super::builder::ElementSink for StoredFileSink {
+    fn element(&mut self, fields: super::builder::ElementFields<'_>) {
+        self.store.push_fields(fields);
+    }
+}
+
 fn hash_bytes(value: &str) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for byte in value.bytes() {
@@ -463,4 +572,45 @@ fn hash_bytes(value: &str) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StoredFile;
+    use crate::index::build_file_index;
+
+    const CASES: &[(&str, &str)] = &[
+        (
+            "values",
+            include_str!("../../../../src/test/fixtures/index/values.arxml"),
+        ),
+        (
+            "module-def",
+            include_str!("../../../../src/test/fixtures/index/module-def.arxml"),
+        ),
+        (
+            "suffixes",
+            include_str!("../../../../src/test/fixtures/suffixes.arxml"),
+        ),
+        (
+            "cdata",
+            include_str!("../../../../src/test/fixtures/editing/cdata.arxml"),
+        ),
+        (
+            "crlf",
+            include_str!("../../../../src/test/fixtures/editing/crlf.arxml"),
+        ),
+    ];
+
+    /// The workspace build writes compact rows directly; it must produce the
+    /// same contribution as the owned builder that the parity oracle checks.
+    #[test]
+    fn direct_store_matches_the_owned_model() {
+        for (name, text) in CASES {
+            let uri = format!("file:///{name}.arxml");
+            let owned = build_file_index(&uri, text);
+            let stored = StoredFile::from_text(&uri, text);
+            assert_eq!(&stored.materialize(), &owned, "fixture {name}");
+        }
+    }
 }

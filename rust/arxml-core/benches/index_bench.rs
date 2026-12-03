@@ -14,7 +14,7 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use arxml_core::index::{build_file_index, FileIndex, WorkspaceIndex};
+use arxml_core::index::WorkspaceIndex;
 
 struct Counting;
 
@@ -244,20 +244,14 @@ fn run(shape: &Shape) {
     let source_bytes: usize = files.iter().map(|(_, text)| text.len()).sum();
     let source_mib = source_bytes as f64 / (1024.0 * 1024.0);
 
-    // Build: parse every file, aggregate the workspace, and build the lookups
-    // the first query needs. This is the number compared with the release
-    // target for a 54 MiB workspace.
-    let mut parsed: Vec<FileIndex> = Vec::with_capacity(files.len());
-    let parse_started = Instant::now();
-    for (uri, text) in &files {
-        parsed.push(build_file_index(uri, text));
-    }
-    let parse_ms = parse_started.elapsed().as_secs_f64() * 1000.0;
-
+    // Build: parse every file directly into the compact store and build the
+    // lookups the first query needs. This is the number compared with the
+    // release target for a 54 MiB workspace.
     let mut index = WorkspaceIndex::new();
-    let aggregate_started = Instant::now();
-    index.replace_all(parsed);
-    let aggregate_ms = aggregate_started.elapsed().as_secs_f64() * 1000.0;
+    let parse_started = Instant::now();
+    index.replace_texts(&files);
+    let parse_ms = parse_started.elapsed().as_secs_f64() * 1000.0;
+    let aggregate_ms = 0.0;
 
     let hot_path = "/SyntheticPkg/Module0/Container0".to_string();
     let miss_path = "/SyntheticPkg/Module0/Missing".to_string();
@@ -346,8 +340,7 @@ fn run(shape: &Shape) {
     // workspace, the incremental path a text edit takes.
     let update_text = changed_value(&files[1].1);
     let update_ms = bench_ms(shape.update_iterations, || {
-        let file = build_file_index("mem://module0.arxml", &update_text);
-        index.upsert(file);
+        index.upsert_text("mem://module0.arxml", &update_text);
     });
     println!(
         "{{\"_type\":\"index-update\",\"workspace\":\"{}\",\"iterations\":{},\"updateMs\":{:.4},\"referenceMapBuilds\":{},\"status\":\"ok\"}}",
