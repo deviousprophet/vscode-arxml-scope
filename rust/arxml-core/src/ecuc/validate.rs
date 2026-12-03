@@ -7,6 +7,13 @@
 use super::model::ParameterNode;
 use super::text::escape_xml;
 
+// The scalar grammars are shared with the host (`core/ecuc/validate.ts`) and pinned
+// case by case in `src/test/fixtures/valueGrammar.json`. Boolean is exactly
+// `true|false`. Float is `-?(digits | digits.digits[(e|E)[+-]digits] |
+// digits(e|E)[+-]digits)`; `NaN`, `Infinity`, hexadecimal and a bare exponent are
+// refused. The typed integer grammar adds binary; the legacy untyped numeric rule
+// below deliberately keeps the host's narrower set.
+
 pub struct ValidationOk {
     pub text: String,
 }
@@ -92,6 +99,17 @@ fn is_float_literal(input: &str) -> bool {
         && exponent_body.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// The legacy numeric grammar for a parameter with no narrowing `DEST`:
+/// `true|false`, a signed decimal integer, an unsigned hexadecimal literal or a
+/// decimal fraction. Matches `isNumericLiteral` in `core/ecuc/validate.ts`, so
+/// binary and signed hexadecimal are refused here (unlike the typed integer rule).
+fn is_legacy_numeric_literal(input: &str) -> bool {
+    is_boolean(input)
+        || is_decimal_integer(input)
+        || is_hexadecimal(input)
+        || is_decimal_fraction(input)
+}
+
 /// A letter or `_`, then letters, digits and `_`.
 fn is_short_name(input: &str) -> bool {
     let mut bytes = input.bytes();
@@ -172,7 +190,7 @@ fn untyped_refusal(parameter: &ParameterNode, input: &str) -> Option<String> {
     if has_typed_dest(parameter.definition_dest.as_deref()) || !parameter.numeric {
         return None;
     }
-    if is_boolean(input) || is_integer_literal(input) || is_decimal_fraction(input) {
+    if is_legacy_numeric_literal(input) {
         return None;
     }
     Some(format!(
@@ -225,4 +243,133 @@ pub fn validate_definition_ref(input: &str) -> ValidationResult {
     Ok(ValidationOk {
         text: escape_xml(input),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one table both implementations read; the TypeScript test resolves the
+    /// same file from the repository root.
+    const GOLDEN: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/test/fixtures/valueGrammar.json"
+    );
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Golden {
+        values: Vec<ValueCase>,
+        short_names: Vec<TextCase>,
+        definition_refs: Vec<TextCase>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ValueCase {
+        name: String,
+        numeric: bool,
+        #[serde(default)]
+        definition_dest: Option<String>,
+        #[serde(default)]
+        display_value: Option<String>,
+        input: String,
+        ok: bool,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        reason: Option<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TextCase {
+        name: String,
+        input: String,
+        ok: bool,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        reason: Option<String>,
+    }
+
+    fn assert_case(
+        name: &str,
+        result: ValidationResult,
+        ok: bool,
+        text: &Option<String>,
+        reason: &Option<String>,
+    ) {
+        match result {
+            Ok(valid) => {
+                assert!(
+                    ok,
+                    "{name}: expected refusal {reason:?}, got accept {:?}",
+                    valid.text
+                );
+                assert_eq!(Some(valid.text.as_str()), text.as_deref(), "{name}");
+            }
+            Err(got) => {
+                assert!(!ok, "{name}: expected accept, got refusal {got:?}");
+                assert_eq!(Some(got.as_str()), reason.as_deref(), "{name}");
+            }
+        }
+    }
+
+    fn golden() -> Golden {
+        let raw = std::fs::read_to_string(GOLDEN)
+            .unwrap_or_else(|error| panic!("read {GOLDEN}: {error}"));
+        serde_json::from_str(&raw).unwrap_or_else(|error| panic!("parse {GOLDEN}: {error}"))
+    }
+
+    #[test]
+    fn the_shared_value_grammar_table_holds() {
+        let golden = golden();
+        assert!(
+            !golden.values.is_empty(),
+            "the golden table has value cases"
+        );
+
+        for case in &golden.values {
+            let parameter = ParameterNode {
+                numeric: case.numeric,
+                definition_dest: case.definition_dest.clone(),
+                // An input equal to the current value is refused as unchanged, so
+                // cases that do not name one start from an unrelated value.
+                display_value: Some(
+                    case.display_value
+                        .clone()
+                        .unwrap_or_else(|| "unrelated".to_string()),
+                ),
+                ..ParameterNode::default()
+            };
+            assert_case(
+                &case.name,
+                validate_value(&parameter, &case.input),
+                case.ok,
+                &case.text,
+                &case.reason,
+            );
+        }
+
+        for case in &golden.short_names {
+            assert_case(
+                &case.name,
+                validate_short_name(&case.input),
+                case.ok,
+                &case.text,
+                &case.reason,
+            );
+        }
+
+        for case in &golden.definition_refs {
+            assert_case(
+                &case.name,
+                validate_definition_ref(&case.input),
+                case.ok,
+                &case.text,
+                &case.reason,
+            );
+        }
+    }
 }

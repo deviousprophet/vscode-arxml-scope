@@ -1,0 +1,741 @@
+{
+  "comment": "A6 shared value grammar. Consumed by src/test/core/validate.test.ts and rust/arxml-core/src/ecuc/validate.rs. Every case must produce the same result in both implementations.",
+  "values": [
+    {
+      "name": "typed boolean true",
+      "numeric": true,
+      "definitionDest": "ECUC-BOOLEAN-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "true",
+      "ok": true,
+      "text": "true"
+    },
+    {
+      "name": "typed boolean false",
+      "numeric": true,
+      "definitionDest": "ECUC-BOOLEAN-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "false",
+      "ok": true,
+      "text": "false"
+    },
+    {
+      "name": "typed boolean uppercase is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-BOOLEAN-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "TRUE",
+      "ok": false,
+      "reason": "\"TRUE\" is not a boolean value (true or false)"
+    },
+    {
+      "name": "typed boolean numeric is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-BOOLEAN-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "1",
+      "ok": false,
+      "reason": "\"1\" is not a boolean value (true or false)"
+    },
+    {
+      "name": "typed boolean empty is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-BOOLEAN-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "",
+      "ok": false,
+      "reason": "\"\" is not a boolean value (true or false)"
+    },
+    {
+      "name": "typed boolean leading space is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-BOOLEAN-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": " true",
+      "ok": false,
+      "reason": "\" true\" is not a boolean value (true or false)"
+    },
+    {
+      "name": "typed integer zero",
+      "numeric": true,
+      "definitionDest": "ECUC-INTEGER-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "0",
+      "ok": true,
+      "text": "0"
+    },
+    {
+      "name": "typed integer negative decimal",
+      "numeric": true,
+      "definitionDest": "ECUC-INTEGER-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "-42",
+      "ok": true,
+      "text": "-42"
+    },
+    {
+      "name": "typed integer hexadecimal",
+      "numeric": true,
+      "definitionDest": "ECUC-INTEGER-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "0xFF",
+      "ok": true,
+      "text": "0xFF"
+    },
+    {
+      "name": "typed integer binary",
+      "numeric": true,
+      "definitionDest": "ECUC-INTEGER-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "0b1010",
+      "ok": true,
+      "text": "0b1010"
+    },
+    {
+      "name": "typed integer negative binary",
+      "numeric": true,
+      "definitionDest": "ECUC-INTEGER-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "-0b10",
+      "ok": true,
+      "text": "-0b10"
+    },
+    {
+      "name": "typed integer decimal fraction is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-INTEGER-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "12.0",
+      "ok": false,
+      "reason": "\"12.0\" is not an integer (decimal, hexadecimal or binary)"
+    },
+    {
+      "name": "typed integer bare hex prefix is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-INTEGER-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "0x",
+      "ok": false,
+      "reason": "\"0x\" is not an integer (decimal, hexadecimal or binary)"
+    },
+    {
+      "name": "typed integer exponent is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-INTEGER-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "1e3",
+      "ok": false,
+      "reason": "\"1e3\" is not an integer (decimal, hexadecimal or binary)"
+    },
+    {
+      "name": "typed integer leading plus is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-INTEGER-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "+1",
+      "ok": false,
+      "reason": "\"+1\" is not an integer (decimal, hexadecimal or binary)"
+    },
+    {
+      "name": "typed integer empty is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-INTEGER-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "",
+      "ok": false,
+      "reason": "\"\" is not an integer (decimal, hexadecimal or binary)"
+    },
+    {
+      "name": "typed float decimal",
+      "numeric": true,
+      "definitionDest": "ECUC-FLOAT-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "1.5",
+      "ok": true,
+      "text": "1.5"
+    },
+    {
+      "name": "typed float negative decimal",
+      "numeric": true,
+      "definitionDest": "ECUC-FLOAT-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "-3.5",
+      "ok": true,
+      "text": "-3.5"
+    },
+    {
+      "name": "typed float exponent",
+      "numeric": true,
+      "definitionDest": "ECUC-FLOAT-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "1e5",
+      "ok": true,
+      "text": "1e5"
+    },
+    {
+      "name": "typed float negative fraction exponent",
+      "numeric": true,
+      "definitionDest": "ECUC-FLOAT-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "-1.5e-3",
+      "ok": true,
+      "text": "-1.5e-3"
+    },
+    {
+      "name": "typed float integer form",
+      "numeric": true,
+      "definitionDest": "ECUC-FLOAT-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "0",
+      "ok": true,
+      "text": "0"
+    },
+    {
+      "name": "typed float missing integer is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-FLOAT-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": ".5",
+      "ok": false,
+      "reason": "\".5\" is not a decimal or floating-point value"
+    },
+    {
+      "name": "typed float missing fraction is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-FLOAT-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "1.",
+      "ok": false,
+      "reason": "\"1.\" is not a decimal or floating-point value"
+    },
+    {
+      "name": "typed float two dots is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-FLOAT-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "1.5.2",
+      "ok": false,
+      "reason": "\"1.5.2\" is not a decimal or floating-point value"
+    },
+    {
+      "name": "typed float bare exponent is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-FLOAT-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "1e",
+      "ok": false,
+      "reason": "\"1e\" is not a decimal or floating-point value"
+    },
+    {
+      "name": "typed float NaN is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-FLOAT-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "NaN",
+      "ok": false,
+      "reason": "\"NaN\" is not a decimal or floating-point value"
+    },
+    {
+      "name": "typed float Infinity is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-FLOAT-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "Infinity",
+      "ok": false,
+      "reason": "\"Infinity\" is not a decimal or floating-point value"
+    },
+    {
+      "name": "typed float hexadecimal is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-FLOAT-PARAM-DEF",
+      "displayValue": "unrelated",
+      "input": "0xFF",
+      "ok": false,
+      "reason": "\"0xFF\" is not a decimal or floating-point value"
+    },
+    {
+      "name": "legacy numeric boolean true",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "true",
+      "ok": true,
+      "text": "true"
+    },
+    {
+      "name": "legacy numeric boolean false",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "false",
+      "ok": true,
+      "text": "false"
+    },
+    {
+      "name": "legacy numeric decimal",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "12",
+      "ok": true,
+      "text": "12"
+    },
+    {
+      "name": "legacy numeric negative decimal",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "-12",
+      "ok": true,
+      "text": "-12"
+    },
+    {
+      "name": "legacy numeric hexadecimal",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "0xFF",
+      "ok": true,
+      "text": "0xFF"
+    },
+    {
+      "name": "legacy numeric signed hexadecimal is refused",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "-0xFF",
+      "ok": false,
+      "reason": "\"-0xFF\" is not a valid numerical value (true, false, integer, hexadecimal or decimal fraction)"
+    },
+    {
+      "name": "legacy numeric binary is refused",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "0b1010",
+      "ok": false,
+      "reason": "\"0b1010\" is not a valid numerical value (true, false, integer, hexadecimal or decimal fraction)"
+    },
+    {
+      "name": "legacy numeric decimal fraction",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "1.5",
+      "ok": true,
+      "text": "1.5"
+    },
+    {
+      "name": "legacy numeric negative fraction",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "-1.5",
+      "ok": true,
+      "text": "-1.5"
+    },
+    {
+      "name": "legacy numeric fraction exponent",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "1.5e3",
+      "ok": true,
+      "text": "1.5e3"
+    },
+    {
+      "name": "legacy numeric exponent only is refused",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "1e5",
+      "ok": false,
+      "reason": "\"1e5\" is not a valid numerical value (true, false, integer, hexadecimal or decimal fraction)"
+    },
+    {
+      "name": "legacy numeric word is refused",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "abc",
+      "ok": false,
+      "reason": "\"abc\" is not a valid numerical value (true, false, integer, hexadecimal or decimal fraction)"
+    },
+    {
+      "name": "legacy numeric empty is refused",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "",
+      "ok": false,
+      "reason": "\"\" is not a valid numerical value (true, false, integer, hexadecimal or decimal fraction)"
+    },
+    {
+      "name": "legacy numeric trailing space is refused",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "1 ",
+      "ok": false,
+      "reason": "\"1 \" is not a valid numerical value (true, false, integer, hexadecimal or decimal fraction)"
+    },
+    {
+      "name": "legacy numeric leading plus is refused",
+      "numeric": true,
+      "displayValue": "unrelated",
+      "input": "+1",
+      "ok": false,
+      "reason": "\"+1\" is not a valid numerical value (true, false, integer, hexadecimal or decimal fraction)"
+    },
+    {
+      "name": "text arbitrary",
+      "numeric": false,
+      "displayValue": "unrelated",
+      "input": "anything at all",
+      "ok": true,
+      "text": "anything at all"
+    },
+    {
+      "name": "text empty",
+      "numeric": false,
+      "displayValue": "x",
+      "input": "",
+      "ok": true,
+      "text": ""
+    },
+    {
+      "name": "text dotted numbers",
+      "numeric": false,
+      "displayValue": "x",
+      "input": "1.5.2",
+      "ok": true,
+      "text": "1.5.2"
+    },
+    {
+      "name": "text escaped characters",
+      "numeric": false,
+      "displayValue": "x",
+      "input": "a & b < c > d",
+      "ok": true,
+      "text": "a &amp; b &lt; c &gt; d"
+    },
+    {
+      "name": "text existing entity is escaped again",
+      "numeric": false,
+      "displayValue": "x",
+      "input": "a&amp;b",
+      "ok": true,
+      "text": "a&amp;amp;b"
+    },
+    {
+      "name": "text double quoted",
+      "numeric": false,
+      "displayValue": "x",
+      "input": "\"quoted\"",
+      "ok": true,
+      "text": "\"quoted\""
+    },
+    {
+      "name": "text mixed quotes",
+      "numeric": false,
+      "displayValue": "x",
+      "input": "it's \"quoted\"",
+      "ok": true,
+      "text": "it's \"quoted\""
+    },
+    {
+      "name": "text tab and newline",
+      "numeric": false,
+      "displayValue": "x",
+      "input": "\t tab and \n newline",
+      "ok": true,
+      "text": "\t tab and \n newline"
+    },
+    {
+      "name": "text CRLF",
+      "numeric": false,
+      "displayValue": "x",
+      "input": "line\r\nend",
+      "ok": true,
+      "text": "line\r\nend"
+    },
+    {
+      "name": "text NUL is refused",
+      "numeric": false,
+      "displayValue": "x",
+      "input": "\u0000",
+      "ok": false,
+      "reason": "the value contains a character XML cannot represent"
+    },
+    {
+      "name": "text SOH is refused",
+      "numeric": false,
+      "displayValue": "x",
+      "input": "\u0001",
+      "ok": false,
+      "reason": "the value contains a character XML cannot represent"
+    },
+    {
+      "name": "text vertical tab is refused",
+      "numeric": false,
+      "displayValue": "x",
+      "input": "\u000B",
+      "ok": false,
+      "reason": "the value contains a character XML cannot represent"
+    },
+    {
+      "name": "text noncharacter is refused",
+      "numeric": false,
+      "displayValue": "x",
+      "input": "\uFFFE",
+      "ok": false,
+      "reason": "the value contains a character XML cannot represent"
+    },
+    {
+      "name": "string dest accepts plain text",
+      "numeric": false,
+      "definitionDest": "ECUC-STRING-PARAM-DEF",
+      "displayValue": "x",
+      "input": "plain",
+      "ok": true,
+      "text": "plain"
+    },
+    {
+      "name": "unchanged numeric is refused",
+      "numeric": true,
+      "displayValue": "63",
+      "input": "63",
+      "ok": false,
+      "reason": "the value is unchanged"
+    },
+    {
+      "name": "unchanged text is refused",
+      "numeric": false,
+      "displayValue": "hello",
+      "input": "hello",
+      "ok": false,
+      "reason": "the value is unchanged"
+    },
+    {
+      "name": "unchanged typed boolean is refused",
+      "numeric": true,
+      "definitionDest": "ECUC-BOOLEAN-PARAM-DEF",
+      "displayValue": "true",
+      "input": "true",
+      "ok": false,
+      "reason": "the value is unchanged"
+    }
+  ],
+  "shortNames": [
+    {
+      "name": "short name basic",
+      "input": "ContA",
+      "ok": true,
+      "text": "ContA"
+    },
+    {
+      "name": "short name leading underscore",
+      "input": "_private",
+      "ok": true,
+      "text": "_private"
+    },
+    {
+      "name": "short name single letter",
+      "input": "a",
+      "ok": true,
+      "text": "a"
+    },
+    {
+      "name": "short name digits after first",
+      "input": "A1_b2",
+      "ok": true,
+      "text": "A1_b2"
+    },
+    {
+      "name": "short name keyword",
+      "input": "true",
+      "ok": true,
+      "text": "true"
+    },
+    {
+      "name": "short name empty is refused",
+      "input": "",
+      "ok": false,
+      "reason": "the short name is empty"
+    },
+    {
+      "name": "short name space is refused",
+      "input": " ",
+      "ok": false,
+      "reason": "\" \" is not a valid short name (letters, digits and underscores, not starting with a digit)"
+    },
+    {
+      "name": "short name inner space is refused",
+      "input": "Cont A",
+      "ok": false,
+      "reason": "\"Cont A\" is not a valid short name (letters, digits and underscores, not starting with a digit)"
+    },
+    {
+      "name": "short name slash is refused",
+      "input": "Cont/A",
+      "ok": false,
+      "reason": "\"Cont/A\" is not a valid short name (letters, digits and underscores, not starting with a digit)"
+    },
+    {
+      "name": "short name leading digit is refused",
+      "input": "1Cont",
+      "ok": false,
+      "reason": "\"1Cont\" is not a valid short name (letters, digits and underscores, not starting with a digit)"
+    },
+    {
+      "name": "short name hyphen is refused",
+      "input": "Cont-A",
+      "ok": false,
+      "reason": "\"Cont-A\" is not a valid short name (letters, digits and underscores, not starting with a digit)"
+    },
+    {
+      "name": "short name dot is refused",
+      "input": "Cont.A",
+      "ok": false,
+      "reason": "\"Cont.A\" is not a valid short name (letters, digits and underscores, not starting with a digit)"
+    },
+    {
+      "name": "short name ampersand is refused",
+      "input": "Cont&A",
+      "ok": false,
+      "reason": "\"Cont&A\" is not a valid short name (letters, digits and underscores, not starting with a digit)"
+    },
+    {
+      "name": "short name SOH is refused",
+      "input": "Cont\u0001",
+      "ok": false,
+      "reason": "the short name contains a character XML cannot represent"
+    },
+    {
+      "name": "short name quoted is refused",
+      "input": "\"Cont\"",
+      "ok": false,
+      "reason": "\"\"Cont\"\" is not a valid short name (letters, digits and underscores, not starting with a digit)"
+    }
+  ],
+  "definitionRefs": [
+    {
+      "name": "definition ref single segment",
+      "input": "/A",
+      "ok": true,
+      "text": "/A"
+    },
+    {
+      "name": "definition ref meta model path",
+      "input": "/Pkg/Defs/Mod/Cont",
+      "ok": true,
+      "text": "/Pkg/Defs/Mod/Cont"
+    },
+    {
+      "name": "definition ref punctuation segments",
+      "input": "/Pkg-x/Defs_1/Mod.2/Cont",
+      "ok": true,
+      "text": "/Pkg-x/Defs_1/Mod.2/Cont"
+    },
+    {
+      "name": "definition ref two segments",
+      "input": "/A/B",
+      "ok": true,
+      "text": "/A/B"
+    },
+    {
+      "name": "definition ref empty is refused",
+      "input": "",
+      "ok": false,
+      "reason": "the definition reference is empty"
+    },
+    {
+      "name": "definition ref relative is refused",
+      "input": "A/B",
+      "ok": false,
+      "reason": "\"A/B\" is not a valid definition reference path (an absolute /-separated path)"
+    },
+    {
+      "name": "definition ref root only is refused",
+      "input": "/",
+      "ok": false,
+      "reason": "\"/\" is not a valid definition reference path (an absolute /-separated path)"
+    },
+    {
+      "name": "definition ref doubled leading slash is refused",
+      "input": "//A",
+      "ok": false,
+      "reason": "\"//A\" is not a valid definition reference path (an absolute /-separated path)"
+    },
+    {
+      "name": "definition ref empty segment is refused",
+      "input": "/A//B",
+      "ok": false,
+      "reason": "\"/A//B\" is not a valid definition reference path (an absolute /-separated path)"
+    },
+    {
+      "name": "definition ref trailing slash is refused",
+      "input": "/A/B/",
+      "ok": false,
+      "reason": "\"/A/B/\" is not a valid definition reference path (an absolute /-separated path)"
+    },
+    {
+      "name": "definition ref inner space is refused",
+      "input": "/A B",
+      "ok": false,
+      "reason": "\"/A B\" is not a valid definition reference path (an absolute /-separated path)"
+    },
+    {
+      "name": "definition ref trailing space is refused",
+      "input": "/A/B ",
+      "ok": false,
+      "reason": "\"/A/B \" is not a valid definition reference path (an absolute /-separated path)"
+    },
+    {
+      "name": "definition ref leading space is refused",
+      "input": " /A",
+      "ok": false,
+      "reason": "\" /A\" is not a valid definition reference path (an absolute /-separated path)"
+    },
+    {
+      "name": "definition ref less than is refused",
+      "input": "/A/<B",
+      "ok": false,
+      "reason": "\"/A/<B\" is not a valid definition reference path (an absolute /-separated path)"
+    },
+    {
+      "name": "definition ref greater than is refused",
+      "input": "/A/>B",
+      "ok": false,
+      "reason": "\"/A/>B\" is not a valid definition reference path (an absolute /-separated path)"
+    },
+    {
+      "name": "definition ref ampersand is refused",
+      "input": "/A/&B",
+      "ok": false,
+      "reason": "\"/A/&B\" is not a valid definition reference path (an absolute /-separated path)"
+    },
+    {
+      "name": "definition ref double quote is refused",
+      "input": "/A/\"B",
+      "ok": false,
+      "reason": "\"/A/\"B\" is not a valid definition reference path (an absolute /-separated path)"
+    },
+    {
+      "name": "definition ref single quote is refused",
+      "input": "/A/'B",
+      "ok": false,
+      "reason": "\"/A/'B\" is not a valid definition reference path (an absolute /-separated path)"
+    },
+    {
+      "name": "definition ref SOH is refused",
+      "input": "/A/\u0001B",
+      "ok": false,
+      "reason": "the definition reference contains a character XML cannot represent"
+    },
+    {
+      "name": "definition ref NUL is refused",
+      "input": "/A/\u0000",
+      "ok": false,
+      "reason": "the definition reference contains a character XML cannot represent"
+    },
+    {
+      "name": "definition ref tab is refused",
+      "input": "/A/\tB",
+      "ok": false,
+      "reason": "\"/A/\tB\" is not a valid definition reference path (an absolute /-separated path)"
+    },
+    {
+      "name": "definition ref newline is refused",
+      "input": "/A/\nB",
+      "ok": false,
+      "reason": "\"/A/\nB\" is not a valid definition reference path (an absolute /-separated path)"
+    }
+  ]
+}

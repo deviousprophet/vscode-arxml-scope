@@ -1,4 +1,6 @@
 import * as assert from 'assert';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 
 import { ParameterNode } from '../../core/ecuc/model';
 import {
@@ -25,6 +27,35 @@ function parameter(numeric: boolean, displayValue: string, definitionDest?: stri
 /** The refusal text, so a reason assertion does not need a union cast. */
 function reasonOf(result: ValidationResult): string {
 	return result.ok ? '' : result.reason;
+}
+/** The shared value/short-name/definition-ref table both languages consume. */
+const GOLDEN = path.resolve(__dirname, '..', '..', '..', 'src', 'test', 'fixtures', 'valueGrammar.json');
+interface GoldenTextCase {
+	name: string;
+	input: string;
+	ok: boolean;
+	text?: string;
+	reason?: string;
+}
+interface GoldenValueCase extends GoldenTextCase {
+	numeric: boolean;
+	definitionDest?: string;
+	displayValue?: string;
+}
+interface Golden {
+	values: GoldenValueCase[];
+	shortNames: GoldenTextCase[];
+	definitionRefs: GoldenTextCase[];
+}
+function golden(): Golden {
+	return JSON.parse(readFileSync(GOLDEN, 'utf8')) as Golden;
+}
+function assertGoldenCase(c: GoldenTextCase, result: ValidationResult): void {
+	if (c.ok) {
+		assert.deepStrictEqual(result, { ok: true, text: c.text }, c.name);
+	} else {
+		assert.deepStrictEqual(result, { ok: false, reason: c.reason }, c.name);
+	}
 }
 
 function assertIntegerLiterals(candidate: ParameterNode): void {
@@ -179,5 +210,22 @@ suite('validate (core)', () => {
 		}
 		assert.ok(reasonOf(validateDefinitionRef('A/B')).includes('absolute /-separated path'));
 		assert.ok(reasonOf(validateDefinitionRef('/A/\u0001B')).includes('XML cannot represent'));
+	});
+	test('A6: the shared value grammar table holds', () => {
+		const table = golden();
+		assert.ok(table.values.length > 0, 'the golden table has value cases');
+		for (const c of table.values) {
+			const result = validateValue(
+				parameter(c.numeric, c.displayValue ?? 'unrelated', c.definitionDest),
+				c.input,
+			);
+			assertGoldenCase(c, result);
+		}
+		for (const c of table.shortNames) {
+			assertGoldenCase(c, validateShortName(c.input));
+		}
+		for (const c of table.definitionRefs) {
+			assertGoldenCase(c, validateDefinitionRef(c.input));
+		}
 	});
 });
