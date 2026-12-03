@@ -1,3 +1,0 @@
-{"file":".trellis/spec/frontend/editor-lifecycle.md","reason":"Conditions message, host push and page refresh lifecycle"}
-{"file":".trellis/spec/frontend/components/component-sidebar-conditions-panel.md","reason":"Conditions panel callback and entries contract"}
-{"file":".trellis/spec/frontend/testing.md","reason":"Host/page regression and gate expectations"}
