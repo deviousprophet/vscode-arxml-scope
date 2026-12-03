@@ -264,7 +264,7 @@ suite('conditions provider wiring (design §5)', () => {
 		kind?: string;
 		scope?: string;
 		entries?: unknown;
-		document?: { rows?: Array<{ label: string; disabled?: boolean }> };
+		document?: { rows?: Array<{ label: string; disabled?: boolean; disabledBy?: string }> };
 	}
 
 	function stubPanel(): {
@@ -331,6 +331,27 @@ suite('conditions provider wiring (design §5)', () => {
 		} finally {
 			first.dispose();
 			second.dispose();
+		}
+	});
+
+	test('a disabling condition re-pushes rows with disabled flags and clears them', async () => {
+		const provider = new EcucEditorProvider();
+		const document = await vscode.workspace.openTextDocument(fixtureUri('editor/syscond.arxml'));
+		const stub = stubPanel();
+		provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
+		try {
+			stub.send({ type: 'conditions', entries: [{ name: 'CANIPCORETYPE_SC', value: '1' }] });
+			const disabled = stub.messages.filter((message) => message.type === 'document').at(-1);
+			const selfOff = disabled?.document?.rows?.find((row) => row.label === 'SelfOff');
+			assert.strictEqual(selfOff?.disabled, true, 'the condition disables its row');
+			assert.strictEqual(selfOff?.disabledBy, 'self');
+
+			stub.send({ type: 'conditions', entries: [{ name: 'CANIPCORETYPE_SC', value: '0' }] });
+			const enabled = stub.messages.filter((message) => message.type === 'document').at(-1);
+			const cleared = enabled?.document?.rows?.find((row) => row.label === 'SelfOff');
+			assert.notStrictEqual(cleared?.disabled, true, 'an enabling value clears the disabled row');
+		} finally {
+			stub.dispose();
 		}
 	});
 
