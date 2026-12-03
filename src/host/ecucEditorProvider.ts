@@ -118,6 +118,31 @@ type ReferenceLookup = (target: IndexElement) => IndexReference[];
 type NavigationMessage = Extract<EditorWebviewToProvider, { type: 'reveal' | 'follow' | 'references' }>;
 
 /**
+ * Largest ECUC source, in bytes, that the host scans and renders.
+ *
+ * Measured on the 25.9 MiB fixture pair. `npm run benchmark ecucLargeFile`
+ * peaks at about 492 MiB RSS in plain Node; the opt-in extension-host probe
+ * starts around 260 MiB and peaks at 540 MiB, a 280 MiB growth for two scans,
+ * two row builds and one diff (73,884 rows per side). Two 20 MiB sides project
+ * to about 476 MiB, under the 512 MiB host budget and matching the 20 MiB
+ * documents the edit and merge benchmarks already target. The text editor
+ * remains the fallback above the limit.
+ *
+ * Deliberately not a setting: the ceiling protects the host process itself.
+ */
+export const MAX_ECUC_DOCUMENT_MIB = 20;
+export const MAX_ECUC_DOCUMENT_BYTES = MAX_ECUC_DOCUMENT_MIB * 1024 * 1024;
+
+/** Why a source of `bytes` bytes is too large, or `undefined` when it fits. */
+export function documentSizeReason(bytes: number, name: string): string | undefined {
+	if (bytes <= MAX_ECUC_DOCUMENT_BYTES) {
+		return undefined;
+	}
+	const sizeMiB = (bytes / (1024 * 1024)).toFixed(1);
+	return `"${name}" is ${sizeMiB} MiB; the ECUC Values editor and diff support up to ${MAX_ECUC_DOCUMENT_MIB} MiB. Open it in the text editor instead.`;
+}
+
+/**
  * Why a document cannot be rendered, or `undefined` when it can.
  * Shared by the provider and the open command so both refuse for the same reason.
  */
@@ -125,6 +150,10 @@ export function gateReason(text: string, filePath: string): string | undefined {
 	const name = path.basename(filePath);
 	if (!isArxmlPath(filePath)) {
 		return `"${name}" is not an .arxml file, so the ECUC Values editor cannot show it.`;
+	}
+	const tooLarge = documentSizeReason(Buffer.byteLength(text, 'utf8'), name);
+	if (tooLarge) {
+		return tooLarge;
 	}
 	if (!isEcucValues(text, filePath)) {
 		return `"${name}" contains no ECUC values, so the ECUC Values editor cannot show it.`;

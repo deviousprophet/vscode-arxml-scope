@@ -111,7 +111,7 @@ function engineSide(side: PreparedSide, label: FileLabel): EngineDiffSide {
 	return { docId: side.docId, name: label.name, path: label.path };
 }
 
-/** The first refusal reason for either side, or `undefined` when both are ECUC. */
+/** The first refusal reason for either side, or `undefined` when both pass the ECUC gate. */
 function firstGateReason(
 	left: vscode.TextDocument,
 	leftUri: vscode.Uri,
