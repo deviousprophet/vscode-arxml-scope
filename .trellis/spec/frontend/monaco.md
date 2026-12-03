@@ -53,6 +53,10 @@ two **independently shaped** documents plus `leftLineKeys`/`rightLineKeys`:
   the other model; the missing side is Monaco's native diagonal view zone, not a numbered
   placeholder line.
 - Module gaps, annotations, braces, cells and field spans are emitted per side.
+- A blank line anchors every sibling-container boundary on both sides. It is unchanged, so
+  Monaco's line diff cannot group one container's closing brace with the next container's
+  header; a changed descendant stays a one-row hunk and a removed block stops at its own
+  closing brace. Modules already have the same gap.
 - Both diff models end with the same one trailing newline as the editor. Sticky scroll
   converts a folding end to `end + 1`; without it the outermost diff scope is invalid and
   every sticky candidate is dropped. The extra blank line is unchanged on both sides.
