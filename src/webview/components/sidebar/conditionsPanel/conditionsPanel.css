@@ -62,6 +62,7 @@
 .condition-actions {
 	display: flex;
 	align-items: center;
+	justify-content: flex-end;
 	gap: 4px;
 	flex: 0 0 100px;
 	min-width: 0;
@@ -77,6 +78,17 @@
 }
 .condition-value {
 	flex: 0 1 18ch;
+}
+/* One stable value column: a committed value or the unknown badge, never both. */
+.condition-value-slot {
+	display: flex;
+	align-items: center;
+	flex: 0 1 18ch;
+	min-width: 0;
+	height: 20px;
+}
+.condition-value-slot .condition-value-text {
+	flex: 1 1 auto;
 }
 .condition-name-text,
 .condition-value-text {

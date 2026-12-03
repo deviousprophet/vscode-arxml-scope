@@ -635,7 +635,7 @@ function lineClassName(line: SyntheticLine): string {
 
 function appendDisabledDecorations(decorations: monaco.editor.IModelDeltaDecoration[]): void {
 	for (const row of rows) {
-		const decoration = row.disabled ? wholeLineDecoration(lineOf(row.id), 'arxml-disabled') : undefined;
+		const decoration = row.disabled ? disabledLineDecoration(lineOf(row.id)) : undefined;
 		if (decoration !== undefined) {
 			decorations.push(decoration);
 		}
@@ -657,6 +657,23 @@ function wholeLineStyle(line: number, className: string, zIndex = 1): monaco.edi
 	return {
 		range: new monaco.Range(line, 1, line, 1),
 		options: { isWholeLine: true, className, zIndex }
+	};
+}
+
+/**
+ * Dim the row's text, not the empty whole-line overlay. Monaco renders a
+ * `className` whole-line decoration on a `.cdr` sibling under `.view-overlays`,
+ * so styling that element has no visible effect. `inlineClassName` lands on the
+ * line's text spans, which is where the disabled opacity belongs.
+ */
+function disabledLineDecoration(line: number | undefined): monaco.editor.IModelDeltaDecoration | undefined {
+	if (line === undefined) {
+		return undefined;
+	}
+	const endColumn = Math.max(1, editor?.getModel()?.getLineMaxColumn(line) ?? 1);
+	return {
+		range: new monaco.Range(line, 1, line, endColumn),
+		options: { inlineClassName: 'arxml-disabled', zIndex: 2 }
 	};
 }
 

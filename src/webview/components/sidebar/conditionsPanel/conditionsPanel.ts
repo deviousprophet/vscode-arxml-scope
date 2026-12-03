@@ -146,7 +146,7 @@ function renderConditionRow(row: any): void {
 		appendConditionEdit(row, value, name);
 		return;
 	}
-	appendConditionValueText(row, value);
+	appendConditionValue(row, value);
 	appendConditionViewActions(row, name, auto);
 	updateConditionRowState(row);
 }
@@ -222,18 +222,30 @@ function appendConditionEdit(row: HTMLElement, value: string, name: string): voi
 	row.appendChild(actions);
 }
 
-function appendConditionValueText(row: HTMLElement, value: string): void {
-	if (value.trim() === '') {
-		return;
+function appendConditionValue(row: HTMLElement, value: string): void {
+	const slot = document.createElement('span');
+	slot.className = 'condition-value-slot';
+	if (value.trim() !== '') {
+		const valueText = document.createElement('span');
+		valueText.className = 'condition-value-text';
+		valueText.textContent = value;
+		valueText.title = 'Value: ' + value;
+		if (isConditionLiteral(value)) {
+			valueText.dataset.valueKind = 'boolean';
+		}
+		slot.appendChild(valueText);
 	}
-	const valueText = document.createElement('span');
-	valueText.className = 'condition-value-text';
-	valueText.textContent = value;
-	valueText.title = 'Value: ' + value;
-	if (isConditionLiteral(value)) {
-		valueText.dataset.valueKind = 'boolean';
-	}
-	row.appendChild(valueText);
+	slot.appendChild(conditionState());
+	row.appendChild(slot);
+}
+
+/** The empty-value badge lives in the same column as a committed value. */
+function conditionState(): HTMLSpanElement {
+	const state = document.createElement('span');
+	state.className = 'condition-state';
+	state.textContent = 'unknown';
+	state.title = 'No value yet: conditions using this constant stay unknown';
+	return state;
 }
 
 /** A boolean system-constant value reads in the condition literal colour. */
@@ -244,11 +256,6 @@ function isConditionLiteral(value: string): boolean {
 function appendConditionViewActions(row: HTMLElement, name: string, auto: boolean): void {
 	const actions = document.createElement('div');
 	actions.className = 'condition-actions';
-	const state = document.createElement('span');
-	state.className = 'condition-state';
-	state.textContent = 'unknown';
-	state.title = 'No value yet: conditions using this constant stay unknown';
-	actions.appendChild(state);
 	actions.appendChild(
 		conditionIconButton(
 			'condition-edit',
