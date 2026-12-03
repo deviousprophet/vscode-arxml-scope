@@ -8,7 +8,7 @@
  */
 import type { EcucRow } from '../../core/ecuc/renderRows';
 import type { EditorDocumentHeader } from '../../webviewProtocol';
-import type { DiffCell, DiffDocument, DiffRow } from '../../core/diff/diffModel';
+import { diffCellValue, type DiffCell, type DiffDocument, type DiffRow } from '../../core/diff/diffModel';
 import { flattenRows, type FlatRow } from '../render/treeQuery';
 
 export type SyntheticLineKind =
@@ -547,7 +547,7 @@ function appendCellLabel(line: DiffLineText, cell: DiffCell): void {
 }
 
 function appendCellValue(line: DiffLineText, cell: DiffCell): void {
-	const value = cellValue(cell);
+	const value = diffCellValue(cell);
 	if (!showsCellValue(cell, value)) {
 		return;
 	}
@@ -556,13 +556,6 @@ function appendCellValue(line: DiffLineText, cell: DiffCell): void {
 	const valueStart = line.text.length + 1;
 	line.text += shown;
 	line.searchSpans.push({ field: 'value', startColumn: valueStart, endColumn: line.text.length + 1 });
-}
-
-function cellValue(cell: DiffCell): string | undefined {
-	if (cell.shownValue !== undefined) {
-		return cell.shownValue;
-	}
-	return cell.kind === 'reference' ? cell.target : cell.value;
 }
 
 function showsCellValue(cell: DiffCell, value: string | undefined): value is string {

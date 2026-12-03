@@ -195,6 +195,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	private readonly stableUntil = new Map<string, number>();
 	/** The engine-owned index; `index` above stays the fallback until B3 parity. */
 	private readonly engineWorkspace?: EngineWorkspace;
+	private fallbackWarningLogged = false;
 
 	constructor(
 		private readonly reader: (uri: vscode.Uri, maxBytes: number) => Promise<FileIndex | undefined> = readFileIndex,
@@ -331,9 +332,13 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		}
 		try {
 			return await run(this.engineWorkspace);
-		} catch {
+		} catch (error) {
 			// The engine may be restarting or lack the op; the local index is the
-			// declared fallback until B3 proves parity.
+			// declared fallback until the parity gate retires it.
+			if (!this.fallbackWarningLogged) {
+				this.fallbackWarningLogged = true;
+				console.warn('[arxml] engine workspace unavailable; using the in-process index', error);
+			}
 			return fallback();
 		}
 	}

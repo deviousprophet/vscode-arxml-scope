@@ -11,15 +11,17 @@ Rust crate layout live in [`rust/README.md`](../../rust/README.md); the host ses
 - The same engine is reusable for a language server and a CLI.
 - The host stays glue and rendering.
 
-There is no TypeScript fallback for the core and no engine setting. Activation fails when the
+There is no TypeScript fallback for the document core and no engine setting. Activation fails when the
 engine is missing, unsupported or speaks another protocol. (A panel that cannot open an engine handle
 can stay on the host-side TypeScript row path for that session; that is a degraded panel, not a second
-core.)
+core.) The workspace index is the transitional exception: the in-process index remains the parity
+oracle and fallback until `npm run parity:index` retires it.
 
 ## Lifecycle
 
 1. Activation starts one process and completes a `hello` handshake.
-2. The supervisor tracks every open document with its URI, text and row options.
+2. The supervisor tracks every open document with its URI, change count and row options;
+   the document text is re-read from VS Code on demand instead of being retained.
 3. If the process exits, in-flight requests reject and the supervisor spawns a new
    process with bounded backoff.
 4. Live documents are reopened with their last text; host document ids stay stable.
@@ -45,6 +47,25 @@ The engine owns find: `doc.search` and `diff.search` apply case-sensitive,
 whole-word and regex options over the visible row fields, and `doc.replace` returns
 validated plans for parameter values and container short names. The page's find bridge
 only maps those matches and draws Monaco's highlight marks.
+
+## Source replay cost
+The supervisor no longer retains a full copy of every open document. It keeps the
+change count and re-reads `TextDocument.getText()` when the engine needs the text
+(reopen, restart, full resync). On a representative large document (about 26 MiB),
+retained supervisor text dropped from about 16 MiB to about 4 MiB, and applying one
+edit dropped from about 0.23 ms to about 0.006 ms because the text is no longer
+rebuilt on every keystroke.
+
+## Value grammar
+Scalar validation uses one grammar for the TypeScript validator and the Rust port:
+
+- Boolean is exactly `true` or `false`.
+- Untyped numeric values accept `boolean | signed decimal | unsigned hex | decimal fraction`.
+- Typed integer parameters additionally accept binary and negative hex literals.
+
+The canonical cases live in `src/test/fixtures/valueGrammar.json`; both the
+TypeScript and Rust test suites read the same table, so a grammar change fails on
+whichever side drifts.
 
 ## Limits
 

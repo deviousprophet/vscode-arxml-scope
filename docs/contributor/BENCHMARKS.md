@@ -60,8 +60,9 @@ The small case measured 32.6 ms build, 3.15 MiB retained and 10.0 ms per save.
 The large build and retained numbers miss the release targets from the feature
 plan. The parse dominates the build (2.0 s of 2.2 s), and the workspace keeps
 the `FileIndex` values plus cloned path-lookup entries for every element. This
-release still records the numbers rather than changing index behaviour in B4;
-treat the gap as a release blocker for the index gate.
+release records the numbers rather than changing index behaviour in B4; the
+in-process index remains the declared fallback, and closing this gap is required
+before that fallback can be removed.
 
 ## Native memory in engine status
 

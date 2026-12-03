@@ -5,13 +5,11 @@
  * path so the mapping is testable without a Git checkout.
  */
 
-import * as path from 'path';
-
 /** The virtual scheme that serves a file as it exists at a Git revision. */
 export const GIT_REVISION_SCHEME = 'arxml-git';
 
 /** A repository-relative path, always with forward slashes. */
-function normalizeRepoPath(filePath: string): string {
+export function normalizeRepoPath(filePath: string): string {
 	return filePath.replace(/\\/g, '/').replace(/^\/+/, '');
 }
 
@@ -42,23 +40,4 @@ export function parseGitRevisionQuery(query: string): { repo: string; ref: strin
 /** The pane label for the Git side: `ref:path`. */
 export function gitRevisionLabel(displayRef: string, relativePath: string): string {
 	return `${displayRef}:${normalizeRepoPath(relativePath)}`;
-}
-
-/**
- * The path relative to `repoRoot`, or `undefined` when `filePath` is outside the
- * repository (including the repository root itself, which is never a file).
- */
-function isOutsideRepository(relative: string): boolean {
-	if (relative === '' || relative === '..') {
-		return true;
-	}
-	if (relative.startsWith(`..${path.sep}`)) {
-		return true;
-	}
-	return path.isAbsolute(relative);
-}
-
-export function repoRelativePath(repoRoot: string, filePath: string): string | undefined {
-	const relative = path.relative(repoRoot, filePath);
-	return isOutsideRepository(relative) ? undefined : normalizeRepoPath(relative);
 }

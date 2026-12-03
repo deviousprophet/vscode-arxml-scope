@@ -580,13 +580,12 @@ async function pickOpenablePair(pairs: readonly FolderPair[]): Promise<FolderPai
 		void vscode.window.showInformationMessage('No .arxml files were found in either folder.');
 		return undefined;
 	}
+	const summary = `${counts.changed} changed, ${counts.added} added, ${counts.removed} removed, ${counts.unchanged} unchanged.`;
 	const openable = openablePairs(pairs);
 	if (openable.length === 0) {
-		const summary = `${counts.changed} changed, ${counts.added} added, ${counts.removed} removed, ${counts.unchanged} unchanged.`;
 		void vscode.window.showInformationMessage(`${summary} No pair has both files to open.`);
 		return undefined;
 	}
-	const summary = `${counts.changed} changed, ${counts.added} added, ${counts.removed} removed, ${counts.unchanged} unchanged.`;
 	const picked = await vscode.window.showQuickPick(
 		openable.map((pair) => ({ label: pair.relativePath, description: pair.status })),
 		{ placeHolder: summary }

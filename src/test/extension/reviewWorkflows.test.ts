@@ -11,11 +11,10 @@ import {
 	gitRevisionLabel,
 	gitRevisionPath,
 	gitRevisionQuery,
-	parseGitRevisionQuery,
-	repoRelativePath
+	parseGitRevisionQuery
 } from '../../core/diff/gitRevision';
 import type { DiffCell, DiffDocument, DiffRow } from '../../core/diff/diffModel';
-import { gitRevisionUri } from '../../host/gitRevision';
+import { gitRevisionUri, repoRelativePath } from '../../host/gitRevision';
 
 function cell(label: string, shownValue: string): DiffCell {
 	return {

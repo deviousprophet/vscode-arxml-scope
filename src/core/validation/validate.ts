@@ -339,7 +339,7 @@ function duplicateKind(
 	crossFile: boolean,
 	duplicateContext: DuplicateContext
 ): DuplicateKind {
-	if (sorted.length < 2 || isVariantAlternative(sorted)) {
+	if (sorted.length < 2) {
 		return 'hidden';
 	}
 	if (countFiles(sorted) <= 1) {
@@ -484,10 +484,7 @@ function sharedByFiles(group: readonly IndexElement[], files: ReadonlySet<string
 	return new Set(group.filter((element) => files.has(element.file)).map((element) => element.file)).size;
 }
 /** Identical copies that are mutually exclusive variants are alternatives. */
-function isVariantAlternative(sorted: readonly IndexElement[]): boolean {
-	const guards = new Set(sorted.map((element) => element.effectiveSyscond ?? ''));
-	return sorted.length > 1 && guards.size === sorted.length && !guards.has('');
-}
+
 
 function countFiles(sorted: readonly IndexElement[]): number {
 	return new Set(sorted.map((element) => element.file)).size;

@@ -4,7 +4,7 @@
  * caller owns the save dialog; this module only produces text.
  */
 
-import { compareTitle } from './diffModel';
+import { compareTitle, diffCellValue } from './diffModel';
 import type { DiffCell, DiffDocument, DiffRow, DiffSummary } from './diffModel';
 
 interface ExportCell {
@@ -44,7 +44,7 @@ function changedDiffRows(document: DiffDocument): DiffRow[] {
 
 /** The text a row shows for one side; the same precedence the page uses. */
 function cellValue(cell: DiffCell): string {
-	return cell.shownValue ?? cell.target ?? cell.label;
+	return diffCellValue(cell) ?? cell.label;
 }
 
 function exportCell(cell: DiffCell | undefined): ExportCell | null {

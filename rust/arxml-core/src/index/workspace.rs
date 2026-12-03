@@ -198,7 +198,6 @@ pub struct WorkspaceIndex {
     elements: Option<PathLookup<IndexElement>>,
     definitions: Option<PathLookup<IndexDefinition>>,
     lookups_valid: bool,
-    lookups_healthy: bool,
     /// Bumped on every mutation so a cached reverse map can never outlive a change.
     generation: u64,
     references_by_target: Option<HashMap<String, Vec<IndexReference>>>,
@@ -221,7 +220,6 @@ impl WorkspaceIndex {
             elements: None,
             definitions: None,
             lookups_valid: false,
-            lookups_healthy: true,
             generation: 0,
             references_by_target: None,
             references_at: None,
@@ -489,15 +487,8 @@ impl WorkspaceIndex {
     /// The reverse map is current only while it matches the live lookups and generation.
     fn reference_map_current(&self) -> bool {
         self.references_by_target.is_some()
-            && self.lookups_live()
+            && self.lookups_ready()
             && self.references_at == Some(self.generation)
-    }
-
-    fn lookups_live(&self) -> bool {
-        self.lookups_valid
-            && self.lookups_healthy
-            && self.elements.is_some()
-            && self.definitions.is_some()
     }
 
     /// Drops the old references before an incremental replacement, using the
@@ -579,10 +570,6 @@ impl WorkspaceIndex {
 
     /// Applies one file delta to the live maps, or resets them after a failed build.
     fn apply_lookup_delta(&mut self, previous: Option<&FileIndex>, next: Option<&FileIndex>) {
-        if !self.lookups_healthy {
-            self.invalidate_lookups();
-            return;
-        }
         if !self.lookups_ready() {
             return;
         }
@@ -632,12 +619,11 @@ impl WorkspaceIndex {
         self.elements = None;
         self.definitions = None;
         self.lookups_valid = false;
-        self.lookups_healthy = true;
         self.invalidate_reference_map();
     }
 
     fn ensure_lookups(&mut self) {
-        if self.lookups_valid && self.elements.is_some() && self.definitions.is_some() {
+        if self.lookups_ready() {
             return;
         }
         self.build_lookups();

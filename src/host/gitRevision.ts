@@ -14,8 +14,8 @@ import {
 	gitRevisionLabel,
 	gitRevisionPath,
 	gitRevisionQuery,
-	parseGitRevisionQuery,
-	repoRelativePath
+	normalizeRepoPath,
+	parseGitRevisionQuery
 } from '../core/diff/gitRevision';
 
 const execFileAsync = promisify(execFile);
@@ -80,6 +80,22 @@ async function git(repoRoot: string, args: readonly string[]): Promise<string> {
 		windowsHide: true
 	});
 	return stdout;
+}
+
+function isOutsideRepository(relative: string): boolean {
+	if (relative === '' || relative === '..') {
+		return true;
+	}
+	if (relative.startsWith(`..${path.sep}`)) {
+		return true;
+	}
+	return path.isAbsolute(relative);
+}
+
+/** The path relative to `repoRoot`, or `undefined` when it is outside it. */
+export function repoRelativePath(repoRoot: string, filePath: string): string | undefined {
+	const relative = path.relative(repoRoot, filePath);
+	return isOutsideRepository(relative) ? undefined : normalizeRepoPath(relative);
 }
 
 function isParentReference(normalized: string): boolean {
