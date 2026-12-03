@@ -56,6 +56,9 @@ stays available.
   `npm run parity:index`, `npm run benchmark:index`.
 - [ ] Run the capacity harness at 20 MiB, 50 MiB and the larger synthetic sizes and
   attach the numbers.
+- [ ] Preview note: the notice page is a host modal/static page, not a DESIGN.md
+  layout state; it is covered by the extension-host warning test and the static
+  page test instead of the diff/editor preview states.
 - [ ] Commit one concern per commit; no suppression or skipped warning test.
 
 ## Stop conditions

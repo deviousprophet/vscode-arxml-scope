@@ -40,6 +40,10 @@ body[data-view='large-file-notice'] {
 	margin: 0;
 	color: var(--vscode-descriptionForeground);
 }
+body[data-warning='hard'] .large-file-limit {
+	color: var(--vscode-errorForeground);
+	font-weight: 600;
+}
 
 .large-file-actions {
 	display: flex;

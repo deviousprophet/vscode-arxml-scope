@@ -49,22 +49,22 @@
       },
       {
         "command": "vscode-arxml-scope.compareSelected",
-        "title": "Compare Two ARXML Files\u2026",
+        "title": "Compare Two ARXML Files…",
         "category": "ARXML Scope"
       },
       {
         "command": "vscode-arxml-scope.compareWithRevision",
-        "title": "Compare with Git Revision\u2026",
+        "title": "Compare with Git Revision…",
         "category": "ARXML Scope"
       },
       {
         "command": "vscode-arxml-scope.exportDiff",
-        "title": "Export Diff\u2026",
+        "title": "Export Diff…",
         "category": "ARXML Scope"
       },
       {
         "command": "vscode-arxml-scope.compareFolders",
-        "title": "Compare Two Folders\u2026",
+        "title": "Compare Two Folders…",
         "category": "ARXML Scope"
       },
       {
@@ -199,7 +199,7 @@
           "type": "number",
           "default": 20,
           "minimum": 1,
-          "description": "Warn before opening one ECUC Values file above this size, in MiB. The warning offers Open Anyway and Open in Text Editor; it never blocks the editor and never changes indexing or validation, which keep their own limits. VS Code cannot synchronize text documents above 50 MB to extensions, so 50 is the effective ceiling.",
+          "description": "Advanced: warn before opening one ECUC Values file at or above this size, in MiB. The warning offers Open Anyway and Open in Text Editor; it never blocks the editor and never changes indexing or validation, which keep their own limits. Large files can exhaust extension-host or engine memory. VS Code cannot synchronize text documents above 50 MB to extensions, so 50 is the effective ceiling.",
           "maximum": 50
         },
         "arxmlScope.index.enabled": {

@@ -240,41 +240,41 @@ export class DiffPanel {
 		left: vscode.TextDocument,
 		right: vscode.TextDocument
 	): Promise<boolean> {
-	const sizeWarning = diffDecisionFor(
-		Buffer.byteLength(left.getText(), 'utf8'),
-		Buffer.byteLength(right.getText(), 'utf8')
-	);
-	if (!sizeWarning.warning) {
-		return true;
+		const sizeWarning = diffDecisionFor(
+			Buffer.byteLength(left.getText(), 'utf8'),
+			Buffer.byteLength(right.getText(), 'utf8')
+		);
+		if (!sizeWarning.warning) {
+			return true;
+		}
+		const choice = await vscode.window.showWarningMessage(
+			sizeWarning.message,
+			{
+				modal: true,
+				detail:
+					'Open Anyway continues with the semantic diff. Nothing else opens automatically; validation and indexing keep their own limits.'
+			},
+			'Open Anyway',
+			'Cancel'
+		);
+		return choice === 'Open Anyway';
 	}
-	const choice = await vscode.window.showWarningMessage(
-		sizeWarning.message,
-		{
-			modal: true,
-			detail:
-				'Open Anyway continues with the semantic diff. Nothing else opens automatically; validation and indexing keep their own limits.'
-		},
-		'Open Anyway',
-		'Cancel'
-	);
-	return choice === 'Open Anyway';
-}
 
 	private static async readDiffSides(
 		leftUri: vscode.Uri,
 		rightUri: vscode.Uri
 	): Promise<{ left: vscode.TextDocument; right: vscode.TextDocument } | undefined> {
-	const sides = await readBoth(leftUri, rightUri);
-	if (sides === undefined) {
-		return undefined;
+		const sides = await readBoth(leftUri, rightUri);
+		if (sides === undefined) {
+			return undefined;
+		}
+		const reason = firstGateReason(sides.left, leftUri, sides.right, rightUri);
+		if (reason) {
+			void vscode.window.showWarningMessage(reason);
+			return undefined;
+		}
+		return sides;
 	}
-	const reason = firstGateReason(sides.left, leftUri, sides.right, rightUri);
-	if (reason) {
-		void vscode.window.showWarningMessage(reason);
-		return undefined;
-	}
-	return sides;
-}
 
 	/**
 	 * Reads and validates both sides, then opens the read-only diff panel.

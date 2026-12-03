@@ -41,7 +41,7 @@ import { followReference, nodeIdForRange, revealRangeInTextEditor } from './navi
 import { watchBootPhases, type BootPhases } from './bootWatchdog';
 import type { BootWatchdog } from './bootWatchdog';
 import { editorShell, largeFileNoticeShell } from './webviewShell';
-import { editorMessageType, documentHeader } from '../webviewProtocol';
+import { editorMessageType, documentHeader, isLargeFileNoticeMessage } from '../webviewProtocol';
 import type { EditorWebviewToProvider, LargeFileNoticeContent, MonacoSettings } from '../webviewProtocol';
 import type { ReplaceResult } from '../core/searchModel';
 import type { IndexElement, IndexReference } from '../core/index/indexModel';
@@ -183,29 +183,6 @@ function monacoSettings(): MonacoSettings {
 	};
 }
 
-/** The notice page's action, or nothing for a different message. */
-function isNoticeAction(action: unknown): action is 'open' | 'text' {
-	return action === 'open' || action === 'text';
-}
-
-function noticeAction(message: { type?: unknown; action?: unknown } | null | undefined): 'open' | 'text' | undefined {
-	if (message?.type !== 'largeFileNoticeAction') {
-		return undefined;
-	}
-	return isNoticeAction(message.action) ? message.action : undefined;
-}
-
-function applyNoticeAction(
-	action: 'open' | 'text' | undefined,
-	onOpen: () => void,
-	onText: () => void
-): void {
-	if (action === 'open') {
-		onOpen();
-	} else if (action === 'text') {
-		onText();
-	}
-}
 
 export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	/** Open panels by document, so `selectNode` can reach a panel that already exists. */
@@ -348,6 +325,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			}
 			settled = true;
 			stopNoticeMessages();
+			panel.dispose();
 			void vscode.commands.executeCommand('vscode.openWith', document.uri, 'default');
 		};
 
@@ -358,13 +336,18 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		panel.webview.html = this.noticeHtml(panel.webview);
 
 		messageListener = panel.webview.onDidReceiveMessage((raw: unknown) => {
-			const message = raw as { type?: unknown; action?: unknown } | null | undefined;
-			if (message?.type === 'ready') {
+			if (!isLargeFileNoticeMessage(raw)) {
+				return;
+			}
+			if (raw.type === 'ready') {
 				void panel.webview.postMessage(content);
 				return;
 			}
-			const action = noticeAction(message);
-			applyNoticeAction(action, start, openInTextEditor);
+			if (raw.action === 'open') {
+				start();
+			} else {
+				openInTextEditor();
+			}
 		});
 		panel.onDidDispose(() => {
 			stopNoticeMessages();

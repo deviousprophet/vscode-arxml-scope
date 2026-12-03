@@ -12,7 +12,11 @@ import './styles/tokens.css';
 import './styles/base.css';
 import './largeFileNotice.css';
 import { postToHost } from './vscodeApi';
-import type { LargeFileNoticeContent } from '../webviewProtocol';
+import {
+	isLargeFileNoticeContent,
+	type LargeFileNoticeProviderToWebview,
+	type LargeFileNoticeWebviewToProvider
+} from '../webviewProtocol';
 
 function setText(id: string, value: string): void {
 	const element = document.getElementById(id);
@@ -21,32 +25,7 @@ function setText(id: string, value: string): void {
 	}
 }
 
-function hasNoticeShape(
-	candidate: Partial<LargeFileNoticeContent>
-): candidate is LargeFileNoticeContent {
-	return (
-		candidate.type === 'largeFileNotice' &&
-		typeof candidate.name === 'string' &&
-		typeof candidate.sizeMiB === 'string'
-	);
-}
-
-function hasNoticeLimit(candidate: Partial<LargeFileNoticeContent>): boolean {
-	return (
-		typeof candidate.limitMiB === 'string' &&
-		(candidate.warning === 'large' || candidate.warning === 'hard')
-	);
-}
-
-function isNoticeContent(message: unknown): message is LargeFileNoticeContent {
-	const candidate = message as Partial<LargeFileNoticeContent> | null | undefined;
-	if (!candidate) {
-		return false;
-	}
-	return hasNoticeShape(candidate) && hasNoticeLimit(candidate) && typeof candidate.message === 'string';
-}
-
-export function showNotice(content: LargeFileNoticeContent): void {
+export function showNotice(content: LargeFileNoticeProviderToWebview): void {
 	setText('large-file-name', content.name);
 	setText('large-file-message', content.message);
 	setText('large-file-limit', `ECUC editor warning limit: ${content.limitMiB} MiB`);
@@ -55,17 +34,17 @@ export function showNotice(content: LargeFileNoticeContent): void {
 
 function mount(): void {
 	document.getElementById('large-file-open')?.addEventListener('click', () => {
-		postToHost({ type: 'largeFileNoticeAction', action: 'open' });
+		postToHost({ type: 'largeFileNoticeAction', action: 'open' } satisfies LargeFileNoticeWebviewToProvider);
 	});
 	document.getElementById('large-file-text')?.addEventListener('click', () => {
-		postToHost({ type: 'largeFileNoticeAction', action: 'text' });
+		postToHost({ type: 'largeFileNoticeAction', action: 'text' } satisfies LargeFileNoticeWebviewToProvider);
 	});
 	window.addEventListener('message', (event) => {
-		if (isNoticeContent(event.data)) {
+		if (isLargeFileNoticeContent(event.data)) {
 			showNotice(event.data);
 		}
 	});
-	postToHost({ type: 'ready' });
+	postToHost({ type: 'ready' } satisfies LargeFileNoticeWebviewToProvider);
 }
 
 mount();

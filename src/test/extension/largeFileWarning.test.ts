@@ -13,6 +13,7 @@ import * as vscode from 'vscode';
 import { fixtureText } from '../core/modelTestUtils';
 import { sleep } from './testUtils';
 import { EcucEditorProvider } from '../../host/ecucEditorProvider';
+import { indexSettings } from '../../host/indexService';
 
 const MiB = 1024 * 1024;
 const LIMIT_KEY = 'largeFileLimitMB';
@@ -47,6 +48,7 @@ function stubPanel(): StubPanel {
 			},
 		},
 		reveal: () => undefined,
+		dispose: () => undefined,
 		onDidDispose: () => new vscode.Disposable(() => undefined),
 	};
 	return {
@@ -193,5 +195,21 @@ suite('large-file open warning', () => {
 			assert.match(stub.html(), /id="tree"/, 'Open Anyway always opens the ECUC editor');
 			await stub.send({ type: 'ready' });
 		});
+	});
+
+	test('the warning limit leaves the index and validation limits alone', async () => {
+		const indexBefore = indexSettings();
+		const validation = vscode.workspace.getConfiguration('arxmlScope.validation');
+		const enabledBefore = validation.get('enabled');
+		const crossFileBefore = validation.get('crossFileRules');
+		const ecuc = vscode.workspace.getConfiguration('arxmlScope.ecuc');
+		try {
+			await ecuc.update(LIMIT_KEY, 1, vscode.ConfigurationTarget.Workspace);
+			assert.deepStrictEqual(indexSettings(), indexBefore, 'the index limit is unchanged');
+			assert.strictEqual(validation.get('enabled'), enabledBefore, 'validation stays enabled');
+			assert.strictEqual(validation.get('crossFileRules'), crossFileBefore, 'cross-file rules are unchanged');
+		} finally {
+			await ecuc.update(LIMIT_KEY, undefined, vscode.ConfigurationTarget.Workspace);
+		}
 	});
 });

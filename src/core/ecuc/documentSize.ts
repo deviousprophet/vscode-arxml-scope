@@ -72,12 +72,11 @@ export function editorLimitMB(value: number | undefined): number {
 }
 
 /**
- * The hard warning limit. A user limit above the standard hard limit scales it
- * to twice the soft limit, so raising the soft limit never makes the hard tier
- * lower than the soft one.
+ * The hard warning limit is the VS Code text-document sync ceiling. The soft
+ * limit is clamped to the same ceiling, so there is no scaling branch.
  */
-export function hardLimitMB(softLimitMB: number): number {
-	return Math.max(HARD_LARGE_FILE_LIMIT_MB, Math.min(softLimitMB, MAX_LARGE_FILE_LIMIT_MB));
+export function hardLimitMB(_softLimitMB: number): number {
+	return HARD_LARGE_FILE_LIMIT_MB;
 }
 
 export function formatMiB(bytes: number): string {
@@ -97,7 +96,7 @@ export function decisionFor(bytes: number, limits: LargeFileLimits = {}): OpenSi
 	const limitMB = editorLimitMB(limits.limitMB);
 	const hardMB = hardLimitMB(limitMB);
 	const sizeMiB = formatMiB(bytes);
-	if (bytes > hardMB * BYTES_PER_MIB) {
+	if (bytes >= hardMB * BYTES_PER_MIB) {
 		return {
 			warning: 'hard',
 			bytes,
@@ -107,7 +106,7 @@ export function decisionFor(bytes: number, limits: LargeFileLimits = {}): OpenSi
 			message: hardMessage(bytes, hardMB),
 		};
 	}
-	if (bytes > limitMB * BYTES_PER_MIB) {
+	if (bytes >= limitMB * BYTES_PER_MIB) {
 		return {
 			warning: 'large',
 			bytes,
@@ -140,10 +139,9 @@ function diffWarningSide(
 
 export function diffDecisionFor(
 	leftBytes: number,
-	rightBytes: number,
-	limitMB: number = DEFAULT_DIFF_LARGE_FILE_LIMIT_MB
+	rightBytes: number
 ): DiffOpenDecision {
-	const limit = normalizedLimitMB(limitMB, DEFAULT_DIFF_LARGE_FILE_LIMIT_MB);
+	const limit = DEFAULT_DIFF_LARGE_FILE_LIMIT_MB;
 	const limitBytes = limit * BYTES_PER_MIB;
 	const overLeft = leftBytes > limitBytes;
 	const overRight = rightBytes > limitBytes;

@@ -143,6 +143,25 @@ export interface LargeFileNoticeContent {
 	message: string;
 }
 
+/** Host → notice page. */
+export type LargeFileNoticeProviderToWebview = LargeFileNoticeContent;
+
+/** Notice page → host. */
+export type LargeFileNoticeWebviewToProvider =
+	| { type: 'ready' }
+	| { type: 'largeFileNoticeAction'; action: 'open' | 'text' };
+
+/** True for the one payload the notice page accepts. */
+export function isLargeFileNoticeContent(message: unknown): message is LargeFileNoticeContent {
+	return editorMessageType(message) === 'largeFileNotice';
+}
+
+/** True for the two actions the notice page can send. */
+export function isLargeFileNoticeMessage(message: unknown): message is LargeFileNoticeWebviewToProvider {
+	const type = editorMessageType(message);
+	return type === 'ready' || type === 'largeFileNoticeAction';
+}
+
 /** The schema/packages payload for one model. One owner for both host paths. */
 export function documentHeader(model: EcucDocumentModel): EditorDocumentHeader {
 	return {
