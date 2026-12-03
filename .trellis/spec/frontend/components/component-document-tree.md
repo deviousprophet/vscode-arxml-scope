@@ -123,28 +123,12 @@ refresh, click forwarding and the gutter CSS.
 `src/test/webview/components/virtualScroll.test.ts`: content height, visible range, vertical/horizontal
 setters, row scroll-to and one coalesced frame.
 
-`src/test/webview/page/render.test.ts`: selecting a container highlights a descendant sub-container's
-annotation row, clicking an annotation does not change the selection, and node/brace/comment rows carry
-`data-subtree` only inside the selected subtree; header rows are content and the header gap is inert;
-the module gap is one numbered blank row between module groups, with no `data-gap`, extra height, node
-identity, selection, focus, search or number action, and it renumbers after collapse/expand; numbers
-start at 1 and include the header and blank gaps, the selected row
-is active and cleared by a re-scan, the gutter stays fixed under horizontal scroll and follows vertical
-scroll, and clicking a number selects the row while a header/gap number selects nothing. The full
-content width comes from the model (header lines, comments and the module prefix included), not the
-rendered slice.
-
 `src/test/webview/page/diffPage.test.ts`: the header gap is one blank numbered line in both panes when a
 header exists, absent when it does not, and never receives selection or focus; the shared module gap is
 the same virtual row in both panes, numbered on both sides, with no key/status/cell, and absent before
 the first visible module or a module hidden by Show diff/Context; each pane numbers its own
 lines with blank padded/missing sides, hidden runs unnumbered, renumbering after Show diff/Context/swap/
 collapse, the active number and a fixed horizontal gutter; the diff content width includes header lines.
-
-`src/test/webview/page/uxDocumentInteractions.test.ts`: a multi-row copy is one line per row with the
-4-space-per-level indent and no gutter/sidebar text; a partial single-row selection stays native;
-Collapse all anchors to the nearest visible ancestor and Expand all restores the selected row or current
-search match in view.
 
 ## Anti-patterns
 

@@ -115,8 +115,7 @@ export class DiffToolbar {
 
 `src/test/webview/components/toolbar.test.ts`: order, classes, aria-labels, no inline styles, 10 diff
 buttons, 4 dividers, the Collapse/Expand callbacks, the three Document action buttons and the sidebar
-toggle's pressed/title state. `src/test/webview/page/uxDocumentInteractions.test.ts` covers the
-hide/show round trip, reload persistence and the restored previous tab.
+toggle's pressed/title state.
 
 ## Anti-patterns
 

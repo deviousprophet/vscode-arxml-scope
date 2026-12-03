@@ -1,7 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
   "entry": [
-    "src/webview/editorViewer.ts",
     "src/webview/editorMonaco.ts",
     "src/webview/diffMonaco.ts",
     "src/webview/monaco/worker.ts",

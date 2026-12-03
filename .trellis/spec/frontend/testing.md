@@ -129,17 +129,16 @@ the post-processed file and the exact command in the task research, and keep the
 state described there. The capture is evidence for the look; it is never a product fixture and is
 not read by the renderer.
 
-## Document view tests drive the page's own helpers
+## Editor page tests exercise the single renderer
 
-Document markup/CSS tests are string assertions (the Document-only shell, layout/geometry, token
-selectors, fallbacks, no Tree/copy code, the display line-number gutter), but the view/details behaviour
-must drive the
-page's own `subtreeRowIds`, `guidesFor`, `reconcileRowState` and `detailsValueInput` from their
-modules against jsdom elements — not a host-side twin.
+The Monaco editor page is the only product renderer. `bootOrder.test.ts` and `editorDisabled.test.ts`
+assert the page entry contract, and jsdom component tests under `src/test/webview/components/` drive
+mounted controls through their public callbacks. The retired DOM page's helper-level jsdom suite was
+removed with the retired renderer; do not reintroduce a second page harness.
 Condition/annotation presentation tests are value-first: `syscond.test.ts` asserts the `values` map for
 known, missing, tail-resolved and malformed expressions; `renderRows.test.ts` asserts `conditionTooltip`
 (multi-line, quoted strings, `(not set)`, no `true`/`false`) and that annotations become `comments`;
-`treeQuery.test.ts`/`virtualPage.test.ts` assert comment display rows sit above their node and never
+`treeQuery.test.ts` asserts comment display rows sit above their node and never
 enter the selectable id list; `uxDocument.test.ts` asserts the token split, token CSS, bounded chip and
 wrapped `.condition-code`. Do not test these by re-implementing the evaluator or tokenizer in the test.
 

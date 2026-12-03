@@ -11,7 +11,7 @@ and match index.
 The Monaco editor and diff pages do **not** use this component; they use Monaco's native
 `.find-widget` and patch its search methods to the Rust engine (see
 [`editor-lifecycle.md`](../editor-lifecycle.md#find-and-replace)). The component below remains for
-the legacy DOM renderers and their page tests.
+its component tests only.
 
 ## Layout
 

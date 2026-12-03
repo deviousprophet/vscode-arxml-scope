@@ -11,7 +11,6 @@ import { JSDOM } from 'jsdom';
 import './cssImportHook';
 
 import { editorShell, diffShell } from '../../host/webviewShell';
-import { renderSearchBarHtml } from '../../webview/components/searchBar/searchBar';
 import type { EditorProviderToWebview } from '../../webviewProtocol';
 import type { DiffProviderToWebview } from '../../diffProtocol';
 import { findRanges } from '../../webview/render/searchPattern';
@@ -82,17 +81,9 @@ function boundingWidth(element: any): number {
 	return element.clientWidth || Number(element.dataset?.testRectWidth ?? 100);
 }
 
-/** Install jsdom globals and the VS Code API stub for one page. */
+/** Install jsdom globals and the VS Code API stub for one page shell. */
 export function installDom(kind: 'editor' | 'diff'): InstalledDom {
-	// The Monaco shells use Monaco's own find widget. The legacy DOM pages that
-	// these tests still mount need their custom widget markup, injected here so
-	// production markup stays free of it.
-	const search =
-		kind === 'diff'
-			? renderSearchBarHtml('diff-', 'Find in the diff', false)
-			: renderSearchBarHtml('', 'Find in the ECUC tree', true);
-	const html = shell(kind).replace('</body>', `${search}</body>`);
-	return installMarkup(html);
+	return installMarkup(shell(kind));
 }
 
 /** Install jsdom globals for arbitrary page markup. */

@@ -105,8 +105,8 @@ setters, per-pane horizontal bars and independent offsets, row scroll-to, one co
 content-width growth.
 `src/test/webview/components/diffView.test.ts`: one surface, two panes, fixed title outside, aligned
 divider and per-pane bars.
-`src/test/webview/page/render.test.ts` / `diffPage.test.ts`: the docs/diff content windows follow the
-shared viewport; the diff shows the loading state until the first document.
+`src/test/webview/page/diffPage.test.ts`: the diff content window follows the shared viewport; the diff
+shows the loading state until the first document.
 
 ## Anti-patterns
 
