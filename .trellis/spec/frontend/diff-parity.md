@@ -6,6 +6,8 @@ overview ruler, unchanged widgets, indicators and native body paint come from th
 copy actions are ours. The composed page contract is in [`monaco.md`](./monaco.md); user
 behaviour is in [`docs/user/DIFF.md`](../../../docs/user/DIFF.md), and contributor setup
 links this manifest from [`docs/contributor/DEVELOPMENT.md`](../../../docs/contributor/DEVELOPMENT.md).
+The repeatable procedure for moving the pin, rebasing the patch and rebuilding this
+manifest is [`monaco-upgrade-runbook.md`](./monaco-upgrade-runbook.md).
 
 ## Pinned release
 

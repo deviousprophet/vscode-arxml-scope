@@ -23,6 +23,7 @@
 | [Monaco](./monaco.md) | Synthetic ECUC documents, native find bridge, diff editor ownership, gutter actions, the intentional folding deviation | Filled |
 | [Diff Matching](./diff-matching.md) | Semantic rename pairing: candidate blocking, scores, deterministic budget, fallback, benchmark guards | Filled |
 | [Diff Parity](./diff-parity.md) | Pinned VS Code/Monaco release, upstream hashes, checked-in patch and ARXML adapters | Filled |
+| [Monaco Upgrade Runbook](./monaco-upgrade-runbook.md) | Repeatable pin/version/integrity, patch rebase and rename, hash rebuild, parity tests, preview audit and rollback | Filled |
 | [Preview Audit](./preview-audit.md) | Webview preview execution rules, rendered-geometry invariants and proof boundaries | Filled |
 
 Thinking guides live in [`.trellis/spec/guides/`](../guides/index.md): the
