@@ -1,0 +1,4 @@
+{
+	"$comment": "Intentional differences between the Rust engine index and the TypeScript oracle. The index parity gate (npm run parity:index) fails on any difference that is not listed here. Each id is a stable comparison key; the reason must say why the difference is accepted. Keep this empty unless the difference is reviewed and accepted.",
+	"differences": []
+}

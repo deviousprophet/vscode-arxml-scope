@@ -77,6 +77,14 @@ not keep a second gate table. The agent rules that go with them are:
 - Touch the engine or the protocol: run `engine:smoke`, `rust:test` and `npm test` (the row
   parity suite lives in `src/test/parity`). There is no
   TypeScript core fallback; a panel without an engine handle stays on the host row path only.
+- Touch the engine index or its TypeScript oracle: run `npm run parity:index`. It compares the
+  Rust engine with the TypeScript oracle over the committed golden set for index elements,
+  definitions, copy-aware resolution, the reverse map and navigation. An unrecorded difference
+  fails the gate; a reviewed exception goes in
+  [`src/test/parity/intentional-differences.json`](../../src/test/parity/intentional-differences.json)
+  with a reason, and the Rust golden tests read the same file. The TypeScript index
+  (`src/core/index`) may only be removed after this gate passes on the golden set; it is not
+  removed in 0.15.0.
 - A docs-only change does not run the product suites. It must resolve every relative link, keep
   UTF-8 without replacement characters and leave the tree clean under `git diff --check`; run the
   design lint only when `DESIGN.md` changed.

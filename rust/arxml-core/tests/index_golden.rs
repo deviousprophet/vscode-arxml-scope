@@ -7,18 +7,34 @@
 
 use arxml_core::index::{build_file_index, build_file_index_chunked, FileIndex};
 
+#[path = "support/parity.rs"]
+mod parity;
+
 const VALUES: &str = include_str!("../../../src/test/fixtures/index/values.arxml");
 const MODULE_DEF: &str = include_str!("../../../src/test/fixtures/index/module-def.arxml");
 const SUFFIXES: &str = include_str!("../../../src/test/fixtures/suffixes.arxml");
 const CDATA: &str = include_str!("../../../src/test/fixtures/editing/cdata.arxml");
 const CRLF: &str = include_str!("../../../src/test/fixtures/editing/crlf.arxml");
 
-const CASES: &[(&str, &str, &str)] = &[
-    ("values", "file:///values.arxml", VALUES),
-    ("module-def", "file:///module-def.arxml", MODULE_DEF),
-    ("suffixes", "file:///suffixes.arxml", SUFFIXES),
-    ("cdata", "file:///editing/cdata.arxml", CDATA),
-    ("crlf", "file:///editing/crlf.arxml", CRLF),
+/// `(golden name, parity id, uri, text)`. The id matches the TypeScript comparison
+/// in `src/test/parity/indexGolden.test.ts`: fixture path below
+/// `src/test/fixtures` without the `.arxml` suffix.
+const CASES: &[(&str, &str, &str, &str)] = &[
+    ("values", "index/values", "file:///values.arxml", VALUES),
+    (
+        "module-def",
+        "index/module-def",
+        "file:///module-def.arxml",
+        MODULE_DEF,
+    ),
+    ("suffixes", "suffixes", "file:///suffixes.arxml", SUFFIXES),
+    (
+        "cdata",
+        "editing/cdata",
+        "file:///editing/cdata.arxml",
+        CDATA,
+    ),
+    ("crlf", "editing/crlf", "file:///editing/crlf.arxml", CRLF),
 ];
 
 fn golden(name: &str) -> serde_json::Value {
@@ -74,26 +90,30 @@ fn first_difference(
     }
 }
 
-fn assert_golden(name: &str, uri: &str, text: &str) -> FileIndex {
+fn assert_golden(name: &str, id: &str, uri: &str, text: &str) -> FileIndex {
     let actual = build_file_index(uri, text);
     let actual_value = serde_json::to_value(&actual).expect("index JSON");
     let expected = golden(name);
     if let Some(difference) = first_difference(&actual_value, &expected, name) {
-        panic!("{name} differs from TypeScript: {difference}");
+        let id = format!("index:{id}");
+        assert!(
+            parity::is_recorded(&id),
+            "unrecorded index parity difference at {id}: {difference}; if intentional, add it to src/test/parity/intentional-differences.json"
+        );
     }
     actual
 }
 
 #[test]
 fn matches_the_typescript_builder() {
-    for (name, uri, text) in CASES {
-        assert_golden(name, uri, text);
+    for (name, id, uri, text) in CASES {
+        assert_golden(name, id, uri, text);
     }
 }
 
 #[test]
 fn chunked_and_whole_inputs_build_the_same_index() {
-    for (name, uri, text) in CASES {
+    for (name, _, uri, text) in CASES {
         let whole = build_file_index(uri, text);
         for size in 1..=64 {
             let mut chunks = Vec::new();
