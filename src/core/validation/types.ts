@@ -50,7 +50,7 @@ const DIAGNOSTIC_RULES: readonly DiagnosticRule[] = [
 export const DEFAULT_SEVERITIES: SeveritySettings = {
 	brokenReference: 'error',
 	destMismatch: 'warning',
-	duplicateShortName: 'error',
+	duplicateShortName: 'warning',
 	valueOutOfRange: 'warning',
 	multiplicity: 'warning',
 	missingDefinition: 'information',

@@ -481,7 +481,7 @@ suite('ECUC validation (core)', () => {
 		);
 	});
 
-	test('a same-file duplicate is reported and conflicting copies are errors', () => {
+	test('a same-file duplicate is reported and conflicting copies warn', () => {
 		const sameFile = CLEAN.replace(
 			'</CONTAINERS>',
 			'<ECUC-CONTAINER-VALUE><SHORT-NAME>Main</SHORT-NAME><DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Synthetic/SampleModuleDef/Main</DEFINITION-REF></ECUC-CONTAINER-VALUE></CONTAINERS>'
@@ -502,7 +502,7 @@ suite('ECUC validation (core)', () => {
 		assert.deepStrictEqual(conflicts.map((diagnostic) => diagnostic.message), [
 			'SHORT-NAME "Main" for /Synthetic/SampleModule/Main has conflicting copies in 2 files.',
 		]);
-		assert.strictEqual(conflicts[0].severity, 'error');
+		assert.strictEqual(conflicts[0].severity, 'warning');
 		assert.ok((conflicts[0].related?.length ?? 0) >= 1);
 
 		assert.deepStrictEqual(
