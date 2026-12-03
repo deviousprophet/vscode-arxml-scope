@@ -5,6 +5,9 @@ node_modules
 *.vsix
 src/test/data/
 rust/target/
+# cargo-fuzz build output (corpus/ is checked in)
+rust/fuzz/target/
+rust/fuzz/coverage/
 dist/native/
 *.node
 
