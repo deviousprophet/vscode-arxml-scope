@@ -1,7 +1,0 @@
-{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Settings narrowing, engine boundary and no-fallback rules for the size policy."}
-{"file": ".trellis/spec/frontend/testing.md", "reason": "Capacity harness, boundary tests and the full gate set."}
-{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "Where the pure size policy belongs versus the host provider."}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Large-file mode and failure-behaviour quality expectations."}
-{"file": "docs/user/ECUC_EDITOR.md", "reason": "Current user-facing behaviour and the text-editor fallback wording."}
-{"file": "docs/contributor/BENCHMARKS.md", "reason": "Existing index and capacity measurements to extend."}
-{"file": "docs/contributor/ENGINE.md", "reason": "Engine open/chunk/row protocol and memory notes."}
