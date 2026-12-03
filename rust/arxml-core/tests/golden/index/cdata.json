@@ -1,0 +1,95 @@
+{
+  "uri": "file:///editing/cdata.arxml",
+  "packages": [
+    "/PkgE"
+  ],
+  "elements": [
+    {
+      "kind": "parameter",
+      "definitionRef": "/PkgE/EditDefs/EditMod/EditCont/Pattern",
+      "definitionDest": "ECUC-STRING-PARAM-DEF",
+      "file": "file:///editing/cdata.arxml",
+      "range": {
+        "start": 972,
+        "end": 1263
+      },
+      "sourcePath": "/PkgE/EditMod/EditCont",
+      "value": "<b>"
+    },
+    {
+      "kind": "parameter",
+      "definitionRef": "/PkgE/EditDefs/EditMod/EditCont/Expr",
+      "definitionDest": "ECUC-STRING-PARAM-DEF",
+      "file": "file:///editing/cdata.arxml",
+      "range": {
+        "start": 1296,
+        "end": 1584
+      },
+      "sourcePath": "/PkgE/EditMod/EditCont",
+      "value": "a&b"
+    },
+    {
+      "kind": "container",
+      "file": "file:///editing/cdata.arxml",
+      "range": {
+        "start": 678,
+        "end": 1680
+      },
+      "path": "/PkgE/EditMod/EditCont",
+      "shortName": "EditCont",
+      "definitionRef": "/PkgE/EditDefs/EditMod/EditCont",
+      "definitionDest": "ECUC-PARAM-CONF-CONTAINER-DEF",
+      "contentHash": 1440088297
+    },
+    {
+      "kind": "module",
+      "file": "file:///editing/cdata.arxml",
+      "range": {
+        "start": 434,
+        "end": 1766
+      },
+      "path": "/PkgE/EditMod",
+      "shortName": "EditMod",
+      "definitionRef": "/PkgE/EditDefs/EditMod",
+      "definitionDest": "ECUC-MODULE-DEF",
+      "contentHash": 1338317372
+    }
+  ],
+  "references": [],
+  "definitions": [],
+  "schemaRelease": "00048",
+  "lineStarts": [
+    0,
+    39,
+    141,
+    314,
+    332,
+    353,
+    395,
+    418,
+    469,
+    522,
+    621,
+    654,
+    701,
+    763,
+    893,
+    940,
+    999,
+    1137,
+    1204,
+    1264,
+    1323,
+    1458,
+    1525,
+    1585,
+    1633,
+    1681,
+    1715,
+    1767,
+    1791,
+    1813,
+    1832,
+    1843
+  ]
+}

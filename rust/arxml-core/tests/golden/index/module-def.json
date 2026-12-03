@@ -1,0 +1,246 @@
+{
+  "uri": "file:///module-def.arxml",
+  "packages": [
+    "/Synthetic"
+  ],
+  "elements": [],
+  "references": [],
+  "definitions": [
+    {
+      "path": "/Synthetic/SampleModuleDef/Main/TimeoutSeconds",
+      "kind": "ECUC-INTEGER-PARAM-DEF",
+      "shortName": "TimeoutSeconds",
+      "file": "file:///module-def.arxml",
+      "range": {
+        "start": 996,
+        "end": 1379
+      },
+      "description": "Timeout in seconds.",
+      "lowerLimit": "0",
+      "upperLimit": "65535",
+      "defaultValue": "30"
+    },
+    {
+      "path": "/Synthetic/SampleModuleDef/Main/SampleRate",
+      "kind": "ECUC-FLOAT-PARAM-DEF",
+      "shortName": "SampleRate",
+      "file": "file:///module-def.arxml",
+      "range": {
+        "start": 1396,
+        "end": 1631
+      },
+      "minValue": "0.5",
+      "maxValue": "100",
+      "defaultValue": "1.5"
+    },
+    {
+      "path": "/Synthetic/SampleModuleDef/Main/Enabled",
+      "kind": "ECUC-BOOLEAN-PARAM-DEF",
+      "shortName": "Enabled",
+      "file": "file:///module-def.arxml",
+      "range": {
+        "start": 1648,
+        "end": 1819
+      },
+      "defaultValue": "true"
+    },
+    {
+      "path": "/Synthetic/SampleModuleDef/Main/Greeting",
+      "kind": "ECUC-STRING-PARAM-DEF",
+      "shortName": "Greeting",
+      "file": "file:///module-def.arxml",
+      "range": {
+        "start": 1836,
+        "end": 2098
+      },
+      "minLength": "1",
+      "maxLength": "32",
+      "defaultValue": "hello"
+    },
+    {
+      "path": "/Synthetic/SampleModuleDef/Main/Mode",
+      "kind": "ECUC-ENUMERATION-PARAM-DEF",
+      "shortName": "Mode",
+      "file": "file:///module-def.arxml",
+      "range": {
+        "start": 2115,
+        "end": 2877
+      },
+      "description": "Operating mode.",
+      "defaultValue": "FAST",
+      "literals": [
+        "FAST",
+        "SLOW"
+      ]
+    },
+    {
+      "path": "/Synthetic/SampleModuleDef/Main/EntryPoint",
+      "kind": "ECUC-FUNCTION-NAME-DEF",
+      "shortName": "EntryPoint",
+      "file": "file:///module-def.arxml",
+      "range": {
+        "start": 2894,
+        "end": 3014
+      }
+    },
+    {
+      "path": "/Synthetic/SampleModuleDef/Main/BufferSymbol",
+      "kind": "ECUC-LINKER-SYMBOL-DEF",
+      "shortName": "BufferSymbol",
+      "file": "file:///module-def.arxml",
+      "range": {
+        "start": 3031,
+        "end": 3153
+      }
+    },
+    {
+      "path": "/Synthetic/SampleModuleDef/Main/PeerRef",
+      "kind": "ECUC-REFERENCE-DEF",
+      "shortName": "PeerRef",
+      "file": "file:///module-def.arxml",
+      "range": {
+        "start": 3225,
+        "end": 3573
+      },
+      "destinationRef": "/Synthetic/Other",
+      "destinationDest": "ECUC-REFERENCE-DEF",
+      "lowerMultiplicity": "0",
+      "upperMultiplicityInfinite": true
+    },
+    {
+      "path": "/Synthetic/SampleModuleDef/Main/PeerIref",
+      "kind": "ECUC-INSTANCE-REFERENCE-DEF",
+      "shortName": "PeerIref",
+      "file": "file:///module-def.arxml",
+      "range": {
+        "start": 3590,
+        "end": 3823
+      },
+      "destinationRef": "/Synthetic/SampleModule",
+      "destinationDest": "ECUC-CONTAINER-VALUE"
+    },
+    {
+      "path": "/Synthetic/SampleModuleDef/Main",
+      "kind": "ECUC-PARAM-CONF-CONTAINER-DEF",
+      "shortName": "Main",
+      "file": "file:///module-def.arxml",
+      "range": {
+        "start": 646,
+        "end": 3896
+      },
+      "description": "Main settings for the synthetic sample.",
+      "lowerMultiplicity": "1",
+      "upperMultiplicity": "1"
+    },
+    {
+      "path": "/Synthetic/SampleModuleDef",
+      "kind": "ECUC-MODULE-DEF",
+      "shortName": "SampleModuleDef",
+      "file": "file:///module-def.arxml",
+      "range": {
+        "start": 329,
+        "end": 3947
+      },
+      "description": "Synthetic module used by the index tests.",
+      "lowerMultiplicity": "0",
+      "upperMultiplicity": "1"
+    }
+  ],
+  "schemaRelease": "00048",
+  "lineStarts": [
+    0,
+    39,
+    87,
+    150,
+    230,
+    246,
+    263,
+    304,
+    321,
+    347,
+    398,
+    415,
+    487,
+    505,
+    558,
+    611,
+    634,
+    678,
+    722,
+    743,
+    817,
+    839,
+    896,
+    953,
+    980,
+    1021,
+    1079,
+    1104,
+    1162,
+    1188,
+    1235,
+    1286,
+    1338,
+    1380,
+    1419,
+    1473,
+    1506,
+    1539,
+    1592,
+    1632,
+    1673,
+    1724,
+    1778,
+    1820,
+    1860,
+    1912,
+    1957,
+    2003,
+    2058,
+    2099,
+    2144,
+    2192,
+    2217,
+    2271,
+    2297,
+    2326,
+    2377,
+    2429,
+    2458,
+    2511,
+    2541,
+    2593,
+    2644,
+    2696,
+    2748,
+    2778,
+    2832,
+    2878,
+    2919,
+    2973,
+    3015,
+    3056,
+    3112,
+    3154,
+    3182,
+    3209,
+    3246,
+    3297,
+    3393,
+    3454,
+    3536,
+    3574,
+    3620,
+    3672,
+    3777,
+    3824,
+    3852,
+    3897,
+    3921,
+    3948,
+    3966,
+    3984,
+    4001,
+    4012
+  ]
+}

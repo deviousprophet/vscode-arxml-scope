@@ -5,7 +5,7 @@ process**. There is no N-API addon and no TypeScript fallback:
 
 - `arxml-core` - the pure domain engine (no Node, no VS Code): ECUC scanner, model,
   node ids, ordering, rows, conditions, edit planning, the semantic diff, word diff,
-  diff patching and the merge copy planner.
+  diff patching, the merge copy planner and the streaming per-file index builder.
 - `arxml-engine` - the stdio process: framing, document handles, chunked upload, row
   streaming, edit plans, copy plans, panic guard.
 - `arxml-cli` - debug probe: `scan`, `rows`, `diff`, `words`, `copy` and the
@@ -22,7 +22,10 @@ npm run engine:smoke        # spawn, handshake, chunked open, rows, plan, diff, 
 ```
 
 Row-store parity is a Mocha suite (`src/test/parity/rowParity.test.ts`) and runs in
-`npm test`; the TypeScript oracle is the same row builder the editor uses.
+`npm test`; the TypeScript oracle is the same row builder the editor uses. Index
+parity (`src/test/parity/indexGolden.test.ts`) compares the engine's `index.file`
+output with `buildFileIndex` over every fixture; `rust/arxml-core/tests/index_golden.rs`
+pins committed TS-generated goldens so the Rust builder is covered without Node.
 
 `npm run engine:build` stages the release binary under `dist/engine/`. The host loads
 it from `enginePath()` in `src/host/engine/engineLoader.ts`; a missing binary, an
@@ -57,6 +60,7 @@ operations that can exceed one frame stream chunks and mark the last with
 | `upload.abort` | drop a partial chunked upload |
 | `doc.node` | one node's model entry |
 | `doc.model` | the document's module tree |
+| `index.file` | build one file's workspace `FileIndex` from the body text |
 | `diff.compute` | stream the semantic diff |
 | `diff.patch` | rows changed by one copy |
 | `diff.search` | occurrences in the last diff's cells |
@@ -97,10 +101,11 @@ untested one.
 ## Status
 
 The scanner, rows, node ids, conditions, edit plans, word diff, semantic diff, diff
-patch and copy planner are in Rust and gated by the Rust suites, the engine smoke
-test, the row-parity suite and the benchmarks. The workspace
-index, validation, text-editor features and the webview renderer are still
-TypeScript; moving them is the rest of the v0.11.0 plan.
+patch, copy planner and the per-file workspace index builder are in Rust and gated by
+the Rust suites, the engine smoke test, the row-parity suite, the index golden suite
+and the benchmarks. The workspace index aggregation/reverse map, validation,
+text-editor features and the webview renderer are still TypeScript; moving them is
+the rest of the v0.11.0 plan.
 
 `npm run benchmark sampleFile` measures a local file named by `ARXML_SCOPE_SAMPLE`
 and reports `skipped` without it, so no private document enters the repository.
