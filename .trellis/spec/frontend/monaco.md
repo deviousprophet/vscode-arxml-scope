@@ -57,6 +57,10 @@ two **independently shaped** documents plus `leftLineKeys`/`rightLineKeys`:
   Monaco's line diff cannot group one container's closing brace with the next container's
   header; a changed descendant stays a one-row hunk and a removed block stops at its own
   closing brace. Modules already have the same gap.
+- A paired container whose two sides disagree about having children is rendered as a block on
+  both sides (`pairedBlock`). The removed/added subtree paint comes from `DiffRow.status`
+  (`arxml-sem-removed`/`arxml-sem-added`); paired unchanged headers get `arxml-sem-context`.
+  Monaco's line alignment alone can pair identical text under different parents.
 - Both diff models end with the same one trailing newline as the editor. Sticky scroll
   converts a folding end to `end + 1`; without it the outermost diff scope is invalid and
   every sticky candidate is dropped. The extra blank line is unchanged on both sides.
