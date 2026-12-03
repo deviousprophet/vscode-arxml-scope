@@ -56,6 +56,13 @@ export interface DefinitionSource {
 	subscribe(listener: () => void): { dispose(): void };
 	resolveTarget?(targetPath: string, targetDest?: string, sourceFile?: string): ElementResolution;
 	referencesFor?(target: IndexElement): IndexReference[];
+	/** Navigation through the engine index; preferred over the synchronous pair above. */
+	resolveTargetAsync?(
+		targetPath: string,
+		targetDest?: string,
+		sourceFile?: string
+	): Promise<ElementResolution>;
+	referencesForAsync?(target: IndexElement): Promise<IndexReference[]>;
 }
 
 /** How long a panel may take to start its script before the host warns. */
@@ -115,7 +122,7 @@ interface PickedReference {
 }
 
 /** A resolved `referencesFor`, or `undefined` when the workspace index is absent. */
-type ReferenceLookup = (target: IndexElement) => IndexReference[];
+type ReferenceLookup = (target: IndexElement) => Promise<IndexReference[]>;
 
 type NavigationMessage = Extract<EditorWebviewToProvider, { type: 'reveal' | 'follow' | 'references' }>;
 
@@ -1020,7 +1027,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		}
 		const reference = entry.node as ReferenceNode;
 		const raw = reference.targetRawPath ?? '';
-		const workspace = this.resolveWorkspaceTarget(document, raw, reference.targetDest);
+		const workspace = await this.resolveWorkspaceTarget(document, raw, reference.targetDest);
 		if (await this.followInWorkspace(document, model, raw, workspace, panel)) {
 			return;
 		}
@@ -1029,12 +1036,16 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	}
 
 	/** The workspace resolution for one target, when the host supplies an index. */
-	private resolveWorkspaceTarget(
+	private async resolveWorkspaceTarget(
 		document: vscode.TextDocument,
 		raw: string,
 		targetDest: string | undefined
-	): ElementResolution | undefined {
-		return this.definitionSource?.resolveTarget?.(raw, targetDest, document.uri.toString());
+	): Promise<ElementResolution | undefined> {
+		const source = this.definitionSource;
+		if (source?.resolveTargetAsync !== undefined) {
+			return source.resolveTargetAsync(raw, targetDest, document.uri.toString());
+		}
+		return source?.resolveTarget?.(raw, targetDest, document.uri.toString());
 	}
 
 	/** True when the workspace resolution owns the outcome, including a refusal notice. */
@@ -1163,7 +1174,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			await this.postStructureNotice(panel, 'The workspace index is unavailable; no cross-file references to list.');
 			return;
 		}
-		const references = lookup(indexedTarget(document, targetEntry));
+		const references = await lookup(indexedTarget(document, targetEntry));
 		const picked = await this.pickReferences(references, targetEntry.label, panel);
 		if (picked === undefined) {
 			return;
@@ -1186,11 +1197,14 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	/** The index's reference lookup bound to its service, or nothing when unavailable. */
 	private referenceLookup(): ReferenceLookup | undefined {
 		const source = this.definitionSource;
-		if (source === undefined || source.referencesFor === undefined) {
+		if (source?.referencesForAsync !== undefined) {
+			return source.referencesForAsync.bind(source);
+		}
+		if (source?.referencesFor === undefined) {
 			return undefined;
 		}
 		const lookup = source.referencesFor.bind(source);
-		return (target) => lookup(target);
+		return async (target) => lookup(target);
 	}
 
 	/** Shows the reference list and opens the chosen range. */
