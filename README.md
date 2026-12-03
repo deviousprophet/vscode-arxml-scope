@@ -16,9 +16,7 @@ semantic diff with an optional two-way copy merge. The custom editor is opt-in: 
 2. Right-click an ECUC-Values file and choose **ARXML Scope → Open with ECUC Editor**, or use *Open With…*.
 3. Select a row to inspect it; edit a parameter value or a container field in **Details** and press
    `Enter`.
-4. Press `Ctrl+F` to find, `Ctrl+H` to replace, and toggle `Aa`, `ab|` or `.*`; use the **Conditions**
-   tab for `SW-SYSCOND` values.
-5. To compare, choose **ARXML Scope → Select as First File to Compare** on one file, then
+4. To compare, choose **ARXML Scope → Select as First File to Compare** on one file, then
    **ARXML Scope → Compare with First File** on the other.
 
 ## Documentation
