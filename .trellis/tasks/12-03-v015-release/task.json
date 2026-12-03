@@ -1,8 +1,8 @@
 {
   "id": "v015-release",
   "name": "v015-release",
-  "title": "v0.15.0 hardening and Rust index release",
-  "description": "One v0.15.0 release combining Track A hardening (A1-A10) and the Track B Rust workspace index/navigation port (B1a-B4). The TypeScript index stays as the fallback until parity soaks; removal is v0.16.0.",
+  "title": "v0.15.0 hardening, Rust index and review workflows",
+  "description": "One v0.15.0 release combining Track A hardening (A1-A10), the Track B Rust index/navigation port (B1a-B4), and the review workflows (Git revision compare, folder compare, export) pulled forward from v0.19.0.",
   "status": "in_progress",
   "dev_type": null,
   "scope": null,
@@ -34,7 +34,8 @@
     "12-03-b2a-definitions-navigation",
     "12-03-b2b-host-engine-navigation",
     "12-03-b3-index-parity",
-    "12-03-b4-index-benchmarks"
+    "12-03-b4-index-benchmarks",
+    "12-03-diff-git-review"
   ],
   "parent": null,
   "relatedFiles": [],

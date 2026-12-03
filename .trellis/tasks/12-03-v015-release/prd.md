@@ -19,6 +19,7 @@ Ship one `0.15.0` release that combines Track A hardening and the Track B Rust w
 | 2 | A2 capacity, A3 crash isolation, A4 supervisor memory | Reliability |
 | 3 | A6 grammar parity, A7 cleanup, A8 Monaco sharing, A9 fuzz, A10 runbook | Parity/cleanup |
 | 4 | B1a index builder, B1b workspace index, B2a definitions/navigation, B2b host IO/watching/navigation, B3 parity:index, B4 benchmarks | Index gate |
+| 5 | diff-git-review: Git revision compare, folder compare, export | Review-workflow gate; pulled forward from v0.19.0 |
 
 A8 packaging targets is a standalone deferred task; it is not part of this release.
 
@@ -31,6 +32,7 @@ A8 packaging targets is a standalone deferred task; it is not part of this relea
 - A9: scheduled fuzz job and triage; A10: runbook beside the parity manifest.
 - A7: one product renderer and a clean `.fallowrc.json`.
 - B3: `parity:index` passes on the golden set and intentional differences are recorded.
+- Git revision compare, folder compare and export pass their focused tests; the existing two-file diff, merge and copy stay unchanged.
 - Editor, diff, definitions, copy-aware resolution and navigation behave unchanged.
 - `npm run check-types`, `npm run lint`, `npm test`, `npm run engine:smoke`, `npm run rust:test`, preview/host proofs and a real multi-file workspace soak pass.
 
@@ -47,6 +49,8 @@ A8 packaging targets is a standalone deferred task; it is not part of this relea
 - B2b: reuse the host watcher or move watching into the engine?
 - B3: exact TypeScript parity or documented intentional differences?
 - Index removal: `0.16.0` after soak, as stated above.
+
+- Review workflows: Git revision compare, folder compare and export (diff-git-review, pulled forward from v0.19.0).
 
 ## Out Of Scope
 
