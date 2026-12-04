@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/testing.md", "reason": "Verify the conformance and regression gates."}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Verify no host-specific type leaks into the core."}
