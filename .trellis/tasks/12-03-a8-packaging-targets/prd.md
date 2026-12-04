@@ -12,8 +12,8 @@ Decide native targets and whether to ship one universal VSIX or per-platform VSI
 
 ## Acceptance Criteria
 
-- [ ] The target list and VSIX strategy are documented.
-- [ ] The release workflow matches the decision.
+- [x] The target list and VSIX strategy are documented.
+- [x] The release workflow matches the decision.
 
 ## Dependencies / Notes
 

@@ -29,6 +29,7 @@ for the audience rules.
 | [Engine](contributor/ENGINE.md) | Contributors/operators | The Rust engine's process model, lifecycle, restart/backoff, status command, support matrix and limits. |
 | [Test plan](contributor/TEST_PLAN.md) | Contributors | The human regression plan: layers, commands, per-area gates, case IDs and known gaps. |
 | [Index benchmarks](contributor/BENCHMARKS.md) | Contributors/operators | Rust index build/query/update commands, fixture, measured numbers and release targets. |
+| [Packaging](contributor/PACKAGING.md) | Contributors/operators | The universal VSIX decision, the four native targets and the release matrix. |
 | [Design system](../DESIGN.md) | Contributors | The webview visual identity and design contract: theme tokens, typography, spacing and component rules; the `design:lint` target. |
 | [Changelog](../CHANGELOG.md) | Everyone | Released changes. |
 | [Root README](../README.md) | Everyone | Installation, quick start and the repository overview. |
