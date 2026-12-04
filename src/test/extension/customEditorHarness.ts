@@ -10,8 +10,33 @@ import { EcucCustomEditorProvider } from '../../host/ecucCustomEditorProvider';
 import { EcucDocument } from '../../host/ecucDocument';
 import { resolveEdit, type ApplyResult, type EcucEditRecord } from '../../host/ecucEdit';
 import { planStructureEdit, type StructureEditRecord } from '../../host/ecucStructureEdit';
+import { LineIndex } from '../../core/text/offsets';
 
 type EditEvent = vscode.CustomDocumentEditEvent<EcucDocument>;
+
+/** UTF-16 offset of a line/character position, clamped into the text. */
+function offsetAt(text: string, position: vscode.Position): number {
+	const starts = new LineIndex(text).starts;
+	const line = Math.max(0, Math.min(position.line, starts.length - 1));
+	const lineStart = starts[line];
+	const next = starts[line + 1] ?? text.length;
+	return Math.min(lineStart + Math.max(0, position.character), lineContentEnd(text, lineStart, next));
+}
+
+function lineContentEnd(text: string, lineStart: number, next: number): number {
+	if (next <= lineStart) {
+		return next;
+	}
+	const last = text.charCodeAt(next - 1);
+	if (last === 10) {
+		return dropCrlfTail(text, lineStart, next - 1);
+	}
+	return last === 13 ? next - 1 : next;
+}
+
+function dropCrlfTail(text: string, lineStart: number, end: number): number {
+	return end > lineStart && text.charCodeAt(end - 1) === 13 ? end - 1 : end;
+}
 
 export class EditorDocument {
 	private provider: EcucCustomEditorProvider | undefined;
@@ -33,10 +58,6 @@ export class EditorDocument {
 		return this.ecuc.version;
 	}
 
-	get lineCount(): number {
-		return this.ecuc.lineCount;
-	}
-
 	/** The buffer text, or one host range of it. */
 	getText(range?: vscode.Range): string {
 		if (range === undefined) {
@@ -46,11 +67,12 @@ export class EditorDocument {
 	}
 
 	positionAt(offset: number): vscode.Position {
-		return this.ecuc.positionAt(offset);
+		const position = new LineIndex(this.ecuc.text).positionAt(offset);
+		return new vscode.Position(position.line, position.character);
 	}
 
 	offsetAt(position: vscode.Position): number {
-		return this.ecuc.offsetAt(position);
+		return offsetAt(this.ecuc.text, position);
 	}
 
 	/** Applies one prepared record to the buffer, with the same refusals as the editor. */

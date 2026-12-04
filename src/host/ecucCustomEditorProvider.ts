@@ -36,6 +36,7 @@ import {
 import type { StructureEditRecord } from './ecucStructureEdit';
 import { EcucDocument, writeEcucBackup, type EcucTextEdit } from './ecucDocument';
 import { detectEncoding } from '../core/text/encoding';
+import type { DetectedEncoding } from '../core/text/encoding';
 import { LineIndex } from '../core/text/offsets';
 import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineQuarantine, EngineRowOptions, EngineRowPatch } from './engine/coreEngine';
 import { isParameterValuePatch } from './engine/coreEngine';
@@ -395,7 +396,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	}
 
 	public async saveCustomDocument(document: EcucDocument, token: vscode.CancellationToken): Promise<void> {
-		await this.writeDocument(document, token);
+		await this.saveCustomDocumentAs(document, document.uri, token);
 	}
 
 	public async saveCustomDocumentAs(
@@ -407,14 +408,8 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			return;
 		}
 		const session = this.sessions.get(document.uri.toString());
-		if (session !== undefined) {
-			await this.flushBeforeSave(session);
-		}
-		const version = document.version;
-		await vscode.workspace.fs.writeFile(destination, document.encode());
-		if (document.version === version) {
-			document.markSaved();
-		}
+		await this.flushSession(session);
+		await writeDocumentBytes(document, destination);
 		if (session !== undefined) {
 			this.postDirty(session);
 		}
@@ -424,18 +419,29 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		if (token.isCancellationRequested) {
 			return;
 		}
-		const bytes = await vscode.workspace.fs.readFile(document.uri);
-		const encoding = detectEncoding(bytes) ?? { label: 'utf-8', bomBytes: 0 };
-		const text = new TextDecoder(encoding.label).decode(bytes.subarray(encoding.bomBytes));
-		document.restore(text, encoding);
+		const disk = await readDiskDocument(document.uri);
+		if (disk === undefined) {
+			return;
+		}
+		document.restore(disk.text, disk.encoding);
 		const session = this.sessions.get(document.uri.toString());
 		if (session !== undefined) {
-			await this.reloadEngineDocument(session);
-			if (session.engineDocId === undefined) {
-				session.rescan();
-			}
-			this.postDirty(session);
+			await this.finishRevert(session);
 		}
+	}
+
+	private async flushSession(session: EditorSession | undefined): Promise<void> {
+		if (session !== undefined) {
+			await this.flushBeforeSave(session);
+		}
+	}
+
+	private async finishRevert(session: EditorSession): Promise<void> {
+		await this.reloadEngineDocument(session);
+		if (session.engineDocId === undefined) {
+			session.rescan();
+		}
+		this.postDirty(session);
 	}
 
 	public async backupCustomDocument(
@@ -588,6 +594,8 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 
 		bootSession = session;
 		this.sessions.set(key, session);
+		this.log(`[document] ${document.contentId}`);
+		disposables.push(document.onDidDispose(() => this.forget(key)));
 		const trackedIndex = this.definitionSource?.trackOpenDocument?.(document.uri, () => document.text);
 		if (trackedIndex !== undefined) {
 			disposables.push(trackedIndex);
@@ -723,29 +731,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 
 	/** Saves the buffer after the page's accepted edits have drained. */
 	private async saveDocument(session: EditorSession): Promise<void> {
-		await this.writeDocument(session.document, undefined);
-	}
-
-	/** Writes the buffer to `uri` (or its own file) and marks it clean. */
-	private async writeDocument(document: EcucDocument, token: vscode.CancellationToken | undefined): Promise<void> {
-		const session = this.sessions.get(document.uri.toString());
-		if (session !== undefined) {
-			await this.flushBeforeSave(session);
-		}
-		if (token?.isCancellationRequested === true) {
-			return;
-		}
-		const version = document.version;
-		await vscode.workspace.fs.writeFile(document.uri, document.encode());
-		if (document.version === version) {
-			document.markSaved();
-		}
-		if (session !== undefined) {
-			if (session.indexStable) {
-				this.noteStableSave?.(document.uri);
-			}
-			this.postDirty(session);
-		}
+		await this.saveCustomDocument(session.document, new vscode.CancellationTokenSource().token);
 	}
 
 	/** Watches the backing file while the panel is open. */
@@ -796,26 +782,31 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	}
 
 	private async checkExternalChange(document: EcucDocument, session: EditorSession): Promise<void> {
-		let bytes: Uint8Array;
-		try {
-			bytes = await vscode.workspace.fs.readFile(document.uri);
-		} catch {
-			return;
-		}
-		const encoding = detectEncoding(bytes) ?? { label: 'utf-8', bomBytes: 0 };
-		const text = new TextDecoder(encoding.label).decode(bytes.subarray(encoding.bomBytes));
-		if (text === document.text) {
+		const disk = await readDiskDocument(document.uri);
+		if (disk === undefined || disk.text === document.text) {
 			return;
 		}
 		if (!document.dirty) {
-			document.restore(text, encoding);
-			await this.reloadEngineDocument(session);
-			if (session.engineDocId === undefined) {
-				session.rescan();
-			}
-			this.postDirty(session);
+			await this.adoptExternalText(document, session, disk);
 			return;
 		}
+		await this.resolveExternalConflict(document, session);
+	}
+
+	private async adoptExternalText(
+		document: EcucDocument,
+		session: EditorSession,
+		disk: { text: string; encoding: DetectedEncoding }
+	): Promise<void> {
+		document.restore(disk.text, disk.encoding);
+		await this.reloadEngineDocument(session);
+		if (session.engineDocId === undefined) {
+			session.rescan();
+		}
+		this.postDirty(session);
+	}
+
+	private async resolveExternalConflict(document: EcucDocument, session: EditorSession): Promise<void> {
 		const name = path.basename(document.uri.fsPath);
 		const choice = await vscode.window.showWarningMessage(
 			`"${name}" changed on disk. Reloading discards your unsaved changes.`,
@@ -1356,17 +1347,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		if (resolution.copies.length <= 1) {
 			return resolution.element;
 		}
-		const items: Array<vscode.QuickPickItem & { copy: IndexElement }> = [];
-		const texts = new Map<string, string>();
-		for (const copy of resolution.copies) {
-			const uri = vscode.Uri.parse(copy.file);
-			const text = await textForLabel(texts, copy.file);
-			const line = text === undefined ? undefined : new LineIndex(text).positionAt(copy.range.start).line + 1;
-			items.push({
-				label: line === undefined ? `${path.basename(uri.fsPath)} (large file)` : `${path.basename(uri.fsPath)}:${line}`,
-				copy,
-			});
-		}
+		const items = await workspaceTargetItems(resolution.copies);
 		const picked = await vscode.window.showQuickPick(items, {
 			placeHolder: `Copies of "${raw}"`,
 		});
@@ -1447,20 +1428,11 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		range: { start: number; end: number },
 		panel?: vscode.WebviewPanel
 	): Promise<void> {
-		let text: string | undefined;
-		try {
-			const bytes = await vscode.workspace.fs.readFile(uri);
-			const encoding = detectEncoding(bytes) ?? { label: 'utf-8', bomBytes: 0 };
-			text = new TextDecoder(encoding.label).decode(bytes.subarray(encoding.bomBytes));
-		} catch {
-			text = undefined;
-		}
-		if (text !== undefined && isEcucValues(text, uri.fsPath)) {
-			const targetId = nodeIdForRange(buildNodeIndex(scanEcucValues(text)), range);
-			if (targetId !== undefined) {
-				await this.selectNode(uri, targetId);
-				return;
-			}
+		const text = await readTextIfReadable(uri);
+		const targetId = text === undefined ? undefined : ecucNodeId(text, uri, range);
+		if (targetId !== undefined) {
+			await this.selectNode(uri, targetId);
+			return;
 		}
 		const targetDocument = await vscode.workspace.openTextDocument(uri);
 		await revealRangeInTextEditor(targetDocument, range, { viewColumn: panel?.viewColumn });
@@ -1983,6 +1955,38 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	}
 }
 
+async function readTextIfReadable(uri: vscode.Uri): Promise<string | undefined> {
+	const disk = await readDiskDocument(uri);
+	return disk?.text;
+}
+
+function ecucNodeId(text: string, uri: vscode.Uri, range: { start: number; end: number }): string | undefined {
+	if (!isEcucValues(text, uri.fsPath)) {
+		return undefined;
+	}
+	return nodeIdForRange(buildNodeIndex(scanEcucValues(text)), range);
+}
+
+async function readDiskDocument(
+	uri: vscode.Uri
+): Promise<{ text: string; encoding: DetectedEncoding } | undefined> {
+	try {
+		const bytes = await vscode.workspace.fs.readFile(uri);
+		const encoding = detectEncoding(bytes) ?? { label: 'utf-8', bomBytes: 0 };
+		return { text: new TextDecoder(encoding.label).decode(bytes.subarray(encoding.bomBytes)), encoding };
+	} catch {
+		return undefined;
+	}
+}
+
+async function writeDocumentBytes(document: EcucDocument, destination: vscode.Uri): Promise<void> {
+	const version = document.version;
+	await vscode.workspace.fs.writeFile(destination, document.encode());
+	if (document.version === version) {
+		document.markSaved();
+	}
+}
+
 function describeError(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
@@ -2101,6 +2105,28 @@ function indexedTarget(document: { uri: vscode.Uri }, entry: NodeEntry & { path:
 	};
 }
 
+async function workspaceTargetItems(
+	copies: readonly IndexElement[]
+): Promise<Array<vscode.QuickPickItem & { copy: IndexElement }>> {
+	const items: Array<vscode.QuickPickItem & { copy: IndexElement }> = [];
+	const texts = new Map<string, string>();
+	for (const copy of copies) {
+		items.push({
+			label: copyLabel(copy.file, copy.range.start, await textForLabel(texts, copy.file)),
+			copy,
+		});
+	}
+	return items;
+}
+
+function copyLabel(file: string, offset: number, text: string | undefined): string {
+	const name = path.basename(vscode.Uri.parse(file).fsPath);
+	if (text === undefined) {
+		return `${name} (large file)`;
+	}
+	return `${name}:${new LineIndex(text).positionAt(offset).line + 1}`;
+}
+
 /** The target text for a reference line label; a read failure still lists the file. */
 async function textForLabel(texts: Map<string, string>, file: string): Promise<string | undefined> {
 	const known = texts.get(file);
@@ -2123,10 +2149,8 @@ function referenceItem(
 	reference: IndexReference,
 	text: string | undefined
 ): vscode.QuickPickItem & { reference: IndexReference } {
-	const name = path.basename(vscode.Uri.parse(reference.file).fsPath);
-	const line = text === undefined ? undefined : new LineIndex(text).positionAt(reference.range.start).line + 1;
 	return {
-		label: line === undefined ? `${name} (large file)` : `${name}:${line}`,
+		label: copyLabel(reference.file, reference.range.start, text),
 		description: reference.definitionRef ?? reference.targetRawPath ?? '',
 		detail: reference.sourcePath,
 		reference,

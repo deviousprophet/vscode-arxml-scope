@@ -77,7 +77,7 @@ export interface DiffSide {
 }
 
 /** One side opened in the engine; the version makes a toggle safely reuse it. */
-export interface PreparedSide {
+interface PreparedSide {
 	side: DiffSide;
 	version: number;
 	docId: number;
@@ -102,25 +102,52 @@ async function readBoth(
 	return { left, right };
 }
 
+function disposeSides(sides: { left: DiffSide; right: DiffSide }): void {
+	sides.left.dispose?.();
+	sides.right.dispose?.();
+}
+
+/** Refuses a side pair that is no longer ECUC, after one warning. */
+function refuseSides(
+	sides: { left: DiffSide; right: DiffSide }
+): { left: DiffSide; right: DiffSide } | undefined {
+	const reason = firstGateReason(sides.left, sides.right);
+	if (!reason) {
+		return sides;
+	}
+	void vscode.window.showWarningMessage(reason);
+	disposeSides(sides);
+	return undefined;
+}
+
 /** Picks the adapter from the on-disk size without opening a text document first. */
 export async function readDiffSide(
 	uri: vscode.Uri,
 	bufferSideLimitBytes: number,
 	revealTarget?: DiffPanelOptions['revealTarget']
 ): Promise<DiffSide | undefined> {
-	if (uri.scheme === 'file') {
-		try {
-			const stat = await vscode.workspace.fs.stat(uri);
-			if (stat.size > bufferSideLimitBytes) {
-				return BufferDiffSide.open(uri, revealTarget);
-			}
-		} catch (error) {
-			warnUnreadable(uri, error);
-			return undefined;
-		}
+	if (uri.scheme !== 'file') {
+		return textSide(uri);
 	}
+	const size = await fileSize(uri);
+	if (size === undefined) {
+		return undefined;
+	}
+	return size > bufferSideLimitBytes ? BufferDiffSide.open(uri, revealTarget) : textSide(uri);
+}
+
+async function textSide(uri: vscode.Uri): Promise<DiffSide | undefined> {
 	const document = await readDocument(uri);
 	return document === undefined ? undefined : new TextDiffSide(document);
+}
+
+async function fileSize(uri: vscode.Uri): Promise<number | undefined> {
+	try {
+		return (await vscode.workspace.fs.stat(uri)).size;
+	} catch (error) {
+		warnUnreadable(uri, error);
+		return undefined;
+	}
 }
 
 /** Opens both sides in the engine and builds their first document. */
@@ -395,6 +422,13 @@ interface DiffSnapshot {
 	active: boolean;
 }
 
+interface PreparedDiff {
+	sides: { left: DiffSide; right: DiffSide };
+	leftLabel: FileLabel;
+	rightLabel: FileLabel;
+	initial: { preparedLeft: PreparedSide; preparedRight: PreparedSide; current: DiffDocument };
+}
+
 export class DiffPanel {
 	public static readonly viewType = 'vscode-arxml-scope.diff';
 	private static readonly panels = new Map<vscode.WebviewPanel, DiffSnapshot>();
@@ -463,20 +497,43 @@ export class DiffPanel {
 		if (sides === undefined) {
 			return undefined;
 		}
-		const reason = firstGateReason(sides.left, sides.right);
-		if (reason) {
-			void vscode.window.showWarningMessage(reason);
-			sides.left.dispose?.();
-			sides.right.dispose?.();
-			return undefined;
-		}
-		return sides;
+		return refuseSides(sides);
 	}
 
 	/**
 	 * Reads and validates both sides, then opens the read-only diff panel.
 	 * Returns false (with one warning and no panel) when either side is refused.
 	 */
+	/**
+	 * Reads and validates both sides, then opens the read-only diff panel.
+	 * Returns false (with one warning and no panel) when either side is refused.
+	 */
+	private static async openPrepared(
+		leftUri: vscode.Uri,
+		rightUri: vscode.Uri,
+		engine: CoreEngine,
+		options: DiffPanelOptions
+	): Promise<PreparedDiff | undefined> {
+		const sides = await DiffPanel.readDiffSides(leftUri, rightUri, options);
+		if (sides === undefined) {
+			return undefined;
+		}
+		// Diff size is its own open-time decision. It warns once, above its own
+		// per-side limit, and `Open Anyway` always continues. Cancel closes nothing
+		// automatically, including the text editor.
+		if (!(await DiffPanel.confirmDiffSize(sides.left, sides.right))) {
+			disposeSides(sides);
+			return undefined;
+		}
+		const { leftLabel, rightLabel } = DiffPanel.paneLabels(leftUri, rightUri, options);
+		const initial = await firstDocument(engine, sides, leftLabel, rightLabel);
+		if (initial === undefined) {
+			disposeSides(sides);
+			return undefined;
+		}
+		return { sides, leftLabel, rightLabel, initial };
+	}
+
 	public static async open(
 		context: vscode.ExtensionContext,
 		leftUri: vscode.Uri,
@@ -485,33 +542,17 @@ export class DiffPanel {
 		options: DiffPanelOptions = {}
 	): Promise<boolean> {
 		options = { ...options, revealTarget: options.revealTarget ?? DiffPanel.revealTarget };
-		const sides = await DiffPanel.readDiffSides(leftUri, rightUri, options);
-		if (sides === undefined) {
+		const prepared = await DiffPanel.openPrepared(leftUri, rightUri, engine, options);
+		if (prepared === undefined) {
 			return false;
 		}
-
-		// Diff size is its own open-time decision. It warns once, above its own
-		// per-side limit, and `Open Anyway` always continues. Cancel closes nothing
-		// automatically, including the text editor.
-		if (!(await DiffPanel.confirmDiffSize(sides.left, sides.right))) {
-			sides.left.dispose?.();
-			sides.right.dispose?.();
-			return false;
-		}
-
-		const { leftLabel, rightLabel } = DiffPanel.paneLabels(leftUri, rightUri, options);
+		const { leftLabel, rightLabel, initial, sides } = prepared;
 		const readOnlySide = options.readOnlySide;
 		const leftSide = sides.left;
 		const rightSide = sides.right;
 		const sideOf = (which: 'left' | 'right'): DiffSide => (which === 'left' ? leftSide : rightSide);
 		const otherSide = (which: 'left' | 'right'): DiffSide =>
 			which === 'left' ? rightSide : leftSide;
-		const initial = await firstDocument(engine, sides, leftLabel, rightLabel);
-		if (initial === undefined) {
-			sides.left.dispose?.();
-			sides.right.dispose?.();
-			return false;
-		}
 		let { preparedLeft, preparedRight, current } = initial;
 		let semantic = semanticDefault();
 		const panel = vscode.window.createWebviewPanel(
@@ -623,19 +664,32 @@ export class DiffPanel {
 			}
 		};
 
-		const refreshDocuments = async (generation: number, reloadFromDisk: boolean): Promise<void> => {
-			if (reloadFromDisk) {
-				await leftSide.reload();
-				await rightSide.reload();
+		const reloadSides = async (reloadFromDisk: boolean): Promise<void> => {
+			if (!reloadFromDisk) {
+				return;
 			}
+			await leftSide.reload();
+			await rightSide.reload();
+		};
+
+		/** Posts the stale-side notice; true when the last good comparison stays. */
+		const postStaleSide = async (): Promise<boolean> => {
+			const why = staleSideNotice(leftSide, rightSide);
+			if (why === undefined) {
+				return false;
+			}
+			// Keep the last good document: the page still shows a useful
+			// comparison and the notice explains why it stopped updating.
+			await postError(why, { kind: 'reload', label: 'Reload comparison' });
+			return true;
+		};
+
+		const refreshDocuments = async (generation: number, reloadFromDisk: boolean): Promise<void> => {
+			await reloadSides(reloadFromDisk);
 			if (isStale(disposed, generation, documentGeneration)) {
 				return;
 			}
-			const why = staleSideNotice(leftSide, rightSide);
-			if (why) {
-				// Keep the last good document: the page still shows a useful
-				// comparison and the notice explains why it stopped updating.
-				await postError(why, { kind: 'reload', label: 'Reload comparison' });
+			if (await postStaleSide()) {
 				return;
 			}
 			if (!(await reopenSides(generation))) {

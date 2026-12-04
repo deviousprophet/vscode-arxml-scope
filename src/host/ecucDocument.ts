@@ -9,7 +9,6 @@
 
 import * as vscode from 'vscode';
 import { detectEncoding, type DetectedEncoding } from '../core/text/encoding';
-import { LineIndex } from '../core/text/offsets';
 
 /** One replacement in UTF-16 offsets into the text it is applied to. */
 export interface EcucTextEdit {
@@ -60,7 +59,7 @@ interface EcucBackup {
 	text: string;
 }
 
-export type EcucEndOfLine = '\n' | '\r\n' | '\r';
+type EcucEndOfLine = '\n' | '\r\n' | '\r';
 
 /** Decodes bytes that `detectEncoding` already labelled. */
 function decode(bytes: Uint8Array, encoding: DetectedEncoding): string {
@@ -68,16 +67,18 @@ function decode(bytes: Uint8Array, encoding: DetectedEncoding): string {
 }
 
 function detectEol(text: string): EcucEndOfLine {
-	const crlf = text.indexOf('\r\n');
-	const lf = text.indexOf('\n');
-	const cr = text.indexOf('\r');
-	if (crlf !== -1 && (lf === -1 || crlf <= lf + 1)) {
+	return eolOf(text.indexOf('\r\n'), text.indexOf('\n'), text.indexOf('\r'));
+}
+
+function eolOf(crlf: number, lf: number, cr: number): EcucEndOfLine {
+	if (hasCrlf(crlf, lf)) {
 		return '\r\n';
 	}
-	if (lf !== -1) {
-		return '\n';
-	}
-	return cr !== -1 ? '\r' : '\n';
+	return lf !== -1 ? '\n' : cr !== -1 ? '\r' : '\n';
+}
+
+function hasCrlf(crlf: number, lf: number): boolean {
+	return crlf !== -1 && (lf === -1 || crlf <= lf + 1);
 }
 
 /** Encodes the buffer with the original BOM, so an unchanged save is byte-identical. */
@@ -102,16 +103,25 @@ function bomBytes(encoding: DetectedEncoding): Uint8Array {
 }
 
 function encodeBody(text: string, label: string): Uint8Array {
-	switch (label) {
-		case 'utf-16le':
-		case 'utf-16be':
-			return encodeUtf16(text, label === 'utf-16be');
-		case 'iso-8859-1':
-		case 'windows-1252':
-			return encodeSingleByte(text, (code) => CP1252_BYTES.get(code) ?? (code <= 0xff ? code : 0x3f));
-		default:
-			return new TextEncoder().encode(text);
+	if (isUtf16(label)) {
+		return encodeUtf16(text, label === 'utf-16be');
 	}
+	if (isSingleByte(label)) {
+		return encodeSingleByte(text, cp1252Byte);
+	}
+	return new TextEncoder().encode(text);
+}
+
+function isUtf16(label: string): boolean {
+	return label === 'utf-16le' || label === 'utf-16be';
+}
+
+function isSingleByte(label: string): boolean {
+	return label === 'iso-8859-1' || label === 'windows-1252';
+}
+
+function cp1252Byte(code: number): number {
+	return CP1252_BYTES.get(code) ?? (code <= 0xff ? code : 0x3f);
 }
 
 function encodeUtf16(text: string, bigEndian: boolean): Uint8Array {
@@ -145,12 +155,15 @@ function isDetectedEncoding(value: unknown): value is DetectedEncoding {
 	return typeof candidate.label === 'string' && typeof candidate.bomBytes === 'number';
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null;
+}
+
 function isBackup(value: unknown): value is EcucBackup {
-	if (typeof value !== 'object' || value === null) {
+	if (!isRecord(value)) {
 		return false;
 	}
-	const candidate = value as Partial<EcucBackup>;
-	return candidate.version === 1 && typeof candidate.text === 'string' && isDetectedEncoding(candidate.encoding);
+	return value.version === 1 && typeof value.text === 'string' && isDetectedEncoding(value.encoding);
 }
 
 export class EcucDocument implements vscode.CustomDocument {
@@ -161,7 +174,6 @@ export class EcucDocument implements vscode.CustomDocument {
 	private _encoding: DetectedEncoding;
 	private _eol: EcucEndOfLine;
 	private _version: number;
-	private _lineIndex: LineIndex;
 	private _disposed = false;
 	private readonly disposeEmitter = new vscode.EventEmitter<void>();
 
@@ -178,7 +190,6 @@ export class EcucDocument implements vscode.CustomDocument {
 		this._encoding = encoding;
 		this._eol = detectEol(text);
 		this._version = version;
-		this._lineIndex = new LineIndex(text);
 	}
 
 	/** Reads the file with `workspace.fs`; a backup, when present, becomes the buffer. */
@@ -221,36 +232,8 @@ export class EcucDocument implements vscode.CustomDocument {
 		return this._eol;
 	}
 
-	get lineCount(): number {
-		return this._lineIndex.lineCount;
-	}
-
 	get onDidDispose(): vscode.Event<void> {
 		return this.disposeEmitter.event;
-	}
-
-	/** Line/character of a UTF-16 offset, clamped into the buffer. */
-	positionAt(offset: number): vscode.Position {
-		const position = this._lineIndex.positionAt(offset);
-		return new vscode.Position(position.line, position.character);
-	}
-
-	/** UTF-16 offset of a line/character position, clamped into the buffer. */
-	offsetAt(position: vscode.Position): number {
-		const starts = this._lineIndex.starts;
-		const line = Math.max(0, Math.min(position.line, starts.length - 1));
-		const lineStart = starts[line];
-		const next = starts[line + 1] ?? this._text.length;
-		let lineEnd = next;
-		if (lineEnd > lineStart && this._text.charCodeAt(lineEnd - 1) === 10) {
-			lineEnd -= 1;
-			if (lineEnd > lineStart && this._text.charCodeAt(lineEnd - 1) === 13) {
-				lineEnd -= 1;
-			}
-		} else if (lineEnd > lineStart && this._text.charCodeAt(lineEnd - 1) === 13) {
-			lineEnd -= 1;
-		}
-		return Math.min(lineStart + Math.max(0, position.character), lineEnd);
 	}
 
 	/** The buffer text under a host range, for callers that check a planned span. */
@@ -266,41 +249,13 @@ export class EcucDocument implements vscode.CustomDocument {
 		if (edits.length === 0) {
 			return [];
 		}
-		const ordered = [...edits].sort((left, right) => left.start - right.start || left.end - right.end);
-		let previousEnd = -1;
-		for (const edit of ordered) {
-			if (
-				!Number.isInteger(edit.start) ||
-				!Number.isInteger(edit.end) ||
-				edit.start < 0 ||
-				edit.end < edit.start ||
-				edit.end > this._text.length ||
-				edit.start < previousEnd
-			) {
-				throw new Error('the edit span is outside the buffer or overlaps another edit');
-			}
-			previousEnd = edit.end;
-		}
-		const inverse: EcucTextEdit[] = [];
-		const original = this._text;
-		let text = original;
-		let delta = 0;
-		for (const edit of ordered) {
-			const start = edit.start + delta;
-			const end = edit.end + delta;
-			inverse.push({
-				start,
-				end: start + edit.text.length,
-				text: original.slice(edit.start, edit.end)
-			});
-			text = text.slice(0, start) + edit.text + text.slice(end);
-			delta += edit.text.length - (edit.end - edit.start);
-		}
-		if (text === this._text) {
+		const ordered = validateEdits(edits, this._text.length);
+		const applied = applyOrdered(this._text, ordered);
+		if (applied.text === this._text) {
 			return [];
 		}
-		this.replaceText(text);
-		return inverse;
+		this.replaceText(applied.text);
+		return applied.inverse;
 	}
 
 	/** The current bytes, including the BOM the file arrived with. */
@@ -332,18 +287,71 @@ export class EcucDocument implements vscode.CustomDocument {
 	private replaceText(text: string): void {
 		this._text = text;
 		this._eol = detectEol(text);
-		this._lineIndex = new LineIndex(text);
 		this._version += 1;
 	}
 }
 
+function validateEdits(edits: readonly EcucTextEdit[], length: number): EcucTextEdit[] {
+	const ordered = [...edits].sort((left, right) => left.start - right.start || left.end - right.end);
+	let previousEnd = -1;
+	for (const edit of ordered) {
+		if (invalidEdit(edit, previousEnd, length)) {
+			throw new Error('the edit span is outside the buffer or overlaps another edit');
+		}
+		previousEnd = edit.end;
+	}
+	return ordered;
+}
+
+function invalidEdit(edit: EcucTextEdit, previousEnd: number, length: number): boolean {
+	return !integerOrder(edit) || edit.end > length || edit.start < previousEnd;
+}
+
+function integerOrder(edit: EcucTextEdit): boolean {
+	return (
+		Number.isInteger(edit.start) &&
+		Number.isInteger(edit.end) &&
+		edit.start >= 0 &&
+		edit.end >= edit.start
+	);
+}
+
+function applyOrdered(
+	original: string,
+	ordered: readonly EcucTextEdit[]
+): { text: string; inverse: EcucTextEdit[] } {
+	const inverse: EcucTextEdit[] = [];
+	let text = original;
+	let delta = 0;
+	for (const edit of ordered) {
+		const start = edit.start + delta;
+		const end = edit.end + delta;
+		inverse.push({
+			start,
+			end: start + edit.text.length,
+			text: original.slice(edit.start, edit.end)
+		});
+		text = text.slice(0, start) + edit.text + text.slice(end);
+		delta += edit.text.length - (edit.end - edit.start);
+	}
+	return { text, inverse };
+}
+
 async function readBackup(backupId: string, token: vscode.CancellationToken): Promise<EcucBackup | undefined> {
 	try {
-		const uri = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(backupId) ? vscode.Uri.parse(backupId) : vscode.Uri.file(backupId);
-		const bytes = await vscode.workspace.fs.readFile(uri);
-		if (token.isCancellationRequested) {
-			return undefined;
-		}
+		const bytes = await vscode.workspace.fs.readFile(backupUri(backupId));
+		return token.isCancellationRequested ? undefined : parseBackup(bytes);
+	} catch {
+		return undefined;
+	}
+}
+
+function backupUri(backupId: string): vscode.Uri {
+	return /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(backupId) ? vscode.Uri.parse(backupId) : vscode.Uri.file(backupId);
+}
+
+function parseBackup(bytes: Uint8Array): EcucBackup | undefined {
+	try {
 		const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
 		return isBackup(parsed) ? parsed : undefined;
 	} catch {

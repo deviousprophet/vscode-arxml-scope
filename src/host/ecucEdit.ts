@@ -24,10 +24,10 @@ import { touchesCdata } from './editRange';
  * `<SHORT-NAME>` / `<DEFINITION-REF>` element, written as inner text so the element's own
  * tags and attributes survive byte-for-byte.
  */
-export type EditRegion = 'value' | 'element' | 'shortName' | 'definitionRef';
+type EditRegion = 'value' | 'element' | 'shortName' | 'definitionRef';
 
 /** The two fields the details panel edits on a container. */
-export type EditableField = 'shortName' | 'definitionRef';
+type EditableField = 'shortName' | 'definitionRef';
 
 /** The exact strings that occupied and will occupy the region. */
 export interface EcucEditRecord {
@@ -37,8 +37,8 @@ export interface EcucEditRecord {
 	newText: string;
 }
 
-export type EditRefusal = { ok: false; reason: string };
-export interface EditPlanOk {
+type EditRefusal = { ok: false; reason: string };
+interface EditPlanOk {
 	ok: true;
 	record: EcucEditRecord;
 	/** The id of the edited node after the write; differs for a rename. */
@@ -421,7 +421,7 @@ function predictNodeId(text: string, range: Range, newText: string): string | un
 }
 
 /** The verified region one record would replace, or why it can no longer be written. */
-export type ResolvedEdit =
+type ResolvedEdit =
 	| { ok: true; range: Range; newText: string }
 	| EditRefusal;
 
