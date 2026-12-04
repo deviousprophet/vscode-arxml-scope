@@ -11,7 +11,6 @@
 // mount functions again would bind every toolbar action twice.
 import '../../../../src/webview/diffMonaco';
 import '../../../../src/webview/editorMonaco';
-import '../../../../src/webview/largeFileNotice';
 import { paneSnapshot, previewAudit } from './previewAudit';
 import type { CollapseAllProbe, FoldedProbe, GutterAlignment, NavigationProbe, PaneSnapshot, StickyProbe } from './previewAudit';
 import type { CopyDirtyRows } from '../../../../src/core/copy/copyDirty';
@@ -291,30 +290,16 @@ async function applySelect(): Promise<void> {
 }
 
 function publishAudit(): void {
-	const audit =
-		payload.page === 'notice'
-			? { state: payload.state, page: payload.page, ready: true, violations: [] }
-			: previewAudit(
-					{
-						name: payload.state,
-						page: payload.page,
-						merge: payload.merge,
-						swap: payload.swap,
-						wide: payload.wide,
-						pan: payload.pan,
-						select: payload.select,
-						sash: payload.sash,
-						foldLabel: payload.foldLabel,
-						collapseAll: payload.collapseAll,
-						detailsEdit: payload.detailsEdit,
-						detailsSave: payload.detailsSave,
-						detailsUndo: payload.detailsUndo,
-						detailsRedo: payload.detailsRedo,
-						detailsRename: payload.detailsRename,
-						deleteEdit: payload.deleteEdit
-					},
-					swapBefore
-				);
+	const audit = previewAudit(
+				{
+					name: payload.state,
+					page: payload.page,
+					width: window.innerWidth,
+					height: window.innerHeight
+				},
+				document,
+				payload
+			);
 	const node = document.createElement('script');
 	node.type = 'application/json';
 	node.id = 'preview-audit';

@@ -9,10 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Opening an ECUC Values file above `arxmlScope.ecuc.largeFileLimitMB` (20 MiB by default) now warns with **Open Anyway** and **Open in Text Editor** instead of refusing the file; a 50 MiB hard warning is a second tier, and a dismissed modal leaves the same two actions on the editor page. The warning never blocks the editor, never opens the text editor automatically, and is evaluated once per open. Indexing and validation keep their own limits.
+- The ECUC editor no longer warns or caps by file size; every file opens in the custom editor, and the text editor is only an explicit **Open With…** choice.
 - The semantic diff warns above 50 MiB per side and always lets **Open Anyway** continue; it never opens the text editor automatically.
 - The ECUC editor now uses a custom document instead of a VS Code text document, so files above 50 MB open with the same editing, save, undo/redo, validation, cross-file navigation and diff features as smaller files.
 - Explicitly opened large files are indexed even above the background index cap, and large diff sides use host buffers so copy, save, search and reveal work without a text document.
+- Large diff pairs are covered by a 20 MB stream regression so a corrupted engine frame is caught before release.
 
 ## [0.15.0] - 2026-12-03
 

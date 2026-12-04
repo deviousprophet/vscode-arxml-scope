@@ -338,13 +338,11 @@ Covered: scan/rows/diff/index/validation/rename/edit-latency.
 | PERF-04 | benchmark on a missing engine | reports `skipped`, exit 0 |
 | PERF-05 | 26 MiB pair: `diffBenchmark` | engine and host numbers recorded; engine stays within 2x the host builder |
 | PERF-06 | 26 MiB copy: `diff.patch` | payload under 1% of the document; latency recorded (411 ms today, gate 50 ms) |
-| PERF-07 | open-size policy boundaries | `decisionFor` warns only above the soft limit, keeps 50 MiB as the hard tier, never refuses; `diffDecisionFor` does the same per diff side (`core/documentSize`) |
 | PERF-08 | 25.9 MiB per side: `ecucLargeFile` | records `rssMiB`/`heapUsedMiB`; today 492 MiB RSS and 73,884 rows per side in plain Node |
 | PERF-09 | real provider and engine open at 20/50 MiB, plus synthetic 100/200 MiB | opt-in `ARXML_SCOPE_CAPACITY=1 ARXML_SCOPE_CAPACITY_MIB=<n> ... --fgrep CAPACITY-MEASURE`; prints rows, first paint, row-settle time, one edit round trip, host RSS and engine memory |
-| PERF-10 | large-file warning is once per open | dismissing the modal leaves the notice, `Open Anyway` enters the editor, an edit never re-prompts, and no text editor opens automatically (`largeFileWarning`) |
 
-The open-size warning is information, not a cap: `decisionFor`/`diffDecisionFor`
-never return a refusal, and the editor and diff always accept `Open Anyway`.
+The ECUC editor has no size warning or cap; the diff keeps its own per-side
+`diffDecisionFor` warning and always accepts `Open Anyway`.
 `npm run benchmark ecucLargeFile` still measures the 25.9 MiB-per-side core path
 at 492 MiB RSS in plain Node (56 MiB baseline). The opt-in extension-host
 `CAPACITY-MEASURE` probe measures the real provider with the real engine at the

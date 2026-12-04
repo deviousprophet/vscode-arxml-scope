@@ -6,7 +6,7 @@
  * production shell, and inlines the protocol payload. No page code is forked.
  */
 import { readFileSync } from 'node:fs';
-import { diffShell, editorShell, largeFileNoticeShell } from '../../../../src/host/webviewShell';
+import { diffShell, editorShell } from '../../../../src/host/webviewShell';
 import { scanEcucValues } from '../../../../src/core/ecuc/scanner';
 import { buildRows } from '../../../../src/core/ecuc/renderRows';
 import { SORT_EXCEPTIONS } from '../../../../src/core/ecuc/order';
@@ -19,11 +19,9 @@ import type { PreviewStateFields } from './previewStateFields';
 
 export interface PreviewState extends PreviewStateFields {
 	name: string;
-	page: 'diff' | 'editor' | 'notice';
+	page: 'diff' | 'editor';
 	width: number;
 	height: number;
-	/** The notice page's text; required when `page` is `notice`. */
-	notice?: { name: string; message: string; limitMiB: string; warning: 'large' | 'hard' };
 }
 
 export const STATES: PreviewState[] = [
@@ -70,18 +68,6 @@ export const STATES: PreviewState[] = [
 	{ name: 'editor-rename-refusal', page: 'editor', width: 1400, height: 900, detailsRename: true, renameRefusal: true },
 	{ name: 'editor-rename-late-ack', page: 'editor', width: 1400, height: 900, detailsRename: true, renameLateAck: true },
 	{ name: 'editor-multi-save', page: 'editor', width: 1400, height: 900, multiSave: true },
-	{
-		name: 'large-file-notice',
-		page: 'notice',
-		width: 900,
-		height: 700,
-		notice: {
-			name: 'huge.arxml',
-			message: 'This file is large; opening and editing may take a while. Validation, cross-file rules and indexing keep their own limits and are unaffected.',
-			limitMiB: '20',
-			warning: 'large'
-		}
-	},
 	{ name: 'editor-paste', page: 'editor', width: 1400, height: 900, pasteEdit: true },
 	{ name: 'editor-stale-save', page: 'editor', width: 1400, height: 900, staleSave: true },
 	{ name: 'editor-stale-discard', page: 'editor', width: 1400, height: 900, staleSave: true, staleDiscard: true },
@@ -645,18 +631,6 @@ function inject(shell: string, payload: unknown): string {
 
 /** The full shell for one state: production markup, payload and asset URLs. */
 export function previewHtml(state: PreviewState): string {
-	if (state.page === 'notice') {
-		const notice = state.notice ?? {
-			name: 'large.arxml',
-			message: 'This file is large; opening and editing may take a while.',
-			limitMiB: '20',
-			warning: 'large' as const
-		};
-		return inject(largeFileNoticeShell(ASSETS), {
-			page: 'notice',
-			message: { type: 'largeFileNotice', ...notice, limitMiB: notice.limitMiB }
-		});
-	}
 	const shell = state.page === 'diff' ? diffShell(ASSETS) : editorShell(ASSETS);
 	return inject(shell, payloadFor(state, documentFor(state)));
 }

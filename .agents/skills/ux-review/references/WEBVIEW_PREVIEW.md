@@ -82,7 +82,6 @@ projection for choosing a state.
 | `editor-delete` | editor | 1400×900 | type, backspace, word-delete, select-and-replace, clear and retype stay local and end at `Text = "R"` |
 | `editor-sticky` | editor | 1400×900 | deep scroll into the `Items` container; its header stays pinned by Monaco sticky scroll |
 | `editor-find` | editor | 1400×900 | native find widget open on `Items`, with the Rust result count and field highlight |
-| `large-file-notice` | notice | 900×700 | the Open Anyway / Open in Text Editor page, with the file name, warning copy and configured limit |
 | `diff-find` | diff | 1400×900 | native find widget in the modified pane, with the Rust diff match count |
 | `toolbar-1400` | diff | 1400×900 | full labels; Merge active; Swap follows Merge on the left |
 | `toolbar-1200` | diff | 1200×900 | secondary labels hidden; Context/Semantic/Strict/Merge labels remain |

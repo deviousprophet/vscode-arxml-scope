@@ -195,12 +195,6 @@
           "default": "beside",
           "description": "Where \"Reveal in ARXML Source\" shows the file. \"beside\" opens the source next to the ECUC editor and keeps focus in the tree; \"focus\" opens it beside and moves focus there; \"replace\" swaps the ECUC editor's tab for the text editor, as older versions did."
         },
-        "arxmlScope.ecuc.largeFileLimitMB": {
-          "type": "number",
-          "default": 20,
-          "minimum": 1,
-          "description": "Advanced: warn before opening one ECUC Values file at or above this size, in MiB. The warning offers Open Anyway and Open in Text Editor; it never blocks the editor and never changes indexing or validation, which keep their own limits. Large files can exhaust extension-host or engine memory. The hard warning level is twice this value, with a 50 MiB floor."
-        },
         "arxmlScope.index.enabled": {
           "type": "boolean",
           "default": true,

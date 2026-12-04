@@ -46,9 +46,6 @@ export class EditorDocument {
 
 	constructor(readonly ecuc: EcucDocument) {}
 
-	get uri(): vscode.Uri {
-		return this.ecuc.uri;
-	}
 
 	get isDirty(): boolean {
 		return this.ecuc.dirty;

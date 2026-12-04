@@ -16,16 +16,11 @@ Use any of:
 - Use **Open With…** and pick **ECUC Values Editor**.
 
 The file must have an `.arxml` extension and contain an `ECUC-MODULE-CONFIGURATION-VALUES` element.
-Otherwise the extension explains why and hands the file back to the text editor. The custom editor's
-manifest priority is `option`, so it never claims an `.arxml` file by default.
+Otherwise the extension explains why and hands the file back to the text editor. The custom editor is
+the default `.arxml` editor; the text editor remains available through **Open With…**.
 
-A large file opens with a warning instead of a refusal. Above
-`arxmlScope.ecuc.largeFileLimitMB` (20 MiB by default) the editor names the size and asks
-**Open Anyway** or **Open in Text Editor**; a second hard warning at 50 MiB says the editor may
-become unresponsive. Both tiers only warn: **Open Anyway**
-always opens the normal editor, and a dismissed modal leaves a page with the same two actions. Nothing
-switches to the text editor on its own, and the warning is evaluated once per open, not on every edit
-or refresh. Indexing and validation keep their own limits and are never disabled by this warning.
+There is no size warning or size cap: every file opens in the custom editor. Use **Open With… →
+Text Editor** if you want the raw text instead.
 
 The page can be reloaded (for example after a webview crash) and asks the host for the current rows and
 condition values again. It does not rely on the first HTML payload carrying model data.
@@ -330,7 +325,6 @@ lookup is also cross-file and updates an open panel when a definition file chang
 |---|---|---|---|
 | `arxmlScope.ecuc.editor.sort` | `all` / `declaration` | `all` | `all` sorts modules, containers, parameters and references by the display rules; `declaration` keeps the file's own order. |
 | `arxmlScope.ecuc.editor.sortExcept` | array of `DEFINITION-REF` tails | the 15-entry legacy list | Rows whose definition tail matches keep declaration order even under `sort: all`. |
-| `arxmlScope.ecuc.largeFileLimitMB` | number 1–50 | `20` | Warn before opening one ECUC Values file above this many MiB. The warning offers **Open Anyway** and **Open in Text Editor** and never blocks the editor. A 50 MiB hard warning is the second tier; 50 is also the VS Code extension-host text-document ceiling. Indexing and validation keep their own settings. |
 | `arxmlScope.ecuc.editor.revealMode` | `beside` / `focus` / `replace` | `beside` | `beside` opens the source next to the editor and keeps focus in the editor; `focus` also moves focus to the source; `replace` closes the ECUC editor's tab after showing the text editor, so one tab remains. |
 | `arxmlScope.index.enabled` | boolean | `true` | Build the engine's workspace index used for definition details and the status bar. |
 | `arxmlScope.index.maxFileSizeMB` | number ≥ 1 | `50` | Largest `.arxml` file background discovery reads. A file explicitly opened in the ECUC editor is indexed regardless. Larger skipped files are reported; the tooltip names the reason and the threshold (`over arxmlScope.index.maxFileSizeMB = 1 MB`). Unreadable files and files with an unsupported encoding are reported with their own reason. |
@@ -351,43 +345,6 @@ collection is recomputed after every index change.
 - Only AUTOSAR ECUC-Values files are supported by the editor. Other `.arxml` files stay in the text
   editor, but they still contribute packages, elements and definitions to the workspace index and get
   definition symbols, links, hover and references.
-- The editor does not impose a size cap; it warns above
-  **`arxmlScope.ecuc.largeFileLimitMB`** (20 MiB by default) and again above 50 MiB. The warning is
-  informational: **Open Anyway** opens the editor and the warning is not re-evaluated on edits or
-  refreshes. A very large file can take a long time to open and use a lot of memory; the measured
-  cost is in `docs/contributor/BENCHMARKS.md`.
-- The ECUC editor is a custom document, not a synchronized extension-host text document, so it does
-  not inherit VS Code's 50 MB text-document ceiling. The warning above is the extension's own open
-  cost warning; **Open Anyway** opens the same editor and the file is still indexed when opened.
-- The index is in memory only and is rebuilt on activation. There is no persisted cache.
-- Validation checks ECUC-Values instances against indexed definitions. A definition file is used as
-  data; its own schema is not validated.
-- Definition resolution refuses an ambiguous suffix. Vendor-specific variant merging is not performed;
-  copies of one identity resolve to the referencing file's copy or to every copy for navigation. When
-  several definition bodies share one path, Details shows `N definitions found` and does not pick one.
-- Validation is a full workspace pass after the debounce; a very large workspace can still take a
-  moment before the Problems panel updates. The diagnostic caps keep the panel bounded.
-- The index reads saved bytes from disk, not open editor buffers, so an unsaved edit in a
-  module-definition file is picked up only after it is saved. It also uses Node file-system paths, so
-  virtual workspaces are not indexed.
-- The index decodes UTF-8. An ARXML file that declares UTF-16 or a legacy encoding may be skipped or
-  indexed incorrectly.
-- A file matching `arxmlScope.index.exclude` stays editable as text but gets no outline, definition,
-  references, links, hover or diagnostics from the extension.
-- A save updates only that file's element and reference contribution. A value or reference edit updates
-  that file's reverse-reference map in place, so **Find References** answers immediately. A structural
-  edit (a module/container added, removed or renamed, or a changed `DEFINITION-REF`) invalidates the
-  reverse map, and the next **Find References** rebuilds it; a very large workspace can pause briefly on
-  that first query.
-- The Document is not a free text buffer: only parameter values and container short names are typed
-  directly, while definition refs and structural changes use Details or the row context menu. Other
-  text is restored if edited.
-- CDATA-backed values are displayed but cannot be edited.
-- Conditions are evaluated for display only; the extension does not rewrite or remove disabled nodes.
-- The page follows the editor theme for colours and fonts. Search uses fixed highlight tiers because
-  theme find-match colours may be transparent; high contrast/forced-colours uses outlines instead of
-  fills.
-- Large files stay virtualized, but browser layout and paint cost is not eliminated; very large files
-  still take longer to scroll and fold.
-- Line numbers follow display lines, not XML source lines, so a folded line's number is skipped
-  rather than mapped to an XML line.
+- The editor imposes no size cap or open-time warning. It is a custom document, not a
+  synchronized extension-host text document, so it does not inherit VS Code's 50 MB ceiling. A very
+  large file can be slow to render; the measured cost is in `docs/contributor/BENCHMARKS.md`.

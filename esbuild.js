@@ -170,7 +170,6 @@ async function main() {
 		entryPoints: [
 			{ in: 'src/webview/editorMonaco.ts', out: 'editorViewer' },
 			{ in: 'src/webview/diffMonaco.ts', out: 'diffViewer' },
-			{ in: 'src/webview/largeFileNotice.ts', out: 'largeFileNotice' },
 		],
 		bundle: true,
 		format: 'esm',

@@ -12,7 +12,7 @@ import { validateShortName } from '../core/ecuc/validate';
 import { EcucNode, buildNodeIndex } from '../core/ecuc/nodeId';
 import { touchesCdata } from './editRange';
 
-export type StructureAction = 'delete' | 'duplicate';
+type StructureAction = 'delete' | 'duplicate';
 
 /** One action's bytes: the element the plan saw, plus the chosen duplicate name. */
 export interface StructureEditRecord {
@@ -24,7 +24,7 @@ export interface StructureEditRecord {
 	duplicateName?: string;
 }
 
-export interface StructurePlanOk {
+interface StructurePlanOk {
 	ok: true;
 	record: StructureEditRecord;
 	/** The node's short name or parameter name, for confirmation text. */
@@ -33,7 +33,7 @@ export interface StructurePlanOk {
 	descendants: number;
 }
 
-export type StructurePlan = StructurePlanOk | { ok: false; reason: string };
+type StructurePlan = StructurePlanOk | { ok: false; reason: string };
 
 type ParentNode = ModuleNode | ContainerNode;
 type StructureNode = ContainerNode | ParameterNode;
@@ -398,13 +398,13 @@ function duplicateNameFor(
 }
 
 /** One replacement the provider can apply to its own text buffer. */
-export interface StructureEdit {
+interface StructureEdit {
 	start: number;
 	end: number;
 	text: string;
 }
 
-export type StructureEditPlan = { ok: true; edit: StructureEdit } | { ok: false; reason: string };
+type StructureEditPlan = { ok: true; edit: StructureEdit } | { ok: false; reason: string };
 
 /**
  * Plans one structural record against the current text, after re-scanning and

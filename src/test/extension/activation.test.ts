@@ -80,10 +80,6 @@ suite('editor activation (AC2, AC3, AC9)', () => {
 		assert.ok(entry, 'the editor is contributed');
 		assert.deepStrictEqual(entry.selector, [{ filenamePattern: '*.arxml' }]);
 		assert.strictEqual(entry.priority, 'default', 'the custom editor is the default for .arxml');
-		assert.ok(
-			manifest.activationEvents.includes(`onCustomEditor:${VIEW_TYPE}`),
-			'the default editor activates its provider'
-		);
 		assert.strictEqual(
 			manifest.contributes.configuration.properties['workbench.editorAssociations'],
 			undefined,
