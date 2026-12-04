@@ -34,8 +34,14 @@ import {
 	planStructureEdit,
 } from './ecucStructureEdit';
 import type { StructureEditRecord } from './ecucStructureEdit';
-import { EcucDocument, writeEcucBackup, type EcucTextEdit } from './ecucDocument';
-import { detectEncoding } from '../core/text/encoding';
+import {
+	EcucDocument,
+	TEXT_DOCUMENT_SYNC_LIMIT_BYTES,
+	decodeEcucBytes,
+	detectEcucEncoding,
+	writeEcucBackup,
+	type EcucTextEdit,
+} from './ecucDocument';
 import type { DetectedEncoding } from '../core/text/encoding';
 import { LineIndex } from '../core/text/offsets';
 import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineQuarantine, EngineRowOptions, EngineRowPatch } from './engine/coreEngine';
@@ -68,7 +74,7 @@ export interface DefinitionSource {
 	): Promise<ElementResolution>;
 	referencesForAsync?(target: IndexElement): Promise<IndexReference[]>;
 	/** Tracks an explicitly opened ECUC buffer, bypassing the discovery size cap. */
-	trackOpenDocument?(uri: vscode.Uri, text: () => string): vscode.Disposable;
+	registerOpenDocument?(uri: vscode.Uri, text: () => string): vscode.Disposable;
 }
 
 /** How long a panel may take to start its script before the host warns. */
@@ -80,6 +86,14 @@ const FLUSH_TIMEOUT_MS = 2_000;
 
 /** The field a `type: 'edit'` message targets; absent means the parameter `<VALUE>`. */
 type EditField = 'value' | 'shortName' | 'definitionRef';
+
+/** One accepted change, stamped with the document version it produced. */
+interface EditGroup {
+	forward: readonly EcucTextEdit[];
+	backward: readonly EcucTextEdit[];
+	version: number;
+	undoneVersion?: number;
+}
 
 /** The host outcome for one optimistic edit. */
 interface EditOutcome {
@@ -119,6 +133,8 @@ interface EditorSession {
 	/** Pending save-flush handshakes, keyed by request id. */
 	flushes: Map<number, () => void>;
 	flushSequence: number;
+	/** Re-registers the watcher and index entry after Save As moves the identity. */
+	rebind(): void;
 }
 
 /** A reference chosen in the Quick Pick; the target opens on demand. */
@@ -409,10 +425,46 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		}
 		const session = this.sessions.get(document.uri.toString());
 		await this.flushSession(session);
-		await writeDocumentBytes(document, destination);
-		if (session !== undefined) {
-			this.postDirty(session);
+		if (!(await writeDocumentBytes(document, destination))) {
+			return;
 		}
+		if (session === undefined) {
+			document.moveTo(destination);
+			return;
+		}
+		await this.moveDocumentIdentity(document, session, destination);
+		this.postDirty(session);
+	}
+
+	/** Moves the tab, watcher, index registration and subsequent saves to `destination`. */
+	private async moveDocumentIdentity(
+		document: EcucDocument,
+		session: EditorSession,
+		destination: vscode.Uri
+	): Promise<void> {
+		document.moveTo(destination);
+		const oldKey = session.key;
+		const newKey = destination.toString();
+		if (oldKey === newKey) {
+			return;
+		}
+		const selection = this.selections.get(oldKey);
+		const pending = this.pending.get(oldKey);
+		const external = this.externalChecks.get(oldKey);
+		this.sessions.delete(oldKey);
+		this.panels.delete(oldKey);
+		this.selections.delete(oldKey);
+		this.pending.delete(oldKey);
+		this.externalChecks.delete(oldKey);
+		session.key = newKey;
+		this.sessions.set(newKey, session);
+		this.panels.set(newKey, session.panel);
+		moveEntry(this.selections, oldKey, newKey, selection);
+		moveEntry(this.pending, oldKey, newKey, pending);
+		moveEntry(this.externalChecks, oldKey, newKey, external);
+		session.rebind();
+		await this.reloadEngineDocument(session);
+		this.updateTitle(session);
 	}
 
 	public async revertCustomDocument(document: EcucDocument, token: vscode.CancellationToken): Promise<void> {
@@ -423,7 +475,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		if (disk === undefined) {
 			return;
 		}
-		document.restore(disk.text, disk.encoding);
+		document.restore(disk.text, disk.encoding, disk.sizeBytes);
 		const session = this.sessions.get(document.uri.toString());
 		if (session !== undefined) {
 			await this.finishRevert(session);
@@ -480,7 +532,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		// The size warning is evaluated once per open. Choosing `Open Anyway` runs
 		// the normal path below; no feature is disabled and the text editor is only
 		// reached by an explicit choice.
-		const decision = decisionFor(Buffer.byteLength(text, 'utf8'), { limitMB: largeFileLimitMB() });
+		const decision = decisionFor(document.sizeBytes, { limitMB: largeFileLimitMB() });
 		if (decision.warning !== 'none') {
 			this.showLargeFileNotice(document, panel, decision);
 			return;
@@ -589,18 +641,28 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			rescan: () => {
 				rescanModel();
 				push();
-			}
+			},
+			rebind: () => undefined
 		};
 
 		bootSession = session;
 		this.sessions.set(key, session);
 		this.log(`[document] ${document.contentId}`);
-		disposables.push(document.onDidDispose(() => this.forget(key)));
-		const trackedIndex = this.definitionSource?.trackOpenDocument?.(document.uri, () => document.text);
-		if (trackedIndex !== undefined) {
-			disposables.push(trackedIndex);
-		}
-		disposables.push(this.watchDocument(document, session));
+		const bindings: vscode.Disposable[] = [];
+		const bind = (): void => {
+			for (const disposable of bindings.splice(0)) {
+				disposable.dispose();
+			}
+			bindings.push(document.onDidDispose(() => this.forget(session.key)));
+			const trackedIndex = this.definitionSource?.registerOpenDocument?.(document.uri, () => document.text);
+			if (trackedIndex !== undefined) {
+				bindings.push(trackedIndex);
+			}
+			bindings.push(this.watchDocument(document, session));
+		};
+		bind();
+		session.rebind = bind;
+		disposables.push(new vscode.Disposable(() => bindings.splice(0).forEach((disposable) => disposable.dispose())));
 		this.updateTitle(session);
 
 		disposables.push(
@@ -769,16 +831,21 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	 */
 	private async handleExternalChange(document: EcucDocument, session: EditorSession): Promise<void> {
 		const key = document.uri.toString();
-		const running = this.externalChecks.get(key);
-		if (running !== undefined) {
-			await running;
-			return;
+		const previous = this.externalChecks.get(key) ?? Promise.resolve();
+		// Every watcher event gets its own check, in order, so a second write while a
+		// prompt is open is not dropped and the latest disk state wins.
+		const next = previous
+			.catch(() => undefined)
+			.then(() => this.checkExternalChange(document, session))
+			.catch(() => undefined);
+		this.externalChecks.set(key, next);
+		try {
+			await next;
+		} finally {
+			if (this.externalChecks.get(key) === next) {
+				this.externalChecks.delete(key);
+			}
 		}
-		const check = this.checkExternalChange(document, session).finally(() => {
-			this.externalChecks.delete(key);
-		});
-		this.externalChecks.set(key, check);
-		await check;
 	}
 
 	private async checkExternalChange(document: EcucDocument, session: EditorSession): Promise<void> {
@@ -796,9 +863,9 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	private async adoptExternalText(
 		document: EcucDocument,
 		session: EditorSession,
-		disk: { text: string; encoding: DetectedEncoding }
+		disk: { text: string; encoding: DetectedEncoding; sizeBytes: number }
 	): Promise<void> {
-		document.restore(disk.text, disk.encoding);
+		document.restore(disk.text, disk.encoding, disk.sizeBytes);
 		await this.reloadEngineDocument(session);
 		if (session.engineDocId === undefined) {
 			session.rescan();
@@ -1419,6 +1486,22 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	}
 
 	/**
+	 * Handles a reveal from the text-editor helpers: select the node when the custom
+	 * editor is already open, or when the target is too large for a TextDocument.
+	 */
+	public async revealOpenOrLarge(uri: vscode.Uri, range: { start: number; end: number }): Promise<boolean> {
+		const disk = await readDiskDocument(uri);
+		if (disk === undefined || disk.sizeBytes <= TEXT_DOCUMENT_SYNC_LIMIT_BYTES) {
+			return false;
+		}
+		if (!isEcucValues(disk.text, uri.fsPath)) {
+			return false;
+		}
+		await this.revealRange(uri, range);
+		return true;
+	}
+
+	/**
 	 * Reveals an offset range without requiring a `TextDocument`. ECUC bytes are read
 	 * with `workspace.fs`, so a target above the 50 MB text-document limit still opens
 	 * in the custom editor at its node.
@@ -1862,24 +1945,34 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		if (backward.length === 0) {
 			return;
 		}
+		const group: EditGroup = { forward: edits, backward, version: session.document.version };
 		this.changeEmitter.fire({
 			document: session.document,
-			undo: () => this.undoGroup(session, backward),
-			redo: () => this.redoGroup(session, edits)
+			undo: () => this.undoGroup(session, group),
+			redo: () => this.redoGroup(session, group)
 		});
 		await this.afterBufferChange(session, edits);
 	}
 
-	/** VS Code's undo callback: put the accepted bytes back. */
-	private undoGroup(session: EditorSession, backward: readonly EcucTextEdit[]): Promise<void> {
-		session.document.applyEdits(backward);
-		return this.afterBufferChange(session, backward);
+	/** VS Code's undo callback: refuse a group from before a restore/reload. */
+	private undoGroup(session: EditorSession, group: EditGroup): Promise<void> {
+		if (session.document.version !== group.version) {
+			return Promise.resolve();
+		}
+		session.document.applyEdits(group.backward);
+		group.undoneVersion = session.document.version;
+		return this.afterBufferChange(session, group.backward);
 	}
 
-	/** VS Code's redo callback: re-apply the accepted edit. */
-	private redoGroup(session: EditorSession, forward: readonly EcucTextEdit[]): Promise<void> {
-		session.document.applyEdits(forward);
-		return this.afterBufferChange(session, forward);
+	/** VS Code's redo callback: only the immediately undone group is valid. */
+	private redoGroup(session: EditorSession, group: EditGroup): Promise<void> {
+		if (session.document.version !== group.undoneVersion) {
+			return Promise.resolve();
+		}
+		session.document.applyEdits(group.forward);
+		group.version = session.document.version;
+		group.undoneVersion = undefined;
+		return this.afterBufferChange(session, group.forward);
 	}
 
 	/**
@@ -1955,6 +2048,12 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	}
 }
 
+function moveEntry<K, V>(map: Map<K, V>, oldKey: K, newKey: K, value: V | undefined): void {
+	if (value !== undefined) {
+		map.set(newKey, value);
+	}
+}
+
 async function readTextIfReadable(uri: vscode.Uri): Promise<string | undefined> {
 	const disk = await readDiskDocument(uri);
 	return disk?.text;
@@ -1969,22 +2068,30 @@ function ecucNodeId(text: string, uri: vscode.Uri, range: { start: number; end: 
 
 async function readDiskDocument(
 	uri: vscode.Uri
-): Promise<{ text: string; encoding: DetectedEncoding } | undefined> {
+): Promise<{ text: string; encoding: DetectedEncoding; sizeBytes: number } | undefined> {
 	try {
 		const bytes = await vscode.workspace.fs.readFile(uri);
-		const encoding = detectEncoding(bytes) ?? { label: 'utf-8', bomBytes: 0 };
-		return { text: new TextDecoder(encoding.label).decode(bytes.subarray(encoding.bomBytes)), encoding };
+		const encoding = detectEcucEncoding(bytes);
+		return { text: decodeEcucBytes(bytes, encoding), encoding, sizeBytes: bytes.length };
 	} catch {
 		return undefined;
 	}
 }
 
-async function writeDocumentBytes(document: EcucDocument, destination: vscode.Uri): Promise<void> {
-	const version = document.version;
-	await vscode.workspace.fs.writeFile(destination, document.encode());
-	if (document.version === version) {
-		document.markSaved();
+async function writeDocumentBytes(document: EcucDocument, destination: vscode.Uri): Promise<boolean> {
+	const bytes = document.encode();
+	if (bytes === undefined) {
+		void vscode.window.showWarningMessage(
+			`Cannot encode "${path.basename(document.uri.fsPath)}" as ${document.encoding.label}.`
+		);
+		return false;
 	}
+	const version = document.version;
+	await vscode.workspace.fs.writeFile(destination, bytes);
+	if (document.version === version) {
+		document.markSaved(bytes.length);
+	}
+	return true;
 }
 
 function describeError(error: unknown): string {
@@ -2135,8 +2242,7 @@ async function textForLabel(texts: Map<string, string>, file: string): Promise<s
 	}
 	try {
 		const bytes = await vscode.workspace.fs.readFile(vscode.Uri.parse(file));
-		const encoding = detectEncoding(bytes) ?? { label: 'utf-8', bomBytes: 0 };
-		const text = new TextDecoder(encoding.label).decode(bytes.subarray(encoding.bomBytes));
+		const text = decodeEcucBytes(bytes);
 		texts.set(file, text);
 		return text;
 	} catch {

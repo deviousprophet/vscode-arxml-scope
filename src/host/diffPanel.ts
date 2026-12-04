@@ -30,8 +30,7 @@ import { copyDirty } from './copyDirty';
 import { CopyClock, logCopyTiming } from './copyTiming';
 import { isDiffWebviewMessage } from '../diffProtocol';
 import type { DiffNoticeAction, DiffWebviewToProvider } from '../diffProtocol';
-import { EcucDocument } from './ecucDocument';
-import { detectEncoding } from '../core/text/encoding';
+import { EcucDocument, TEXT_DOCUMENT_SYNC_LIMIT_BYTES, decodeEcucBytes, detectEcucEncoding } from './ecucDocument';
 
 /** Re-scan debounce: one edit produces one refresh. */
 const REFRESH_DEBOUNCE_MS = 150;
@@ -133,12 +132,12 @@ export async function readDiffSide(
 	if (size === undefined) {
 		return undefined;
 	}
-	return size > bufferSideLimitBytes ? BufferDiffSide.open(uri, revealTarget) : textSide(uri);
+	return size > bufferSideLimitBytes ? BufferDiffSide.open(uri, revealTarget) : textSide(uri, size);
 }
 
-async function textSide(uri: vscode.Uri): Promise<DiffSide | undefined> {
+async function textSide(uri: vscode.Uri, diskSize?: number): Promise<DiffSide | undefined> {
 	const document = await readDocument(uri);
-	return document === undefined ? undefined : new TextDiffSide(document);
+	return document === undefined ? undefined : new TextDiffSide(document, diskSize);
 }
 
 async function fileSize(uri: vscode.Uri): Promise<number | undefined> {
@@ -257,11 +256,14 @@ export async function saveDiffDocument(uri: vscode.Uri): Promise<DiffSaveOutcome
 }
 
 /** Above this, VS Code cannot synchronize a text document; use the host buffer. */
-export const DEFAULT_BUFFER_SIDE_LIMIT_BYTES = 50 * 1024 * 1024;
+export const DEFAULT_BUFFER_SIDE_LIMIT_BYTES = TEXT_DOCUMENT_SYNC_LIMIT_BYTES;
 
 /** Small-file adapter: keeps every existing TextDocument behaviour. */
 class TextDiffSide implements DiffSide {
-	constructor(private readonly document: vscode.TextDocument) {}
+	constructor(
+		private readonly document: vscode.TextDocument,
+		private readonly diskSize?: number
+	) {}
 
 	get uri(): vscode.Uri {
 		return this.document.uri;
@@ -280,7 +282,7 @@ class TextDiffSide implements DiffSide {
 	}
 
 	sizeBytes(): number {
-		return Buffer.byteLength(this.document.getText(), 'utf8');
+		return this.diskSize ?? Buffer.byteLength(this.document.getText(), 'utf8');
 	}
 
 	save(): Promise<DiffSaveOutcome> {
@@ -312,6 +314,8 @@ class TextDiffSide implements DiffSide {
 
 /** Large-file adapter: a host-owned buffer, read and written with `workspace.fs`. */
 class BufferDiffSide implements DiffSide {
+	private disk?: { mtimeMs: number; size: number };
+
 	private constructor(
 		private readonly document: EcucDocument,
 		private readonly revealTarget?: DiffPanelOptions['revealTarget']
@@ -322,7 +326,9 @@ class BufferDiffSide implements DiffSide {
 		revealTarget?: DiffPanelOptions['revealTarget']
 	): Promise<BufferDiffSide> {
 		const token = new vscode.CancellationTokenSource().token;
-		return new BufferDiffSide(await EcucDocument.open(uri, undefined, token), revealTarget);
+		const side = new BufferDiffSide(await EcucDocument.open(uri, undefined, token), revealTarget);
+		await side.rememberDisk();
+		return side;
 	}
 
 	get uri(): vscode.Uri {
@@ -342,19 +348,41 @@ class BufferDiffSide implements DiffSide {
 	}
 
 	sizeBytes(): number {
-		return Buffer.byteLength(this.document.text, 'utf8');
+		return this.document.sizeBytes;
 	}
 
 	async save(): Promise<DiffSaveOutcome> {
 		if (!this.document.dirty) {
 			return 'clean';
 		}
+		const bytes = this.encode();
+		if (bytes === undefined) {
+			return 'refused';
+		}
+		return this.write(bytes);
+	}
+
+	private encode(): Uint8Array | undefined {
+		const bytes = this.document.encode();
+		if (bytes === undefined) {
+			void vscode.window.showWarningMessage(
+				`Cannot encode "${fileName(this.document.uri)}" as ${this.document.encoding.label}.`
+			);
+		}
+		return bytes;
+	}
+
+	private async write(bytes: Uint8Array): Promise<DiffSaveOutcome> {
 		try {
-			const version = this.document.version;
-			await vscode.workspace.fs.writeFile(this.document.uri, this.document.encode());
-			if (this.document.version === version) {
-				this.document.markSaved();
+			if (!(await this.diskIsCurrent())) {
+				return 'refused';
 			}
+			const version = this.document.version;
+			await vscode.workspace.fs.writeFile(this.document.uri, bytes);
+			if (this.document.version === version) {
+				this.document.markSaved(bytes.length);
+			}
+			await this.rememberDisk();
 			copyDirty.clear(this.document.uri);
 			return 'saved';
 		} catch {
@@ -373,9 +401,22 @@ class BufferDiffSide implements DiffSide {
 
 	async reload(): Promise<void> {
 		const bytes = await vscode.workspace.fs.readFile(this.document.uri);
-		const encoding = detectEncoding(bytes) ?? { label: 'utf-8', bomBytes: 0 };
-		const text = new TextDecoder(encoding.label).decode(bytes.subarray(encoding.bomBytes));
-		this.document.restore(text, encoding);
+		this.document.restore(decodeEcucBytes(bytes), detectEcucEncoding(bytes), bytes.length);
+		await this.rememberDisk();
+	}
+
+	private async rememberDisk(): Promise<void> {
+		const stat = await vscode.workspace.fs.stat(this.document.uri);
+		this.disk = { mtimeMs: stat.mtime, size: stat.size };
+	}
+
+	/** TextDocument save refuses when the backing file changed under it; match that. */
+	private async diskIsCurrent(): Promise<boolean> {
+		if (this.disk === undefined) {
+			return true;
+		}
+		const stat = await vscode.workspace.fs.stat(this.document.uri);
+		return stat.mtime === this.disk.mtimeMs && stat.size === this.disk.size;
 	}
 
 	async reveal(

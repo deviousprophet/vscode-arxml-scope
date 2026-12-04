@@ -21,8 +21,6 @@ export const DEFAULT_DIFF_LARGE_FILE_LIMIT_MB = 50;
 
 /** Lowest accepted user limit; zero or a negative value falls back to the default. */
 const MIN_LARGE_FILE_LIMIT_MB = 1;
-/** The VS Code extension-host text-document sync ceiling. */
-const MAX_LARGE_FILE_LIMIT_MB = 50;
 
 const BYTES_PER_MIB = 1024 * 1024;
 
@@ -66,17 +64,17 @@ export function normalizedLimitMB(value: number | undefined, fallback: number = 
 	return value;
 }
 
-/** The editor soft limit, clamped to the VS Code text-document sync ceiling. */
+/** The editor soft limit, as configured. Invalid input uses the default. */
 export function editorLimitMB(value: number | undefined): number {
-	return Math.min(normalizedLimitMB(value), MAX_LARGE_FILE_LIMIT_MB);
+	return normalizedLimitMB(value);
 }
 
 /**
- * The hard warning limit is the VS Code text-document sync ceiling. The soft
- * limit is clamped to the same ceiling, so there is no scaling branch.
+ * The hard warning limit is twice the soft limit, with 50 MiB as a floor. The
+ * custom editor no longer has a text-document sync ceiling.
  */
-export function hardLimitMB(_softLimitMB: number): number {
-	return HARD_LARGE_FILE_LIMIT_MB;
+export function hardLimitMB(softLimitMB: number): number {
+	return Math.max(HARD_LARGE_FILE_LIMIT_MB, softLimitMB * 2);
 }
 
 export function formatMiB(bytes: number): string {

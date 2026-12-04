@@ -18,7 +18,9 @@
   "categories": [
     "Other"
   ],
-  "activationEvents": [],
+  "activationEvents": [
+    "onCustomEditor:vscode-arxml-scope.ecucEditor"
+  ],
   "main": "./dist/extension.js",
   "contributes": {
     "commands": [
@@ -92,7 +94,7 @@
             "filenamePattern": "*.arxml"
           }
         ],
-        "priority": "option"
+        "priority": "default"
       }
     ],
     "submenus": [
@@ -199,8 +201,7 @@
           "type": "number",
           "default": 20,
           "minimum": 1,
-          "description": "Advanced: warn before opening one ECUC Values file at or above this size, in MiB. The warning offers Open Anyway and Open in Text Editor; it never blocks the editor and never changes indexing or validation, which keep their own limits. Large files can exhaust extension-host or engine memory. VS Code cannot synchronize text documents above 50 MB to extensions, so 50 is the effective ceiling.",
-          "maximum": 50
+          "description": "Advanced: warn before opening one ECUC Values file at or above this size, in MiB. The warning offers Open Anyway and Open in Text Editor; it never blocks the editor and never changes indexing or validation, which keep their own limits. Large files can exhaust extension-host or engine memory. The hard warning level is twice this value, with a 50 MiB floor."
         },
         "arxmlScope.index.enabled": {
           "type": "boolean",

@@ -346,7 +346,6 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		return this.rebuildPromise;
 	}
 
-	/** Reindexes exactly one file; used by the watcher and the rebuild drain. */
 	/**
 	 * Tracks an explicitly opened ECUC buffer. While tracked, the buffer's text is
 	 * indexed even above `arxmlScope.index.maxFileSizeMB`; closing it returns the file
@@ -366,6 +365,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		});
 	}
 
+	/** Reindexes exactly one file; used by the watcher and the rebuild drain. */
 	async reindexFile(uri: vscode.Uri, publish = true): Promise<void> {
 		const settings = indexSettings();
 		if (!indexesFile(uri, settings)) {

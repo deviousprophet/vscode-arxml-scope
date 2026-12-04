@@ -58,35 +58,36 @@ suite('editor activation (AC2, AC3, AC9)', () => {
 		assert.strictEqual(vscode.window.activeTextEditor!.document.uri.toString(), uri.toString());
 	});
 
-	test('AC3: a normally opened arxml still uses the text editor', async () => {
+	test('AC3: a normally opened arxml uses the default custom editor', async () => {
 		const uri = fixtureUri('basic.arxml');
 		// `vscode.open` is the normal open path — the one an Explorer click or
 		// `File: Open File` takes — so it runs editor resolution, which is exactly what
-		// `priority` controls. `showTextDocument` would force the text editor and could
-		// not fail even with a `default` priority, so it would prove nothing here.
+		// `priority` controls.
 		await vscode.commands.executeCommand('vscode.open', uri);
 		await sleep(600);
 
 		const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
-		assert.ok(input instanceof vscode.TabInputText, 'the plain text editor must be used');
-		assert.strictEqual(activeViewType(), undefined, 'the custom editor must not claim the file');
-		assert.ok(vscode.window.activeTextEditor, 'the text editor must be active');
-		assert.strictEqual(vscode.window.activeTextEditor!.document.uri.toString(), uri.toString());
+		assert.ok(input instanceof vscode.TabInputCustom, 'the custom editor is the default');
+		assert.strictEqual(input.viewType, VIEW_TYPE);
+		assert.strictEqual(activeViewType(), VIEW_TYPE);
 	});
 
-	test('AC3: the manifest never claims .arxml by default', () => {
+	test('AC3: the manifest claims .arxml by default and activates its editor', () => {
 		const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
 		const entry = manifest.contributes.customEditors.find(
 			(candidate: { viewType: string }) => candidate.viewType === VIEW_TYPE
 		);
 		assert.ok(entry, 'the editor is contributed');
 		assert.deepStrictEqual(entry.selector, [{ filenamePattern: '*.arxml' }]);
-		assert.strictEqual(entry.priority, 'option', 'a default priority would take over .arxml');
-		assert.deepStrictEqual(manifest.activationEvents, [], 'no activation event claims .arxml');
+		assert.strictEqual(entry.priority, 'default', 'the custom editor is the default for .arxml');
+		assert.ok(
+			manifest.activationEvents.includes(`onCustomEditor:${VIEW_TYPE}`),
+			'the default editor activates its provider'
+		);
 		assert.strictEqual(
 			manifest.contributes.configuration.properties['workbench.editorAssociations'],
 			undefined,
-			'no default editor association is set'
+			'no separate editor association is set'
 		);
 	});
 

@@ -16,7 +16,8 @@ import {
 	EcucCustomEditorProvider,
 	type DefinitionSource,
 } from '../../host/ecucCustomEditorProvider';
-import { openEditor } from './customEditorHarness';
+import { openEditor, type EditorDocument } from './customEditorHarness';
+import { revealRangeInTextEditor, setEcucRevealHandler } from '../../host/navigation';
 import { fixtureText } from '../core/modelTestUtils';
 import { sleep } from './testUtils';
 
@@ -81,7 +82,13 @@ interface Fixture {
 }
 
 async function withEditor(
-	run: (fixture: Fixture, targetUri: vscode.Uri, targetRange: { start: number; end: number }, targetId: string) => Promise<void>
+	run: (
+		fixture: Fixture,
+		targetUri: vscode.Uri,
+		targetRange: { start: number; end: number },
+		targetId: string,
+		targetDocument: EditorDocument
+	) => Promise<void>
 ): Promise<void> {
 	const folder = vscode.workspace.workspaceFolders?.[0];
 	assert.ok(folder, 'the test host has a workspace folder');
@@ -124,7 +131,7 @@ async function withEditor(
 	const sourceStub = stubPanel();
 	const targetStub = stubPanel();
 	await openEditor(provider, vscode.Uri.file(sourceFile), sourceStub.panel);
-	await openEditor(provider, targetUri, targetStub.panel);
+	const targetDocument = await openEditor(provider, targetUri, targetStub.panel);
 	try {
 		await run(
 			{
@@ -139,7 +146,8 @@ async function withEditor(
 			},
 			targetUri,
 			targetRange,
-			targetId
+			targetId,
+			targetDocument
 		);
 	} finally {
 		sourceStub.dispose();
@@ -209,6 +217,21 @@ suite('custom-editor reveal', () => {
 				assert.ok(!spy.calls.includes(targetUri.toString()), 'the reference target was not opened as text');
 			} finally {
 				window.showQuickPick = saved;
+				spy.restore();
+			}
+		});
+	});
+
+	test('the reveal hook leaves small ECUC files to the text editor', async () => {
+		await withEditor(async ({ provider }, targetUri, targetRange, _targetId, targetDocument) => {
+			setEcucRevealHandler((uri, range) => provider.revealOpenOrLarge(uri, range));
+			const spy = spyTextDocuments();
+			try {
+				assert.strictEqual(await provider.revealOpenOrLarge(targetUri, targetRange), false);
+				await revealRangeInTextEditor({ uri: targetUri, text: targetDocument.getText() }, targetRange);
+				assert.ok(spy.calls.includes(targetUri.toString()), 'small targets keep the text editor');
+			} finally {
+				setEcucRevealHandler(undefined);
 				spy.restore();
 			}
 		});

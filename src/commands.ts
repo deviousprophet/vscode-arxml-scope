@@ -8,6 +8,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { scanEcucValues } from './core/ecuc/scanner';
+import { DEFAULT_ENCODING, decodeEcucBytes, detectEcucEncoding } from './host/ecucDocument';
 import { ReferenceNode } from './core/ecuc/model';
 import { exportDiffJson, exportDiffMarkdown } from './core/diff/diffExport';
 import type { DiffDocument } from './core/diff/diffModel';
@@ -75,16 +76,11 @@ async function cycleCrossFileRules(): Promise<void> {
 	await config.update('crossFileRules', next, vscode.ConfigurationTarget.Workspace);
 }
 
-/** Explicit activation (parent D14): gated, then opened with the custom editor. */async function openEcucEditor(uri?: vscode.Uri): Promise<void> {
+/** Explicit activation: the custom editor owns the gate, warning and document. */
+async function openEcucEditor(uri?: vscode.Uri): Promise<void> {
 	const target = uri ?? vscode.window.activeTextEditor?.document.uri;
 	if (!target) {
 		void vscode.window.showInformationMessage('Open an .arxml file first.');
-		return;
-	}
-	const document = await vscode.workspace.openTextDocument(target);
-	const reason = gateReason(document.getText(), target.fsPath);
-	if (reason) {
-		await refuseToTextEditor(document, reason);
 		return;
 	}
 	await vscode.commands.executeCommand('vscode.openWith', target, VIEW_TYPE);
@@ -212,17 +208,18 @@ async function selectAsFirst(compare: CompareSelectionStore, uri?: vscode.Uri): 
 		void vscode.window.showInformationMessage('Select an .arxml file first.');
 		return;
 	}
-	const document = await openForCompare(target);
-	if (document === undefined) {
+	const text = await readForCompare(target);
+	if (text === undefined) {
 		return;
 	}
-	stashFirstFile(compare, target, document);
+	stashFirstFile(compare, target, text);
 }
 
-/** Opens the file for comparison, or warns with the read error. */
-async function openForCompare(target: vscode.Uri): Promise<vscode.TextDocument | undefined> {
+/** Reads a file for the first-file gate without creating a TextDocument. */
+async function readForCompare(target: vscode.Uri): Promise<string | undefined> {
 	try {
-		return await vscode.workspace.openTextDocument(target);
+		const bytes = await vscode.workspace.fs.readFile(target);
+		return decodeEcucBytes(bytes, detectEcucEncoding(bytes) ?? DEFAULT_ENCODING);
 	} catch (error) {
 		void vscode.window.showWarningMessage(
 			`Cannot read "${fileName(target)}" for comparison: ${errorMessage(error)}`
@@ -235,12 +232,8 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-function stashFirstFile(
-	compare: CompareSelectionStore,
-	target: vscode.Uri,
-	document: vscode.TextDocument
-): void {
-	const reason = gateReason(document.getText(), target.fsPath);
+function stashFirstFile(compare: CompareSelectionStore, target: vscode.Uri, text: string): void {
+	const reason = gateReason(text, target.fsPath);
 	if (reason) {
 		void vscode.window.showWarningMessage(reason);
 		return;

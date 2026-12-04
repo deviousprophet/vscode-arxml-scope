@@ -95,6 +95,56 @@ suite('large diff sides', () => {
 		}
 	});
 
+	test('a buffer save refuses when the disk file changed after open', async () => {
+		const { dir, left } = scratchPair();
+		const side = await readDiffSide(left, 1);
+		assert.ok(side);
+		const at = side.text().indexOf('<VALUE>7</VALUE>');
+		assert.ok(await side.applyEdit(at, at + '<VALUE>7</VALUE>'.length, '<VALUE>9</VALUE>'));
+		// Another writer changes the file after the side recorded its disk stamp.
+		fs.writeFileSync(left.fsPath, `${side.text()}\n<!-- other writer -->`, 'utf8');
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		assert.strictEqual(await side.save(), 'refused');
+		assert.ok(side.text().includes('<VALUE>9</VALUE>'), 'the buffer keeps the local edit');
+		side.dispose?.();
+		fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+	});
+
+	test('a buffer save refuses unmappable Windows-1252 text with a warning', async () => {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		assert.ok(folder);
+		const dir = fs.mkdtempSync(path.join(folder.uri.fsPath, 'arxml-large-diff-cp1252-'));
+		const file = path.join(dir, 'cp1252.arxml');
+		const body = '<?xml version="1.0" encoding="windows-1252"?>\n<A>';
+		const bytes = new Uint8Array(body.length + 1);
+		for (let at = 0; at < body.length; at++) {
+			bytes[at] = body.charCodeAt(at);
+		}
+		bytes[body.length] = 0x80;
+		fs.writeFileSync(file, bytes);
+		const uri = vscode.Uri.file(file);
+		const side = await readDiffSide(uri, 1);
+		assert.ok(side);
+		const warningApi = vscode.window as unknown as {
+			showWarningMessage: typeof vscode.window.showWarningMessage;
+		};
+		const saved = warningApi.showWarningMessage;
+		let warned = '';
+		warningApi.showWarningMessage = (async (message: unknown) => {
+			warned = String(message);
+			return undefined;
+		}) as typeof vscode.window.showWarningMessage;
+		try {
+			await side.applyEdit(side.text().length, side.text().length, '\u{1f600}');
+			assert.strictEqual(await side.save(), 'refused');
+			assert.match(warned, /cannot encode.*windows-1252/i);
+		} finally {
+			warningApi.showWarningMessage = saved;
+			side.dispose?.();
+			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
+
 	test('the engine searches and diffs buffer-backed sides', async function () {
 		this.timeout(60_000);
 		const { dir, left, right } = scratchPair();

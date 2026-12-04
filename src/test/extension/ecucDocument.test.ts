@@ -68,6 +68,7 @@ suite('ECUC document buffer', () => {
 		document.markSaved();
 		assert.strictEqual(document.dirty, false);
 		const saved = document.encode();
+		assert.ok(saved, 'the document encodes');
 		await write(uri, saved);
 		assert.deepStrictEqual(fs.readFileSync(uri.fsPath), Buffer.from(saved));
 	});
@@ -85,6 +86,7 @@ suite('ECUC document buffer', () => {
 		assert.strictEqual(document.eol, '\r\n');
 
 		const saved = document.encode();
+		assert.ok(saved, 'the document encodes');
 		assert.deepStrictEqual([...saved.subarray(0, 2)], [0xff, 0xfe]);
 		const decoded = new TextDecoder('utf-16le').decode(saved.subarray(2));
 		assert.strictEqual(decoded, text);
@@ -109,7 +111,60 @@ suite('ECUC document buffer', () => {
 		assert.ok(document.text.includes('\u2019'));
 
 		const saved = document.encode();
+		assert.ok(saved, 'the document encodes');
 		assert.deepStrictEqual([...saved.subarray(ascii.length, ascii.length + 2)], [0x80, 0x92]);
+	});
+
+	test('reports the on-disk byte length', async () => {
+		const dir = tempDirectory();
+		const uri = vscode.Uri.file(path.join(dir, 'bytes.arxml'));
+		const text = '<AUTOSAR>\u20ac</AUTOSAR>';
+		const bytes = withBom([0xef, 0xbb, 0xbf], utf8.encode(text));
+		await write(uri, bytes);
+		const document = await EcucDocument.open(uri, undefined, token);
+		assert.strictEqual(document.sizeBytes, bytes.length);
+	});
+
+	test('refuses to encode unmappable Windows-1252 characters', async () => {
+		const dir = tempDirectory();
+		const uri = vscode.Uri.file(path.join(dir, 'cp1252-refuse.arxml'));
+		const ascii = '<?xml version="1.0" encoding="windows-1252"?>\n<A>';
+		const bytes = new Uint8Array(ascii.length + 1);
+		for (let at = 0; at < ascii.length; at++) {
+			bytes[at] = ascii.charCodeAt(at);
+		}
+		bytes[ascii.length] = 0x80;
+		await write(uri, bytes);
+		const document = await EcucDocument.open(uri, undefined, token);
+		document.applyEdits([{ start: document.text.length, end: document.text.length, text: '\u{1f600}' }]);
+		assert.strictEqual(document.encode(), undefined, 'the emoji is not representable');
+	});
+
+	test('warns and falls back to disk when a backup cannot be parsed', async () => {
+		const dir = tempDirectory();
+		const uri = vscode.Uri.file(path.join(dir, 'bad-backup.arxml'));
+		await write(uri, utf8.encode('<AUTOSAR>7</AUTOSAR>'));
+		const backup = vscode.Uri.file(path.join(dir, 'bad-backup.bin'));
+		await write(backup, utf8.encode('not a backup'));
+
+		const warningApi = vscode.window as unknown as {
+			showWarningMessage: typeof vscode.window.showWarningMessage;
+		};
+		const saved = warningApi.showWarningMessage;
+		let warned = false;
+		warningApi.showWarningMessage = (async () => {
+			warned = true;
+			return undefined;
+		}) as typeof vscode.window.showWarningMessage;
+		try {
+			const document = await EcucDocument.open(uri, backup.toString(), token);
+			assert.strictEqual(document.text, '<AUTOSAR>7</AUTOSAR>');
+			assert.strictEqual(document.dirty, false);
+			assert.ok(warned, 'the unreadable backup is reported');
+			document.dispose();
+		} finally {
+			warningApi.showWarningMessage = saved;
+		}
 	});
 
 	test('restores a dirty backup without losing the disk baseline', async () => {

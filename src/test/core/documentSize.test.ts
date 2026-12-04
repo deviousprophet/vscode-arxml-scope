@@ -29,7 +29,7 @@ suite('ECUC open-size policy', () => {
 		assert.doesNotMatch(over.message, /cannot|refus|not supported/i);
 	});
 
-	test('the hard warning starts at the platform ceiling', () => {
+	test('the hard warning starts at twice the soft limit with a 50 MiB floor', () => {
 		assert.strictEqual(decisionFor(HARD_LARGE_FILE_LIMIT_MB * MiB - 1).warning, 'large');
 		const hard = decisionFor(HARD_LARGE_FILE_LIMIT_MB * MiB);
 		assert.strictEqual(hard.warning, 'hard');
@@ -37,12 +37,13 @@ suite('ECUC open-size policy', () => {
 		assert.match(hard.message, /50 MiB/);
 	});
 
-	test('the soft limit is clamped to the platform ceiling', () => {
-		assert.strictEqual(hardLimitMB(150), HARD_LARGE_FILE_LIMIT_MB);
-		assert.strictEqual(editorLimitMB(150), HARD_LARGE_FILE_LIMIT_MB);
-		const hard = decisionFor(50 * MiB, { limitMB: 150 });
+	test('the soft limit is not clamped and the hard tier scales with it', () => {
+		assert.strictEqual(hardLimitMB(150), 300);
+		assert.strictEqual(editorLimitMB(150), 150);
+		assert.strictEqual(decisionFor(150 * MiB, { limitMB: 150 }).warning, 'large');
+		const hard = decisionFor(300 * MiB, { limitMB: 150 });
 		assert.strictEqual(hard.warning, 'hard');
-		assert.strictEqual(hard.limitMB, HARD_LARGE_FILE_LIMIT_MB);
+		assert.strictEqual(hard.limitMB, 300);
 	});
 
 	test('a low soft limit still keeps the standard hard tier', () => {

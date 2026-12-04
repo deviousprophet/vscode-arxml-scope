@@ -133,7 +133,7 @@ suite('ECUC custom editor lifecycle', () => {
 		const tracked: Array<{ uri: string; text: string }> = [];
 		const source: DefinitionSource = {
 			subscribe: () => ({ dispose: () => undefined }),
-			trackOpenDocument: (uri, text) => {
+			registerOpenDocument: (uri, text) => {
 				tracked.push({ uri: uri.toString(), text: text() });
 				return { dispose: () => undefined };
 			},
@@ -190,13 +190,15 @@ suite('ECUC custom editor lifecycle', () => {
 		subscription.dispose();
 	});
 
-	test('a clean buffer adopts an external change', async () => {
+	test('a clean buffer adopts the latest of two rapid external changes', async () => {
 		const { uri, document } = await openFixture();
-		const changed = document.text.replace('<VALUE>7</VALUE>', '<VALUE>8</VALUE>');
-		assert.notStrictEqual(changed, document.text, 'the fixture has the expected value');
-		fs.writeFileSync(uri.fsPath, changed, 'utf8');
+		const first = document.text.replace('<VALUE>7</VALUE>', '<VALUE>8</VALUE>');
+		const latest = first.replace('<VALUE>8</VALUE>', '<VALUE>10</VALUE>');
+		assert.notStrictEqual(first, document.text, 'the fixture has the expected value');
+		fs.writeFileSync(uri.fsPath, first, 'utf8');
+		fs.writeFileSync(uri.fsPath, latest, 'utf8');
 
-		await waitFor('the external reload', () => document.text === changed, 6_000);
+		await waitFor('the external reload', () => document.text === latest, 6_000);
 		assert.strictEqual(document.dirty, false);
 	});
 
@@ -266,6 +268,59 @@ suite('ECUC custom editor lifecycle', () => {
 		} finally {
 			warningApi.showWarningMessage = saved;
 		}
+	});
+
+	test('Save As moves the document identity, watcher and index registration', async () => {
+		const registered: string[] = [];
+		const released: string[] = [];
+		let releases = 0;
+		const source: DefinitionSource = {
+			subscribe: () => ({ dispose: () => undefined }),
+			registerOpenDocument: (uri) => {
+				registered.push(uri.toString());
+				return { dispose: () => (releases += 1) };
+			},
+		};
+		const { uri, provider, stub, document } = await openFixture(source);
+		const destination = vscode.Uri.file(uri.fsPath.replace('numeric.arxml', 'renamed.arxml'));
+		const token = new vscode.CancellationTokenSource().token;
+		const count = nodeId(document.text, 'Count');
+		await stub.send({ type: 'edit', nodeId: count, field: 'value', value: '42' });
+		await waitFor('the value edit', () => document.text.includes('<VALUE>42</VALUE>'));
+
+		await provider.saveCustomDocumentAs(document, destination, token);
+		assert.strictEqual(document.uri.toString(), destination.toString(), 'the document moved');
+		assert.strictEqual(document.dirty, false);
+		assert.ok(fs.readFileSync(destination.fsPath, 'utf8').includes('<VALUE>42</VALUE>'));
+		assert.ok(releases > 0, 'the old index registration was released');
+		assert.ok(registered.includes(destination.toString()), 'the destination is registered');
+		assert.ok(stub.panel.title.includes('renamed.arxml'), 'the tab title moved');
+
+		await stub.send({ type: 'edit', nodeId: count, field: 'value', value: '43' });
+		await waitFor('the second edit', () => document.text.includes('<VALUE>43</VALUE>'));
+		await provider.saveCustomDocument(document, token);
+		assert.ok(fs.readFileSync(destination.fsPath, 'utf8').includes('<VALUE>43</VALUE>'));
+	});
+
+	test('an undo group from before a restore is refused', async () => {
+		const { provider, stub, document } = await openFixture();
+		const events: Array<vscode.CustomDocumentEditEvent<EcucDocument>> = [];
+		const subscription = provider.onDidChangeCustomDocument((event) => {
+			if ('undo' in event) {
+				events.push(event);
+			}
+		});
+		const original = document.text;
+		const count = nodeId(original, 'Count');
+		const token = new vscode.CancellationTokenSource().token;
+		await stub.send({ type: 'edit', nodeId: count, field: 'value', value: '42' });
+		await waitFor('the value edit', () => document.text.includes('<VALUE>42</VALUE>'));
+		await provider.revertCustomDocument(document, token);
+		const restored = document.text;
+		assert.strictEqual(restored, original);
+		await events.at(-1)!.undo!();
+		assert.strictEqual(document.text, restored, 'a stale undo does not mutate the buffer');
+		subscription.dispose();
 	});
 
 	test('a dirty buffer backs up and reopens with the same bytes', async () => {

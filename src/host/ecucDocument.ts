@@ -18,7 +18,10 @@ export interface EcucTextEdit {
 }
 
 /** The default when the file has no BOM and no XML declaration. */
-const DEFAULT_ENCODING: DetectedEncoding = { label: 'utf-8', bomBytes: 0 };
+export const DEFAULT_ENCODING: DetectedEncoding = { label: 'utf-8', bomBytes: 0 };
+
+/** Above this, VS Code cannot synchronize a text document; use a host buffer. */
+export const TEXT_DOCUMENT_SYNC_LIMIT_BYTES = 50 * 1024 * 1024;
 
 /** The printable half of Windows-1252, for encoding the buffer back to bytes. */
 const CP1252: readonly (readonly [character: number, byte: number])[] = [
@@ -52,17 +55,31 @@ const CP1252: readonly (readonly [character: number, byte: number])[] = [
 ];
 const CP1252_BYTES = new Map(CP1252);
 
-/** Backup payload written while the buffer is dirty. */
-interface EcucBackup {
+/** Backup header written before the raw encoded buffer. */
+interface EcucBackupHeader {
 	version: 1;
 	encoding: DetectedEncoding;
+	byteLength: number;
+}
+
+/** Decoded backup payload: the buffer text and the encoding it was written with. */
+interface EcucBackup {
 	text: string;
+	encoding: DetectedEncoding;
 }
 
 type EcucEndOfLine = '\n' | '\r\n' | '\r';
 
-/** Decodes bytes that `detectEncoding` already labelled. */
-function decode(bytes: Uint8Array, encoding: DetectedEncoding): string {
+/** The encoding a file's bytes declare or carry; UTF-8 when neither is present. */
+export function detectEcucEncoding(bytes: Uint8Array): DetectedEncoding {
+	return detectEncoding(bytes) ?? DEFAULT_ENCODING;
+}
+
+/** Decodes bytes with the detected or supplied encoding, skipping its BOM. */
+export function decodeEcucBytes(
+	bytes: Uint8Array,
+	encoding: DetectedEncoding = detectEcucEncoding(bytes)
+): string {
 	return new TextDecoder(encoding.label).decode(bytes.subarray(encoding.bomBytes));
 }
 
@@ -82,8 +99,11 @@ function hasCrlf(crlf: number, lf: number): boolean {
 }
 
 /** Encodes the buffer with the original BOM, so an unchanged save is byte-identical. */
-function encode(text: string, encoding: DetectedEncoding): Uint8Array {
+function encode(text: string, encoding: DetectedEncoding): Uint8Array | undefined {
 	const body = encodeBody(text, encoding.label);
+	if (body === undefined) {
+		return undefined;
+	}
 	const bytes = new Uint8Array(encoding.bomBytes + body.length);
 	bytes.set(bomBytes(encoding), 0);
 	bytes.set(body, encoding.bomBytes);
@@ -102,7 +122,7 @@ function bomBytes(encoding: DetectedEncoding): Uint8Array {
 	return new Uint8Array();
 }
 
-function encodeBody(text: string, label: string): Uint8Array {
+function encodeBody(text: string, label: string): Uint8Array | undefined {
 	if (isUtf16(label)) {
 		return encodeUtf16(text, label === 'utf-16be');
 	}
@@ -120,8 +140,12 @@ function isSingleByte(label: string): boolean {
 	return label === 'iso-8859-1' || label === 'windows-1252';
 }
 
-function cp1252Byte(code: number): number {
-	return CP1252_BYTES.get(code) ?? (code <= 0xff ? code : 0x3f);
+function cp1252Byte(code: number): number | undefined {
+	const mapped = CP1252_BYTES.get(code);
+	if (mapped !== undefined) {
+		return mapped;
+	}
+	return code <= 0xff ? code : undefined;
 }
 
 function encodeUtf16(text: string, bigEndian: boolean): Uint8Array {
@@ -139,10 +163,17 @@ function encodeUtf16(text: string, bigEndian: boolean): Uint8Array {
 	return bytes;
 }
 
-function encodeSingleByte(text: string, byteFor: (code: number) => number): Uint8Array {
+function encodeSingleByte(
+	text: string,
+	byteFor: (code: number) => number | undefined
+): Uint8Array | undefined {
 	const bytes = new Uint8Array(text.length);
 	for (let at = 0; at < text.length; at++) {
-		bytes[at] = byteFor(text.charCodeAt(at));
+		const byte = byteFor(text.charCodeAt(at));
+		if (byte === undefined) {
+			return undefined;
+		}
+		bytes[at] = byte;
 	}
 	return bytes;
 }
@@ -159,21 +190,38 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null;
 }
 
-function isBackup(value: unknown): value is EcucBackup {
-	if (!isRecord(value)) {
+function warnUnreadableBackup(
+	uri: vscode.Uri,
+	backupId: string | undefined,
+	backup: EcucBackup | undefined
+): void {
+	if (backupId !== undefined && backup === undefined) {
+		void vscode.window.showWarningMessage(
+			`The recovery backup for "${uri.fsPath}" could not be read; opened the file on disk instead.`
+		);
+	}
+}
+
+function isBackupHeader(value: unknown): value is EcucBackupHeader {
+	if (!isRecord(value) || value.version !== 1) {
 		return false;
 	}
-	return value.version === 1 && typeof value.text === 'string' && isDetectedEncoding(value.encoding);
+	return isDetectedEncoding(value.encoding) && isByteLength(value.byteLength);
+}
+
+function isByteLength(value: unknown): value is number {
+	return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
 export class EcucDocument implements vscode.CustomDocument {
-	readonly uri: vscode.Uri;
+	private _uri: vscode.Uri;
 
 	private _text: string;
 	private _savedText: string;
 	private _encoding: DetectedEncoding;
 	private _eol: EcucEndOfLine;
 	private _version: number;
+	private _sizeBytes: number;
 	private _disposed = false;
 	private readonly disposeEmitter = new vscode.EventEmitter<void>();
 
@@ -182,14 +230,16 @@ export class EcucDocument implements vscode.CustomDocument {
 		text: string,
 		savedText: string,
 		encoding: DetectedEncoding,
-		version: number
+		version: number,
+		sizeBytes: number
 	) {
-		this.uri = uri;
+		this._uri = uri;
 		this._text = text;
 		this._savedText = savedText;
 		this._encoding = encoding;
 		this._eol = detectEol(text);
 		this._version = version;
+		this._sizeBytes = sizeBytes;
 	}
 
 	/** Reads the file with `workspace.fs`; a backup, when present, becomes the buffer. */
@@ -199,13 +249,17 @@ export class EcucDocument implements vscode.CustomDocument {
 		token: vscode.CancellationToken
 	): Promise<EcucDocument> {
 		const diskBytes = await vscode.workspace.fs.readFile(uri);
-		const diskEncoding = detectEncoding(diskBytes) ?? DEFAULT_ENCODING;
-		const diskText = decode(diskBytes, diskEncoding);
+		const diskEncoding = detectEcucEncoding(diskBytes);
+		const diskText = decodeEcucBytes(diskBytes, diskEncoding);
 		const backup = backupId === undefined ? undefined : await readBackup(backupId, token);
-		if (backup === undefined) {
-			return new EcucDocument(uri, diskText, diskText, diskEncoding, 1);
-		}
-		return new EcucDocument(uri, backup.text, diskText, backup.encoding, 2);
+		warnUnreadableBackup(uri, backupId, backup);
+		return backup === undefined
+			? new EcucDocument(uri, diskText, diskText, diskEncoding, 1, diskBytes.length)
+			: new EcucDocument(uri, backup.text, diskText, backup.encoding, 2, diskBytes.length);
+	}
+
+	get uri(): vscode.Uri {
+		return this._uri;
 	}
 
 	get text(): string {
@@ -213,7 +267,7 @@ export class EcucDocument implements vscode.CustomDocument {
 	}
 
 	get contentId(): string {
-		return `${this.uri.toString()}:${this._version}`;
+		return `${this._uri.toString()}:${this._version}`;
 	}
 
 	get version(): number {
@@ -230,6 +284,16 @@ export class EcucDocument implements vscode.CustomDocument {
 
 	get eol(): EcucEndOfLine {
 		return this._eol;
+	}
+
+	/** The byte length read from disk at open or the last restore. */
+	get sizeBytes(): number {
+		return this._sizeBytes;
+	}
+
+	/** Moves the document identity after Save As. */
+	moveTo(uri: vscode.Uri): void {
+		this._uri = uri;
 	}
 
 	get onDidDispose(): vscode.Event<void> {
@@ -258,20 +322,26 @@ export class EcucDocument implements vscode.CustomDocument {
 		return applied.inverse;
 	}
 
-	/** The current bytes, including the BOM the file arrived with. */
-	encode(): Uint8Array {
+	/** The current bytes, including the BOM the file arrived with; undefined when unmappable. */
+	encode(): Uint8Array | undefined {
 		return encode(this._text, this._encoding);
 	}
 
 	/** Marks the buffer as matching the file on disk. */
-	markSaved(): void {
+	markSaved(sizeBytes?: number): void {
 		this._savedText = this._text;
+		if (sizeBytes !== undefined) {
+			this._sizeBytes = sizeBytes;
+		}
 	}
 
 	/** Replaces the buffer with a fresh disk read, keeping the document identity. */
-	restore(text: string, encoding: DetectedEncoding): void {
+	restore(text: string, encoding: DetectedEncoding, sizeBytes?: number): void {
 		this._encoding = encoding;
 		this._savedText = text;
+		if (sizeBytes !== undefined) {
+			this._sizeBytes = sizeBytes;
+		}
 		this.replaceText(text);
 	}
 
@@ -351,23 +421,94 @@ function backupUri(backupId: string): vscode.Uri {
 }
 
 function parseBackup(bytes: Uint8Array): EcucBackup | undefined {
+	const breakAt = bytes.indexOf(10);
+	if (breakAt <= 0) {
+		return undefined;
+	}
+	const header = parseBackupHeader(bytes, breakAt);
+	if (header === undefined) {
+		return undefined;
+	}
+	const body = bytes.subarray(breakAt + 1);
+	if (body.length !== header.byteLength) {
+		return undefined;
+	}
+	return { text: decodeEcucBytes(body, header.encoding), encoding: header.encoding };
+}
+
+function parseBackupHeader(bytes: Uint8Array, breakAt: number): EcucBackupHeader | undefined {
 	try {
-		const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-		return isBackup(parsed) ? parsed : undefined;
+		const header: unknown = JSON.parse(new TextDecoder().decode(bytes.subarray(0, breakAt)));
+		return isBackupHeader(header) ? header : undefined;
 	} catch {
 		return undefined;
 	}
 }
 
+/** The bytes for one backup: a JSON header line followed by the encoded buffer. */
+function backupPayload(document: EcucDocument): Uint8Array | undefined {
+	const body = document.encode();
+	if (body === undefined) {
+		return undefined;
+	}
+	const header: EcucBackupHeader = {
+		version: 1,
+		encoding: document.encoding,
+		byteLength: body.length
+	};
+	const headerBytes = new TextEncoder().encode(`${JSON.stringify(header)}\n`);
+	const bytes = new Uint8Array(headerBytes.length + body.length);
+	bytes.set(headerBytes, 0);
+	bytes.set(body, headerBytes.length);
+	return bytes;
+}
+
+interface BackupJob {
+	running: Promise<void>;
+	next?: Uint8Array;
+}
+
+/** One in-flight backup write per destination; rapid calls keep only the latest bytes. */
+const backupJobs = new Map<string, BackupJob>();
+
 /** Writes the dirty buffer for VS Code's hot-exit restore. */
-export async function writeEcucBackup(
+export function writeEcucBackup(
 	document: EcucDocument,
 	destination: vscode.Uri,
 	token: vscode.CancellationToken
 ): Promise<void> {
-	const payload: EcucBackup = { version: 1, encoding: document.encoding, text: document.text };
-	const bytes = new TextEncoder().encode(JSON.stringify(payload));
-	if (!token.isCancellationRequested) {
-		await vscode.workspace.fs.writeFile(destination, bytes);
+	const bytes = backupPayload(document);
+	if (bytes === undefined) {
+		void vscode.window.showWarningMessage(`Cannot encode this document as ${document.encoding.label}; backup skipped.`);
+		return Promise.resolve();
 	}
+	if (token.isCancellationRequested) {
+		return Promise.resolve();
+	}
+	const key = destination.toString();
+	const running = backupJobs.get(key);
+	if (running !== undefined) {
+		running.next = bytes;
+		return running.running;
+	}
+	const job: BackupJob = { running: Promise.resolve(), next: bytes };
+	job.running = (async () => {
+		while (true) {
+			const payload = job.next;
+			if (payload !== undefined) {
+				job.next = undefined;
+				await vscode.workspace.fs.writeFile(destination, payload);
+				continue;
+			}
+			// Yield once so a call that arrives as the loop drains still lands in `next`.
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			if (job.next === undefined) {
+				return;
+			}
+		}
+	})().finally(() => {
+		backupJobs.delete(key);
+	});
+	backupJobs.set(key, job);
+	return job.running;
 }

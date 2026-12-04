@@ -13,12 +13,8 @@
  *   ARXML_SCOPE_CAPACITY=1 ARXML_SCOPE_CAPACITY_MIB=100 npx vscode-test --fgrep "CAPACITY-MEASURE" --timeout 600000
  *   ARXML_SCOPE_CAPACITY=1 ARXML_SCOPE_CAPACITY_MIB=200 npx vscode-test --fgrep "CAPACITY-MEASURE" --timeout 900000
  *
- * Desktop VS Code refuses to synchronize extension-host text documents above
- * 50 MB ("Files above 50MB cannot be synchronized with extensions"). Above that
- * size the harness feeds the provider a read-only document shape backed by the
- * generated text and prints `documentSource: "synthetic"`; the provider, scan,
- * rows and engine are still the real ones. Below it the real `TextDocument` and
- * one edit round trip are measured.
+ * The provider is a custom document, so there is no text-document sync ceiling:
+ * every size is measured through the same `workspace.fs` read and host buffer.
  *
  * The line printed starts with `CAPACITY-MEASURE`. Record it in
  * `docs/contributor/BENCHMARKS.md`.
@@ -102,7 +98,7 @@ function documents(messages: MeasuredMessage[]): MeasuredMessage[] {
  * Above VS Code's extension-host document limit no real `TextDocument` can be
  * created, so the provider gets a read-only shape backed by the generated text.
  * Everything below that point is the real provider, scan, row build and engine;
- * only VS Code's own document synchronization is skipped.
+ * The generated file is read via `workspace.fs`, never a TextDocument.
  */
 function syntheticDocument(uri: vscode.Uri, text: string): vscode.TextDocument {
 	return {
@@ -229,8 +225,8 @@ async function runCapacity(targetMiB: number): Promise<Record<string, unknown>> 
 	const engine = await resolveEngine(repoRoot);
 	const realShowWarning = vscode.window.showWarningMessage;
 	try {
-		// The measurement drives the editor path, not the warning. Keep the limit at
-		// the platform ceiling and answer the modal with Open Anyway for larger sizes.
+		// The measurement drives the editor path, not the warning. Keep a low limit and
+		// answer the modal with Open Anyway for larger sizes.
 		await config.update('largeFileLimitMB', 50, vscode.ConfigurationTarget.Workspace);
 		(vscode.window as unknown as { showWarningMessage: typeof vscode.window.showWarningMessage }).showWarningMessage =
 			(async () => 'Open Anyway') as typeof vscode.window.showWarningMessage;

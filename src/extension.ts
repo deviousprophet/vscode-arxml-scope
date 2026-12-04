@@ -3,6 +3,7 @@
 import * as vscode from 'vscode';
 import { registerCommands } from './commands';
 import { DiffPanel } from './host/diffPanel';
+import { setEcucRevealHandler } from './host/navigation';
 import { ConditionValueStore } from './host/conditionValues';
 import { EcucCustomEditorProvider, VIEW_TYPE } from './host/ecucCustomEditorProvider';
 import { CompareSelectionStore } from './host/compareSelection';
@@ -61,9 +62,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 			new GitRevisionContentProvider()
 		)
 	);
-	// The ECUC editor. `priority: "option"` in the manifest is what keeps a normally
-	// opened `.arxml` in the text editor: the view is reachable only
-	// through the command, the menu entry, or *Open With…*.
+	// The ECUC editor is the default `.arxml` editor at every size; the text editor
+	// stays available through *Open With…*. The custom document owns the buffer, so
+	// no TextDocument is created for the file.
 	// Condition values are per-workspace state, never a file beside the ARXML.
 	const bootLog = vscode.window.createOutputChannel('ARXML Scope Editor');
 	context.subscriptions.push(bootLog);
@@ -81,6 +82,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 		})
 	);
 	DiffPanel.setRevealTarget((uri, range) => ecucProvider.revealRange(uri, range));
+	setEcucRevealHandler((uri, range) => ecucProvider.revealOpenOrLarge(uri, range));
 	registerCommands(context, ecucProvider, new CompareSelectionStore(), indexService, resolvedEngine);
 	return {
 		indexStats: () => indexService.stats(),
