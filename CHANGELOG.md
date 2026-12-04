@@ -5,15 +5,22 @@ All notable changes to the ARXML Scope extension will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.16.0] - 2026-12-04
+
+### Added
+
+- ECUC Values files of any size are indexed when opened explicitly, even above the background index size cap, so navigation and validation work in them
+- The semantic diff handles large files on both sides, with copy, save, search and reveal available
 
 ### Changed
 
-- The ECUC editor no longer warns or caps by file size; every file opens in the custom editor, and the text editor is only an explicit **Open With…** choice.
-- The semantic diff warns above 50 MiB per side and always lets **Open Anyway** continue; it never opens the text editor automatically.
-- The ECUC editor now uses a custom document instead of a VS Code text document, so files above 50 MB open with the same editing, save, undo/redo, validation, cross-file navigation and diff features as smaller files.
-- Explicitly opened large files are indexed even above the background index cap, and large diff sides use host buffers so copy, save, search and reveal work without a text document.
-- Large diff pairs are covered by a 20 MB stream regression so a corrupted engine frame is caught before release.
+- Every ARXML file opens in the ECUC Values Editor regardless of size, with the same editing, save, undo/redo, validation, navigation, search and diff as smaller files; the text editor is only an explicit **Open With…** choice
+- The semantic diff warns above 50 MiB per side and continues with **Open Anyway**
+- The **ARXML Scope** context menu keeps open actions in their own top section and compare actions in their own section
+
+### Removed
+
+- The **Reveal in ECUC Editor** command
 
 ## [0.15.0] - 2026-12-03
 
