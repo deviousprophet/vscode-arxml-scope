@@ -1,2 +1,0 @@
-{"file": ".trellis/spec/frontend/testing.md", "reason": "Verify the 20 MB diff regression and full gates."}
-{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Verify no warning message or size gate remains."}

@@ -1,3 +1,0 @@
-{"file": ".trellis/spec/frontend/testing.md", "reason": "Regression and full-gate expectations."}
-{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Frame protocol and message-union boundaries."}
-{"file": "docs/contributor/ENGINE.md", "reason": "Engine frame and diff stream protocol."}
