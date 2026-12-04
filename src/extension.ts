@@ -2,6 +2,7 @@
 // Import the module and reference it with the alias vscode in your code below
 import * as vscode from 'vscode';
 import { registerCommands } from './commands';
+import { DiffPanel } from './host/diffPanel';
 import { ConditionValueStore } from './host/conditionValues';
 import { EcucCustomEditorProvider, VIEW_TYPE } from './host/ecucCustomEditorProvider';
 import { CompareSelectionStore } from './host/compareSelection';
@@ -79,6 +80,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 			webviewOptions: { retainContextWhenHidden: true },
 		})
 	);
+	DiffPanel.setRevealTarget((uri, range) => ecucProvider.revealRange(uri, range));
 	registerCommands(context, ecucProvider, new CompareSelectionStore(), indexService, resolvedEngine);
 	return {
 		indexStats: () => indexService.stats(),

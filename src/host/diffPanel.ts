@@ -1,9 +1,9 @@
 /**
  * The semantic diff panel.
  *
- * Both files are read through `workspace.openTextDocument`, so unsaved buffers are
- * compared. The page is read-only: nothing here uses `WorkspaceEdit`, writes a
- * file, or repairs anything. Every listener and timer is disposed with the panel.
+ * Small sides are plain `TextDocument`s so unsaved buffers are compared. A side
+ * above the text-document sync ceiling is a host-owned `EcucDocument` buffer read
+ * through `workspace.fs`, with the same copy/merge/save/search features.
  *
  * Refresh is a full re-scan after a short debounce, not an incremental update; the
  * page keeps its view mode, swap state, collapse set, selection, search and scroll.
@@ -22,7 +22,7 @@ import { applyDiffPatch } from '../core/diff/diffPatch';
 import type { CoreEngine, EngineCopyRequest, EngineDiffPatchResult, EngineDiffSide } from './engine/coreEngine';
 import { diffShell } from './webviewShell';
 import { fileName } from './compareSelection';
-import { gateReason } from './ecucCustomEditorProvider';
+import { gateReason, VIEW_TYPE } from './ecucCustomEditorProvider';
 import { diffDecisionFor } from '../core/ecuc/documentSize';
 import { revealRangeInTextEditor } from './navigation';
 import { watchBoot } from './bootWatchdog';
@@ -30,6 +30,8 @@ import { copyDirty } from './copyDirty';
 import { CopyClock, logCopyTiming } from './copyTiming';
 import { isDiffWebviewMessage } from '../diffProtocol';
 import type { DiffNoticeAction, DiffWebviewToProvider } from '../diffProtocol';
+import { EcucDocument } from './ecucDocument';
+import { detectEncoding } from '../core/text/encoding';
 
 /** Re-scan debounce: one edit produces one refresh. */
 const REFRESH_DEBOUNCE_MS = 150;
@@ -39,12 +41,6 @@ const BOOT_TIMEOUT_MS = 10_000;
 
 function label(uri: vscode.Uri): FileLabel {
 	return { name: fileName(uri), path: uri.fsPath };
-}
-
-/** Whether one of the compared buffers has unsaved edits. */
-function isDirty(uri: vscode.Uri): boolean {
-	const target = uri.toString();
-	return vscode.workspace.textDocuments.some((open) => open.uri.toString() === target && open.isDirty);
 }
 
 /** The pane label, with the unsaved-edit marker VS Code uses in its own titles. */
@@ -57,9 +53,32 @@ function semanticDefault(): boolean {
 	return vscode.workspace.getConfiguration('arxmlScope.diff').get<boolean>('semanticMatching', true);
 }
 
+/**
+ * One compared side. Small files use VS Code's text document; large files use a
+ * host-owned buffer. Both expose the same edit/save/reveal surface so every diff
+ * feature is implemented once.
+ */
+export interface DiffSide {
+	readonly uri: vscode.Uri;
+	text(): string;
+	version(): number;
+	dirty(): boolean;
+	sizeBytes(): number;
+	save(): Promise<DiffSaveOutcome>;
+	applyEdit(start: number, end: number, text: string): Promise<boolean>;
+	/** Re-reads the file from disk (buffer side) or accepts the live text (text side). */
+	reload(): Promise<void>;
+	reveal(
+		range: { start: number; end: number },
+		viewColumn?: vscode.ViewColumn,
+		mode?: 'replace' | 'beside'
+	): Promise<void>;
+	dispose?(): void;
+}
+
 /** One side opened in the engine; the version makes a toggle safely reuse it. */
-interface PreparedSide {
-	document: vscode.TextDocument;
+export interface PreparedSide {
+	side: DiffSide;
 	version: number;
 	docId: number;
 }
@@ -67,20 +86,47 @@ interface PreparedSide {
 /** Both sides, or `undefined` when either cannot be read (the read already warned). */
 async function readBoth(
 	leftUri: vscode.Uri,
-	rightUri: vscode.Uri
-): Promise<{ left: vscode.TextDocument; right: vscode.TextDocument } | undefined> {
-	const left = await readDocument(leftUri);
+	rightUri: vscode.Uri,
+	bufferSideLimitBytes: number,
+	revealTarget?: DiffPanelOptions['revealTarget']
+): Promise<{ left: DiffSide; right: DiffSide } | undefined> {
+	const left = await readDiffSide(leftUri, bufferSideLimitBytes, revealTarget);
 	if (!left) {
 		return undefined;
 	}
-	const right = await readDocument(rightUri);
-	return right === undefined ? undefined : { left, right };
+	const right = await readDiffSide(rightUri, bufferSideLimitBytes, revealTarget);
+	if (!right) {
+		left.dispose?.();
+		return undefined;
+	}
+	return { left, right };
+}
+
+/** Picks the adapter from the on-disk size without opening a text document first. */
+export async function readDiffSide(
+	uri: vscode.Uri,
+	bufferSideLimitBytes: number,
+	revealTarget?: DiffPanelOptions['revealTarget']
+): Promise<DiffSide | undefined> {
+	if (uri.scheme === 'file') {
+		try {
+			const stat = await vscode.workspace.fs.stat(uri);
+			if (stat.size > bufferSideLimitBytes) {
+				return BufferDiffSide.open(uri, revealTarget);
+			}
+		} catch (error) {
+			warnUnreadable(uri, error);
+			return undefined;
+		}
+	}
+	const document = await readDocument(uri);
+	return document === undefined ? undefined : new TextDiffSide(document);
 }
 
 /** Opens both sides in the engine and builds their first document. */
 async function firstDocument(
 	engine: CoreEngine,
-	sides: { left: vscode.TextDocument; right: vscode.TextDocument },
+	sides: { left: DiffSide; right: DiffSide },
 	leftLabel: FileLabel,
 	rightLabel: FileLabel
 ): Promise<{ preparedLeft: PreparedSide; preparedRight: PreparedSide; current: DiffDocument } | undefined> {
@@ -100,12 +146,12 @@ async function firstDocument(
 }
 
 /** The engine builds the rows and the diff; the host only uploads text. */
-async function prepareSide(engine: CoreEngine, document: vscode.TextDocument): Promise<PreparedSide> {
-	const docId = await engine.openDocument(document.uri.toString(), () => document.getText(), {
+export async function prepareSide(engine: CoreEngine, side: DiffSide): Promise<PreparedSide> {
+	const docId = await engine.openDocument(side.uri.toString(), () => side.text(), {
 		sort: 'all',
 		sortExcept: SORT_EXCEPTIONS
 	});
-	return { document, version: document.version, docId };
+	return { side, version: side.version(), docId };
 }
 
 function engineSide(side: PreparedSide, label: FileLabel): EngineDiffSide {
@@ -113,13 +159,8 @@ function engineSide(side: PreparedSide, label: FileLabel): EngineDiffSide {
 }
 
 /** The first refusal reason for either side, or `undefined` when both pass the ECUC gate. */
-function firstGateReason(
-	left: vscode.TextDocument,
-	leftUri: vscode.Uri,
-	right: vscode.TextDocument,
-	rightUri: vscode.Uri
-): string | undefined {
-	return gateReason(left.getText(), leftUri.fsPath) ?? gateReason(right.getText(), rightUri.fsPath);
+function firstGateReason(left: DiffSide, right: DiffSide): string | undefined {
+	return gateReason(left.text(), left.uri.fsPath) ?? gateReason(right.text(), right.uri.fsPath);
 }
 
 /**
@@ -127,16 +168,11 @@ function firstGateReason(
  * gate copy belongs to the open command; here the panel stays on its last good
  * comparison, so the message says that and offers a reload.
  */
-function staleSideNotice(
-	left: vscode.TextDocument,
-	leftUri: vscode.Uri,
-	right: vscode.TextDocument,
-	rightUri: vscode.Uri
-): string | undefined {
-	const side = gateReason(left.getText(), leftUri.fsPath)
-		? leftUri
-		: gateReason(right.getText(), rightUri.fsPath)
-			? rightUri
+function staleSideNotice(left: DiffSide, right: DiffSide): string | undefined {
+	const side = gateReason(left.text(), left.uri.fsPath)
+		? left.uri
+		: gateReason(right.text(), right.uri.fsPath)
+			? right.uri
 			: undefined;
 	if (side === undefined) {
 		return undefined;
@@ -193,6 +229,153 @@ export async function saveDiffDocument(uri: vscode.Uri): Promise<DiffSaveOutcome
 	return (await document.save()) ? 'saved' : 'refused';
 }
 
+/** Above this, VS Code cannot synchronize a text document; use the host buffer. */
+export const DEFAULT_BUFFER_SIDE_LIMIT_BYTES = 50 * 1024 * 1024;
+
+/** Small-file adapter: keeps every existing TextDocument behaviour. */
+class TextDiffSide implements DiffSide {
+	constructor(private readonly document: vscode.TextDocument) {}
+
+	get uri(): vscode.Uri {
+		return this.document.uri;
+	}
+
+	text(): string {
+		return this.document.getText();
+	}
+
+	version(): number {
+		return this.document.version;
+	}
+
+	dirty(): boolean {
+		return this.document.isDirty;
+	}
+
+	sizeBytes(): number {
+		return Buffer.byteLength(this.document.getText(), 'utf8');
+	}
+
+	save(): Promise<DiffSaveOutcome> {
+		return saveDiffDocument(this.document.uri);
+	}
+
+	async applyEdit(start: number, end: number, text: string): Promise<boolean> {
+		const edit = new vscode.WorkspaceEdit();
+		edit.replace(
+			this.document.uri,
+			new vscode.Range(this.document.positionAt(start), this.document.positionAt(end)),
+			text
+		);
+		return vscode.workspace.applyEdit(edit);
+	}
+
+	async reload(): Promise<void> {
+		// A text document already reflects the live buffer; VS Code owns disk reload.
+	}
+
+	async reveal(
+		range: { start: number; end: number },
+		viewColumn?: vscode.ViewColumn,
+		mode?: 'replace' | 'beside'
+	): Promise<void> {
+		await revealRangeInTextEditor(this.document, range, { viewColumn, mode });
+	}
+}
+
+/** Large-file adapter: a host-owned buffer, read and written with `workspace.fs`. */
+class BufferDiffSide implements DiffSide {
+	private constructor(
+		private readonly document: EcucDocument,
+		private readonly revealTarget?: DiffPanelOptions['revealTarget']
+	) {}
+
+	static async open(
+		uri: vscode.Uri,
+		revealTarget?: DiffPanelOptions['revealTarget']
+	): Promise<BufferDiffSide> {
+		const token = new vscode.CancellationTokenSource().token;
+		return new BufferDiffSide(await EcucDocument.open(uri, undefined, token), revealTarget);
+	}
+
+	get uri(): vscode.Uri {
+		return this.document.uri;
+	}
+
+	text(): string {
+		return this.document.text;
+	}
+
+	version(): number {
+		return this.document.version;
+	}
+
+	dirty(): boolean {
+		return this.document.dirty;
+	}
+
+	sizeBytes(): number {
+		return Buffer.byteLength(this.document.text, 'utf8');
+	}
+
+	async save(): Promise<DiffSaveOutcome> {
+		if (!this.document.dirty) {
+			return 'clean';
+		}
+		try {
+			const version = this.document.version;
+			await vscode.workspace.fs.writeFile(this.document.uri, this.document.encode());
+			if (this.document.version === version) {
+				this.document.markSaved();
+			}
+			copyDirty.clear(this.document.uri);
+			return 'saved';
+		} catch {
+			return 'refused';
+		}
+	}
+
+	async applyEdit(start: number, end: number, text: string): Promise<boolean> {
+		try {
+			this.document.applyEdits([{ start, end, text }]);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	async reload(): Promise<void> {
+		const bytes = await vscode.workspace.fs.readFile(this.document.uri);
+		const encoding = detectEncoding(bytes) ?? { label: 'utf-8', bomBytes: 0 };
+		const text = new TextDecoder(encoding.label).decode(bytes.subarray(encoding.bomBytes));
+		this.document.restore(text, encoding);
+	}
+
+	async reveal(
+		range: { start: number; end: number },
+		_viewColumn?: vscode.ViewColumn,
+		_mode?: 'replace' | 'beside'
+	): Promise<void> {
+		if (this.revealTarget !== undefined) {
+			await this.revealTarget(this.document.uri, range);
+			return;
+		}
+		// No provider reference in this panel; open the custom editor without a
+		// TextDocument. Callers that can select the node pass `revealTarget`.
+		await vscode.commands.executeCommand('vscode.openWith', this.document.uri, VIEW_TYPE);
+	}
+
+	dispose(): void {
+		this.document.dispose();
+	}
+}
+
+function warnUnreadable(uri: vscode.Uri, error: unknown): void {
+	void vscode.window.showWarningMessage(
+		`Cannot read "${fileName(uri)}" for comparison: ${error instanceof Error ? error.message : String(error)}`
+	);
+}
+
 /** Optional overrides for a compare that has no ordinary pair of file labels. */
 interface DiffPanelOptions {
 	/** Pane label for the left side, e.g. `<ref>:<path>` for a Git revision. */
@@ -201,6 +384,10 @@ interface DiffPanelOptions {
 	rightLabel?: FileLabel;
 	/** A side whose document is virtual and must never be saved. */
 	readOnlySide?: 'left' | 'right';
+	/** Above this many bytes a side is a host buffer instead of a TextDocument. */
+	bufferSideLimitBytes?: number;
+	/** Reveals a large side's range in the ECUC editor; supplied by the command layer. */
+	revealTarget?: (uri: vscode.Uri, range: { start: number; end: number }) => Promise<void>;
 }
 
 interface DiffSnapshot {
@@ -211,6 +398,14 @@ interface DiffSnapshot {
 export class DiffPanel {
 	public static readonly viewType = 'vscode-arxml-scope.diff';
 	private static readonly panels = new Map<vscode.WebviewPanel, DiffSnapshot>();
+	/** Set once at activation so a large side can reveal nodes in the ECUC editor. */
+	private static revealTarget: ((uri: vscode.Uri, range: { start: number; end: number }) => Promise<void>) | undefined;
+
+	static setRevealTarget(
+		revealTarget: (uri: vscode.Uri, range: { start: number; end: number }) => Promise<void>
+	): void {
+		DiffPanel.revealTarget = revealTarget;
+	}
 
 	/** The document of the active diff panel, or the most recently updated one. */
 	public static currentDocument(): DiffDocument | undefined {
@@ -236,14 +431,8 @@ export class DiffPanel {
 	}
 
 	/** Warns once for a large diff pair; true when the user chose Open Anyway. */
-	private static async confirmDiffSize(
-		left: vscode.TextDocument,
-		right: vscode.TextDocument
-	): Promise<boolean> {
-		const sizeWarning = diffDecisionFor(
-			Buffer.byteLength(left.getText(), 'utf8'),
-			Buffer.byteLength(right.getText(), 'utf8')
-		);
+	private static async confirmDiffSize(left: DiffSide, right: DiffSide): Promise<boolean> {
+		const sizeWarning = diffDecisionFor(left.sizeBytes(), right.sizeBytes());
 		if (!sizeWarning.warning) {
 			return true;
 		}
@@ -262,15 +451,23 @@ export class DiffPanel {
 
 	private static async readDiffSides(
 		leftUri: vscode.Uri,
-		rightUri: vscode.Uri
-	): Promise<{ left: vscode.TextDocument; right: vscode.TextDocument } | undefined> {
-		const sides = await readBoth(leftUri, rightUri);
+		rightUri: vscode.Uri,
+		options: DiffPanelOptions
+	): Promise<{ left: DiffSide; right: DiffSide } | undefined> {
+		const sides = await readBoth(
+			leftUri,
+			rightUri,
+			options.bufferSideLimitBytes ?? DEFAULT_BUFFER_SIDE_LIMIT_BYTES,
+			options.revealTarget
+		);
 		if (sides === undefined) {
 			return undefined;
 		}
-		const reason = firstGateReason(sides.left, leftUri, sides.right, rightUri);
+		const reason = firstGateReason(sides.left, sides.right);
 		if (reason) {
 			void vscode.window.showWarningMessage(reason);
+			sides.left.dispose?.();
+			sides.right.dispose?.();
 			return undefined;
 		}
 		return sides;
@@ -287,7 +484,8 @@ export class DiffPanel {
 		engine: CoreEngine,
 		options: DiffPanelOptions = {}
 	): Promise<boolean> {
-		const sides = await DiffPanel.readDiffSides(leftUri, rightUri);
+		options = { ...options, revealTarget: options.revealTarget ?? DiffPanel.revealTarget };
+		const sides = await DiffPanel.readDiffSides(leftUri, rightUri, options);
 		if (sides === undefined) {
 			return false;
 		}
@@ -296,13 +494,22 @@ export class DiffPanel {
 		// per-side limit, and `Open Anyway` always continues. Cancel closes nothing
 		// automatically, including the text editor.
 		if (!(await DiffPanel.confirmDiffSize(sides.left, sides.right))) {
+			sides.left.dispose?.();
+			sides.right.dispose?.();
 			return false;
 		}
 
 		const { leftLabel, rightLabel } = DiffPanel.paneLabels(leftUri, rightUri, options);
 		const readOnlySide = options.readOnlySide;
+		const leftSide = sides.left;
+		const rightSide = sides.right;
+		const sideOf = (which: 'left' | 'right'): DiffSide => (which === 'left' ? leftSide : rightSide);
+		const otherSide = (which: 'left' | 'right'): DiffSide =>
+			which === 'left' ? rightSide : leftSide;
 		const initial = await firstDocument(engine, sides, leftLabel, rightLabel);
 		if (initial === undefined) {
+			sides.left.dispose?.();
+			sides.right.dispose?.();
 			return false;
 		}
 		let { preparedLeft, preparedRight, current } = initial;
@@ -351,8 +558,8 @@ export class DiffPanel {
 
 		/** The label each side has right now: a dirty buffer carries the marker. */
 		const labelsNow = (): [string, string] => [
-			paneLabel(leftLabel.name, isDirty(leftUri)),
-			paneLabel(rightLabel.name, isDirty(rightUri)),
+			paneLabel(leftLabel.name, leftSide.dirty()),
+			paneLabel(rightLabel.name, rightSide.dirty()),
 		];
 
 		/** The copied-but-unsaved rows each side currently owns. */
@@ -394,14 +601,10 @@ export class DiffPanel {
 		};
 
 		/** Re-opens both sides in the engine; false when a newer refresh won the race. */
-		const reopenSides = async (
-			generation: number,
-			nextLeft: vscode.TextDocument,
-			nextRight: vscode.TextDocument
-		): Promise<boolean> => {
+		const reopenSides = async (generation: number): Promise<boolean> => {
 			const previous = [preparedLeft, preparedRight];
-			preparedLeft = await prepareSide(engine, nextLeft);
-			preparedRight = await prepareSide(engine, nextRight);
+			preparedLeft = await prepareSide(engine, leftSide);
+			preparedRight = await prepareSide(engine, rightSide);
 			if (isStale(disposed, generation, documentGeneration)) {
 				void engine.closeDocument(preparedLeft.docId);
 				void engine.closeDocument(preparedRight.docId);
@@ -420,20 +623,22 @@ export class DiffPanel {
 			}
 		};
 
-		const refreshDocuments = async (generation: number): Promise<void> => {
-			const nextLeft = await vscode.workspace.openTextDocument(leftUri);
-			const nextRight = await vscode.workspace.openTextDocument(rightUri);
+		const refreshDocuments = async (generation: number, reloadFromDisk: boolean): Promise<void> => {
+			if (reloadFromDisk) {
+				await leftSide.reload();
+				await rightSide.reload();
+			}
 			if (isStale(disposed, generation, documentGeneration)) {
 				return;
 			}
-			const why = staleSideNotice(nextLeft, leftUri, nextRight, rightUri);
+			const why = staleSideNotice(leftSide, rightSide);
 			if (why) {
 				// Keep the last good document: the page still shows a useful
 				// comparison and the notice explains why it stopped updating.
 				await postError(why, { kind: 'reload', label: 'Reload comparison' });
 				return;
 			}
-			if (!(await reopenSides(generation, nextLeft, nextRight))) {
+			if (!(await reopenSides(generation))) {
 				return;
 			}
 			current = await engine.computeDiff(
@@ -451,10 +656,10 @@ export class DiffPanel {
 			await postError(`The comparison could not be refreshed: ${errorMessage(error)}`);
 		};
 
-		const refreshNow = async (): Promise<void> => {
+		const refreshNow = async (reloadFromDisk = false): Promise<void> => {
 			const generation = ++documentGeneration;
 			try {
-				await refreshDocuments(generation);
+				await refreshDocuments(generation, reloadFromDisk);
 			} catch (error) {
 				await reportRefreshFailure(generation, error);
 			}
@@ -464,25 +669,20 @@ export class DiffPanel {
 			await panel.webview.postMessage({ type: 'matchModeState', semantic: value });
 		};
 
-		const preparedSidesStale = (
-			liveLeft: vscode.TextDocument,
-			liveRight: vscode.TextDocument
-		): boolean => {
-			return liveLeft.version !== preparedLeft.version || liveRight.version !== preparedRight.version;
+		const preparedSidesStale = (): boolean => {
+			return leftSide.version() !== preparedLeft.version || rightSide.version() !== preparedRight.version;
 		};
 
-		const fullRefresh = async (): Promise<void> => {
+		const fullRefresh = async (reloadFromDisk = false): Promise<void> => {
 			clearRefreshTimer();
-			await refreshNow();
+			await refreshNow(reloadFromDisk);
 		};
 
 		const switchMatchMode = async (next: boolean, generation: number): Promise<void> => {
-			const liveLeft = await vscode.workspace.openTextDocument(leftUri);
-			const liveRight = await vscode.workspace.openTextDocument(rightUri);
 			if (isStale(disposed, generation, documentGeneration)) {
 				return;
 			}
-			if (preparedSidesStale(liveLeft, liveRight)) {
+			if (preparedSidesStale()) {
 				await fullRefresh();
 				return;
 			}
@@ -550,17 +750,12 @@ export class DiffPanel {
 		};
 
 		const revealCell = async (side: 'left' | 'right', range: DiffCell['range']): Promise<void> => {
-			const uri = side === 'left' ? leftUri : rightUri;
-			const document = await vscode.workspace.openTextDocument(uri);
 			if (disposed) {
 				return;
 			}
 			// `beside` is forced: the diff tab must survive even when the user's
-			// revealMode is `replace`.
-			await revealRangeInTextEditor(document, range, {
-				viewColumn: panel.viewColumn,
-				mode: 'beside',
-			});
+			// revealMode is `replace`. A large side opens in the custom editor.
+			await sideOf(side).reveal(range, panel.viewColumn, 'beside');
 		};
 
 		const reveal = async (side: 'left' | 'right', key: string): Promise<void> => {
@@ -739,16 +934,14 @@ export class DiffPanel {
 			await recordCopied(side, plan);
 		};
 
-		/** Applies one planned span as a single edit on `doc`. */
+		/** Applies one planned span as a single edit on the chosen side. */
 		const applyPlan = async (
-			doc: vscode.TextDocument,
+			doc: DiffSide,
 			plan: { start: number; end: number; text: string }
 		): Promise<void> => {
 			const side: 'left' | 'right' = doc.uri.toString() === leftUri.toString() ? 'left' : 'right';
-			const edit = new vscode.WorkspaceEdit();
-			edit.replace(doc.uri, new vscode.Range(doc.positionAt(plan.start), doc.positionAt(plan.end)), plan.text);
 			refreshSkip.add(doc.uri.toString());
-			if (!(await vscode.workspace.applyEdit(edit))) {
+			if (!(await doc.applyEdit(plan.start, plan.end, plan.text))) {
 				refreshSkip.delete(doc.uri.toString());
 				await refuseActiveCopy('VS Code refused the copy');
 				return;
@@ -756,9 +949,9 @@ export class DiffPanel {
 			// The panel's snapshot now reflects the edit it made.
 			copyClock?.lap('apply');
 			if (side === 'left') {
-				preparedLeft = { ...preparedLeft, version: doc.version };
+				preparedLeft = { ...preparedLeft, version: doc.version() };
 			} else {
-				preparedRight = { ...preparedRight, version: doc.version };
+				preparedRight = { ...preparedRight, version: doc.version() };
 			}
 			try {
 				await patchAfterCopy(side, plan);
@@ -769,14 +962,10 @@ export class DiffPanel {
 		};
 
 		/** The snapshot is older than the documents: reload before touching either. */
-		const snapshotIsStale = (
-			side: 'left' | 'right',
-			clickedDoc: vscode.TextDocument,
-			otherDoc: vscode.TextDocument
-		): boolean => {
+		const snapshotIsStale = (side: 'left' | 'right', clickedDoc: DiffSide, otherDoc: DiffSide): boolean => {
 			const clickedPrepared = side === 'left' ? preparedLeft : preparedRight;
 			const otherPrepared = side === 'left' ? preparedRight : preparedLeft;
-			return clickedPrepared.version !== clickedDoc.version || otherPrepared.version !== otherDoc.version;
+			return clickedPrepared.version !== clickedDoc.version() || otherPrepared.version !== otherDoc.version();
 		};
 
 		const locateCopy = (side: 'left' | 'right', key: string) => {
@@ -974,7 +1163,7 @@ export class DiffPanel {
 
 		/** Creates the missing ancestors around the copied element and inserts the chain. */
 		const synthesizeInto = async (
-			otherDoc: vscode.TextDocument,
+			otherDoc: DiffSide,
 			clickedCell: DiffCell,
 			row: { parentKey: string | null; kind: string },
 			side: 'left' | 'right'
@@ -1012,7 +1201,7 @@ export class DiffPanel {
 		};
 
 		const copyDelete = async (
-			doc: vscode.TextDocument,
+			doc: DiffSide,
 			cell: DiffCell,
 			side: 'left' | 'right'
 		): Promise<void> => {
@@ -1027,7 +1216,7 @@ export class DiffPanel {
 		};
 
 		const copyInto = async (
-			otherDoc: vscode.TextDocument,
+			otherDoc: DiffSide,
 			clickedCell: DiffCell,
 			otherCell: DiffCell | undefined,
 			rowIndex: number,
@@ -1094,21 +1283,12 @@ export class DiffPanel {
 			}
 		};
 
-		const openCopyDocuments = async (
-			side: 'left' | 'right'
-		): Promise<{ clickedDoc: vscode.TextDocument; otherDoc: vscode.TextDocument }> => {
-			const uriOf = (which: 'left' | 'right'): vscode.Uri => (which === 'left' ? leftUri : rightUri);
-			return {
-				clickedDoc: await vscode.workspace.openTextDocument(uriOf(side)),
-				otherDoc: await vscode.workspace.openTextDocument(uriOf(otherSideOf(side)))
-			};
-		};
-
 		const runCopy = async (
 			side: 'left' | 'right',
 			located: { rowIndex: number; clickedCell?: DiffCell; otherCell?: DiffCell }
 		): Promise<void> => {
-			const { clickedDoc, otherDoc } = await openCopyDocuments(side);
+			const clickedDoc = sideOf(side);
+			const otherDoc = otherSide(side);
 			if (snapshotIsStale(side, clickedDoc, otherDoc)) {
 				if (!(await askReload())) {
 					await refuseActiveCopy('the comparison changed; reload and try again');
@@ -1121,7 +1301,7 @@ export class DiffPanel {
 		const applyLocatedCopy = async (
 			side: 'left' | 'right',
 			located: { rowIndex: number; clickedCell?: DiffCell; otherCell?: DiffCell },
-			otherDoc: vscode.TextDocument
+			otherDoc: DiffSide
 		): Promise<void> => {
 			if (located.clickedCell === undefined) {
 				if (located.otherCell !== undefined) {
@@ -1138,7 +1318,7 @@ export class DiffPanel {
 
 		/** A copy whose parent is missing on the target synthesizes the chain first. */
 		const placeCopy = async (
-			otherDoc: vscode.TextDocument,
+			otherDoc: DiffSide,
 			side: 'left' | 'right',
 			rowIndex: number,
 			clickedCell: DiffCell,
@@ -1180,7 +1360,7 @@ export class DiffPanel {
 				return true;
 			}
 			if (message.type === 'reload') {
-				void refreshNow();
+				void refreshNow(true);
 				return true;
 			}
 			return handleQueryMessage(message);
@@ -1220,7 +1400,11 @@ export class DiffPanel {
 			}
 			const uri = sideUri(side);
 			try {
-				await reportSaveOutcome(uri, await saveDiffDocument(uri));
+				const outcome = await sideOf(side).save();
+				await reportSaveOutcome(uri, outcome);
+				if (outcome === 'saved') {
+					await postLabels();
+				}
 			} catch (error) {
 				await postError(`"${fileName(uri)}" could not be saved: ${errorMessage(error)}`);
 			}
@@ -1319,6 +1503,8 @@ export class DiffPanel {
 			clearRefreshTimer();
 			void engine.closeDocument(preparedLeft.docId);
 			void engine.closeDocument(preparedRight.docId);
+			leftSide.dispose?.();
+			rightSide.dispose?.();
 			for (const disposable of disposables) {
 				disposable.dispose();
 			}

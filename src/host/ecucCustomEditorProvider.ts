@@ -1430,6 +1430,14 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	}
 
 	/**
+	 * Reveals an offset range from outside the editor (e.g. the diff panel). ECUC
+	 * targets open in the custom editor at the node; other targets use the text editor.
+	 */
+	public async revealRange(uri: vscode.Uri, range: { start: number; end: number }): Promise<void> {
+		await this.revealRangeInTarget(uri, range);
+	}
+
+	/**
 	 * Reveals an offset range without requiring a `TextDocument`. ECUC bytes are read
 	 * with `workspace.fs`, so a target above the 50 MB text-document limit still opens
 	 * in the custom editor at its node.
@@ -1437,7 +1445,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	private async revealRangeInTarget(
 		uri: vscode.Uri,
 		range: { start: number; end: number },
-		panel: vscode.WebviewPanel
+		panel?: vscode.WebviewPanel
 	): Promise<void> {
 		let text: string | undefined;
 		try {
@@ -1455,7 +1463,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			}
 		}
 		const targetDocument = await vscode.workspace.openTextDocument(uri);
-		await revealRangeInTextEditor(targetDocument, range, { viewColumn: panel.viewColumn });
+		await revealRangeInTextEditor(targetDocument, range, { viewColumn: panel?.viewColumn });
 	}
 
 	/** Lists every indexed reference that resolves to the selected module/container. */

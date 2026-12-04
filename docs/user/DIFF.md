@@ -194,7 +194,8 @@ unfold every container; the selection, focus and current match do not change.
 
 ## Refresh behaviour
 
-- Editing either file schedules one full re-scan after a 150 ms debounce.
+- Editing either file schedules one full re-scan after a 150 ms debounce. A side above the
+  text-document sync ceiling is a host buffer and refreshes after a copy the same way.
 - A successful refresh replaces the document but keeps the view mode, swap state, match mode, collapse
   set, selection, search and scroll position where the rows still exist.
 - If a side stops being ECUC-Values while the panel is open, the last good comparison stays visible and
@@ -206,12 +207,15 @@ unfold every container; the selection, focus and current match do not change.
 ## Limitations
 
 - The comparison itself is read-only. Merge mode is the only write path: with **Merge** off the hunk
-  actions are hidden and copies are refused. See [MERGE.md](MERGE.md).
+  actions are hidden and copies are refused. See [MERGE.md](MERGE.md). Small sides are saved through
+  their text document; a host-buffer side is written with `workspace.fs` only when the user saves it.
 - Both files must be ECUC-Values `.arxml`; other files are refused.
 - Each side warns above **50 MiB**. The diff asks **Open Anyway** or **Cancel**; **Open Anyway** always
   opens the current sizes, **Cancel** leaves the diff closed, and nothing opens the text editor
-  automatically. Per-side sizes are measured independently, and the warning is evaluated once per
-  open. See the capacity note in [ECUC_EDITOR.md](ECUC_EDITOR.md#limitations).
+  automatically. A side above the text-document sync ceiling is read with `workspace.fs` into a host
+  buffer, with the same diff, search, copy, save and reveal features. Per-side sizes are measured
+  independently, and the warning is evaluated once per open. See the capacity note in
+  [ECUC_EDITOR.md](ECUC_EDITOR.md#limitations).
 - The comparison is over the display model. It does not compare XML comments, unknown elements or
   attributes the scanner does not model.
 - Reference following is a single-file feature; the diff reveals source ranges, it does not build a
