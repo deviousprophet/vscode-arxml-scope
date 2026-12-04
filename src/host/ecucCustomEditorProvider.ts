@@ -8,6 +8,7 @@
  * document's own hooks, so no sibling `TextDocument` is involved at any size.
  */
 import { randomBytes } from 'crypto';
+import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { isArxmlPath, isEcucValues } from '../core/ecuc/detect';
@@ -65,6 +66,8 @@ export interface DefinitionSource {
 		sourceFile?: string
 	): Promise<ElementResolution>;
 	referencesForAsync?(target: IndexElement): Promise<IndexReference[]>;
+	/** Tracks an explicitly opened ECUC buffer, bypassing the discovery size cap. */
+	trackOpenDocument?(uri: vscode.Uri, text: () => string): vscode.Disposable;
 }
 
 /** How long a panel may take to start its script before the host warns. */
@@ -117,9 +120,8 @@ interface EditorSession {
 	flushSequence: number;
 }
 
-/** A reference chosen in the Quick Pick plus the document it was opened from. */
+/** A reference chosen in the Quick Pick; the target opens on demand. */
 interface PickedReference {
-	document: vscode.TextDocument;
 	reference: IndexReference;
 }
 
@@ -586,6 +588,10 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 
 		bootSession = session;
 		this.sessions.set(key, session);
+		const trackedIndex = this.definitionSource?.trackOpenDocument?.(document.uri, () => document.text);
+		if (trackedIndex !== undefined) {
+			disposables.push(trackedIndex);
+		}
 		disposables.push(this.watchDocument(document, session));
 		this.updateTitle(session);
 
@@ -744,11 +750,30 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 
 	/** Watches the backing file while the panel is open. */
 	private watchDocument(document: EcucDocument, session: EditorSession): vscode.Disposable {
-		const watcher = vscode.workspace.createFileSystemWatcher(document.uri.fsPath.replace(/\\/g, '/'));
 		const check = (): void => {
 			void this.handleExternalChange(document, session);
 		};
-		return vscode.Disposable.from(watcher, watcher.onDidChange(check), watcher.onDidCreate(check));
+		if (document.uri.scheme !== 'file') {
+			return new vscode.Disposable(() => undefined);
+		}
+		if (vscode.workspace.getWorkspaceFolder(document.uri) !== undefined) {
+			const watcher = vscode.workspace.createFileSystemWatcher(
+				new vscode.RelativePattern(
+					vscode.Uri.file(path.dirname(document.uri.fsPath)),
+					path.basename(document.uri.fsPath)
+				)
+			);
+			return vscode.Disposable.from(watcher, watcher.onDidChange(check), watcher.onDidCreate(check));
+		}
+		// A file opened outside every workspace folder is not covered by VS Code's
+		// workspace watcher; poll it with Node instead.
+		const listener = (current: fs.Stats, previous: fs.Stats): void => {
+			if (current.mtimeMs !== previous.mtimeMs || current.size !== previous.size) {
+				check();
+			}
+		};
+		fs.watchFile(document.uri.fsPath, { interval: 500 }, listener);
+		return new vscode.Disposable(() => fs.unwatchFile(document.uri.fsPath, listener));
 	}
 
 	/**
@@ -1332,11 +1357,13 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			return resolution.element;
 		}
 		const items: Array<vscode.QuickPickItem & { copy: IndexElement }> = [];
+		const texts = new Map<string, string>();
 		for (const copy of resolution.copies) {
 			const uri = vscode.Uri.parse(copy.file);
-			const copyDocument = await vscode.workspace.openTextDocument(uri);
+			const text = await textForLabel(texts, copy.file);
+			const line = text === undefined ? undefined : new LineIndex(text).positionAt(copy.range.start).line + 1;
 			items.push({
-				label: `${path.basename(uri.fsPath)}:${copyDocument.positionAt(copy.range.start).line + 1}`,
+				label: line === undefined ? `${path.basename(uri.fsPath)} (large file)` : `${path.basename(uri.fsPath)}:${line}`,
 				copy,
 			});
 		}
@@ -1395,21 +1422,40 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	}
 
 	/**
-	 * Opens a resolved target. An ECUC-Values target opens in this custom editor
-	 * at the row; any other ARXML target opens in the text editor at its range.
+	 * Opens a resolved target. An ECUC-Values target opens in this custom editor at
+	 * the row; any other ARXML target opens in the text editor at its range.
 	 */
 	private async openElement(element: IndexElement, panel: vscode.WebviewPanel): Promise<void> {
-		const uri = vscode.Uri.parse(element.file);
-		const targetDocument = await vscode.workspace.openTextDocument(uri);
-		if (isEcucValues(targetDocument.getText(), uri.fsPath)) {
-			const targetModel = scanEcucValues(targetDocument.getText());
-			const targetId = nodeIdForRange(buildNodeIndex(targetModel), element.range);
+		await this.revealRangeInTarget(vscode.Uri.parse(element.file), element.range, panel);
+	}
+
+	/**
+	 * Reveals an offset range without requiring a `TextDocument`. ECUC bytes are read
+	 * with `workspace.fs`, so a target above the 50 MB text-document limit still opens
+	 * in the custom editor at its node.
+	 */
+	private async revealRangeInTarget(
+		uri: vscode.Uri,
+		range: { start: number; end: number },
+		panel: vscode.WebviewPanel
+	): Promise<void> {
+		let text: string | undefined;
+		try {
+			const bytes = await vscode.workspace.fs.readFile(uri);
+			const encoding = detectEncoding(bytes) ?? { label: 'utf-8', bomBytes: 0 };
+			text = new TextDecoder(encoding.label).decode(bytes.subarray(encoding.bomBytes));
+		} catch {
+			text = undefined;
+		}
+		if (text !== undefined && isEcucValues(text, uri.fsPath)) {
+			const targetId = nodeIdForRange(buildNodeIndex(scanEcucValues(text)), range);
 			if (targetId !== undefined) {
 				await this.selectNode(uri, targetId);
 				return;
 			}
 		}
-		await revealRangeInTextEditor(targetDocument, element.range, { viewColumn: panel.viewColumn });
+		const targetDocument = await vscode.workspace.openTextDocument(uri);
+		await revealRangeInTextEditor(targetDocument, range, { viewColumn: panel.viewColumn });
 	}
 
 	/** Lists every indexed reference that resolves to the selected module/container. */
@@ -1432,7 +1478,11 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		if (picked === undefined) {
 			return;
 		}
-		await revealRangeInTextEditor(picked.document, picked.reference.range, { viewColumn: panel.viewColumn });
+		await this.revealRangeInTarget(
+			vscode.Uri.parse(picked.reference.file),
+			picked.reference.range,
+			panel
+		);
 	}
 
 	/** The entry when it can carry references; otherwise the Details notice was posted. */
@@ -1463,11 +1513,10 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			await this.postStructureNotice(panel, `No references found for "${label}".`);
 			return undefined;
 		}
-		const documents = new Map<string, vscode.TextDocument>();
+		const texts = new Map<string, string>();
 		const items: Array<vscode.QuickPickItem & { reference: IndexReference }> = [];
 		for (const reference of references) {
-			const targetDocument = await referenceDocument(documents, reference.file);
-			items.push(referenceItem(targetDocument, reference));
+			items.push(referenceItem(reference, await textForLabel(texts, reference.file)));
 		}
 		const picked = await vscode.window.showQuickPick(items, {
 			placeHolder: `References to "${label}"`,
@@ -1477,7 +1526,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		if (picked === undefined) {
 			return undefined;
 		}
-		return pickedReference(documents, picked);
+		return { reference: picked.reference };
 	}
 
 	/**
@@ -2044,44 +2093,36 @@ function indexedTarget(document: { uri: vscode.Uri }, entry: NodeEntry & { path:
 	};
 }
 
-/** The already-opened document for a URI, or a fresh open cached for the next reference. */
-async function referenceDocument(
-	documents: Map<string, vscode.TextDocument>,
-	file: string
-): Promise<vscode.TextDocument> {
-	const known = documents.get(file);
+/** The target text for a reference line label; a read failure still lists the file. */
+async function textForLabel(texts: Map<string, string>, file: string): Promise<string | undefined> {
+	const known = texts.get(file);
 	if (known !== undefined) {
 		return known;
 	}
-	const opened = await vscode.workspace.openTextDocument(vscode.Uri.parse(file));
-	documents.set(file, opened);
-	return opened;
+	try {
+		const bytes = await vscode.workspace.fs.readFile(vscode.Uri.parse(file));
+		const encoding = detectEncoding(bytes) ?? { label: 'utf-8', bomBytes: 0 };
+		const text = new TextDecoder(encoding.label).decode(bytes.subarray(encoding.bomBytes));
+		texts.set(file, text);
+		return text;
+	} catch {
+		return undefined;
+	}
 }
 
 /** One quick-pick item for a cross-file reference. */
 function referenceItem(
-	targetDocument: vscode.TextDocument,
-	reference: IndexReference
+	reference: IndexReference,
+	text: string | undefined
 ): vscode.QuickPickItem & { reference: IndexReference } {
-	const line = targetDocument.positionAt(reference.range.start).line + 1;
+	const name = path.basename(vscode.Uri.parse(reference.file).fsPath);
+	const line = text === undefined ? undefined : new LineIndex(text).positionAt(reference.range.start).line + 1;
 	return {
-		label: `${path.basename(targetDocument.uri.fsPath)}:${line}`,
+		label: line === undefined ? `${name} (large file)` : `${name}:${line}`,
 		description: reference.definitionRef ?? reference.targetRawPath ?? '',
 		detail: reference.sourcePath,
 		reference,
 	};
-}
-
-/** The picked item plus its already-opened document. */
-function pickedReference(
-	documents: Map<string, vscode.TextDocument>,
-	picked: vscode.QuickPickItem & { reference: IndexReference }
-): PickedReference | undefined {
-	const targetDocument = documents.get(picked.reference.file);
-	if (targetDocument === undefined) {
-		return undefined;
-	}
-	return { document: targetDocument, reference: picked.reference };
 }
 
 /** A follow refusal in the user's terms; never exposes an internal enum. */

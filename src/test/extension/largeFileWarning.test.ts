@@ -29,12 +29,14 @@ interface StubPanel {
 	html(): string;
 	messages: StubMessage[];
 	send(message: unknown): Promise<void>;
+	dispose(): void;
 }
 
 /** A panel that records what the provider paints and delivers page messages. */
 function stubPanel(): StubPanel {
 	const messages: StubMessage[] = [];
 	const listeners: Array<(message: unknown) => void> = [];
+	const disposeListeners: Array<() => void> = [];
 	const raw = {
 		webview: {
 			options: {},
@@ -50,17 +52,21 @@ function stubPanel(): StubPanel {
 		},
 		reveal: () => undefined,
 		dispose: () => undefined,
-		onDidDispose: () => new vscode.Disposable(() => undefined),
+		onDidDispose: (listener: () => void) => {
+			disposeListeners.push(listener);
+			return new vscode.Disposable(() => undefined);
+		},
 	};
 	return {
 		panel: raw as unknown as vscode.WebviewPanel,
 		html: () => raw.webview.html,
 		messages,
 		send: async (message) => {
-			for (const listener of listeners) {
+			for (const listener of [...listeners]) {
 				listener(message);
 			}
 		},
+		dispose: () => disposeListeners.forEach((listener) => listener()),
 	};
 }
 
@@ -119,15 +125,16 @@ async function withWarnedDocument(run: (harness: Harness) => Promise<void>): Pro
 		return savedCommand(command, ...args);
 	};
 
+	const stub = stubPanel();
 	try {
 		await config.update(LIMIT_KEY, 1, vscode.ConfigurationTarget.Workspace);
-		const stub = stubPanel();
 		const provider = new EcucCustomEditorProvider();
 		const document = await openEditor(provider, uri, stub.panel);
 		await run({ warnings, openWith, stub, panel: stub.panel, document, provider });
 	} finally {
 		warningApi.showWarningMessage = savedWarning;
 		commandApi.executeCommand = savedCommand;
+		stub.dispose();
 		await config.update(LIMIT_KEY, undefined, vscode.ConfigurationTarget.Workspace);
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
@@ -164,7 +171,11 @@ suite('large-file open warning', () => {
 			// An edit message never re-prompts.
 			await stub.send({ type: 'edit', nodeId: '/missing', field: 'value', value: '1' });
 			await sleep(100);
-			assert.strictEqual(warnings.length, 1, 'edits do not re-evaluate the open warning');
+			assert.strictEqual(
+				warnings.length,
+				1,
+				`edits do not re-evaluate the open warning: ${warnings.map((warning) => warning.message).join(' | ')}`
+			);
 			assert.deepStrictEqual(openWith, []);
 		});
 	});

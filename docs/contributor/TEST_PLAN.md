@@ -219,7 +219,7 @@ rebuild race, reverse map invalidation, replay after an engine restart.
 | INDEX-03 | same file saved twice within the debounce | one reindex |
 | INDEX-04 | index disabled then enabled mid-build | no stale generation served |
 | INDEX-05 | reference map after 50 edits to one target file | equals a fresh build |
-| INDEX-06 | file larger than `maxFileSizeMB` | skipped and reported, not partially indexed |
+| INDEX-06 | file larger than `maxFileSizeMB` | background discovery skips and reports it; an explicitly opened editor buffer indexes |
 
 ## VALID — validation
 

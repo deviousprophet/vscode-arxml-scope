@@ -140,6 +140,8 @@ Nothing is written beside your files, and the extension host keeps no second ind
 - `arxmlScope.index.enabled` turns the index off; `arxmlScope.index.maxFileSizeMB` (default 50) skips
   files that are too large to read comfortably, and `arxmlScope.index.exclude` drops generated or
   duplicate trees before discovery. Skipped and excluded files are reported in the status bar tooltip.
+  A file explicitly opened in the ECUC editor is indexed regardless of `maxFileSizeMB`; closing it
+  returns the file to the background skip rule.
 - Indexed files may be UTF-8 (with or without a BOM), UTF-16LE/BE with a BOM, or declare UTF-8,
   ISO-8859-1, windows-1252 or US-ASCII. An unsupported encoding is skipped and reported instead of
   being decoded as incorrect text.
@@ -182,8 +184,8 @@ The same index backs the normal text editor, without opening the custom editor:
 - **Hover** shows the target path and kind, or the definition type, range, multiplicity and
   description.
 - Diagnostics from the validation rules appear in the Problems panel and as text-editor markers.
-- Outline, links and hover read files up to `arxmlScope.index.maxFileSizeMB`; a larger file still opens
-  normally, but these text features stay off for it.
+- Outline, links and hover read the workspace index. A file above `arxmlScope.index.maxFileSizeMB`
+  still opens normally, and opening it in the ECUC editor adds its buffer to the index.
 
 The text editor uses the document's current text, so unsaved edits participate. The custom editor's
 **Find references** button lists the same reverse references in a Quick Pick.
@@ -331,7 +333,7 @@ lookup is also cross-file and updates an open panel when a definition file chang
 | `arxmlScope.ecuc.largeFileLimitMB` | number 1–50 | `20` | Warn before opening one ECUC Values file above this many MiB. The warning offers **Open Anyway** and **Open in Text Editor** and never blocks the editor. A 50 MiB hard warning is the second tier; 50 is also the VS Code extension-host text-document ceiling. Indexing and validation keep their own settings. |
 | `arxmlScope.ecuc.editor.revealMode` | `beside` / `focus` / `replace` | `beside` | `beside` opens the source next to the editor and keeps focus in the editor; `focus` also moves focus to the source; `replace` closes the ECUC editor's tab after showing the text editor, so one tab remains. |
 | `arxmlScope.index.enabled` | boolean | `true` | Build the engine's workspace index used for definition details and the status bar. |
-| `arxmlScope.index.maxFileSizeMB` | number ≥ 1 | `50` | Largest `.arxml` file the index reads. Larger files are skipped; the tooltip names the reason and the threshold (`over arxmlScope.index.maxFileSizeMB = 1 MB`). Unreadable files and files with an unsupported encoding are reported with their own reason. |
+| `arxmlScope.index.maxFileSizeMB` | number ≥ 1 | `50` | Largest `.arxml` file background discovery reads. A file explicitly opened in the ECUC editor is indexed regardless. Larger skipped files are reported; the tooltip names the reason and the threshold (`over arxmlScope.index.maxFileSizeMB = 1 MB`). Unreadable files and files with an unsupported encoding are reported with their own reason. |
 | `arxmlScope.index.exclude` | array of workspace-relative globs | `[]` | Files never indexed, validated or used by navigation or text-editor features. Example: `**/_fwd/**`, `**/_out/**`, `**/_gen/**`. |
 | `arxmlScope.validation.enabled` | boolean | `true` | Publish ECUC validation diagnostics to the Problems panel and the text editor. |
 | `arxmlScope.validation.severities` | per-rule `error` / `warning` / `information` / `off` | see defaults | Choose the severity of each rule, or turn one off. |
@@ -354,11 +356,9 @@ collection is recomputed after every index change.
   informational: **Open Anyway** opens the editor and the warning is not re-evaluated on edits or
   refreshes. A very large file can take a long time to open and use a lot of memory; the measured
   cost is in `docs/contributor/BENCHMARKS.md`.
-- Desktop VS Code refuses to synchronize extension-host text documents above 50 MB (`Files above
-  50MB cannot be synchronized with extensions`). The ECUC editor uses that document type, so on those
-  builds a file above the platform ceiling never reaches the editor and its warning. This is a
-  platform limit, not an extension limit. Files from 20 to 50 MB get the warning and **Open Anyway**;
-  above 50 MB VS Code blocks the document before the extension can warn.
+- The ECUC editor is a custom document, not a synchronized extension-host text document, so it does
+  not inherit VS Code's 50 MB text-document ceiling. The warning above is the extension's own open
+  cost warning; **Open Anyway** opens the same editor and the file is still indexed when opened.
 - The index is in memory only and is rebuilt on activation. There is no persisted cache.
 - Validation checks ECUC-Values instances against indexed definitions. A definition file is used as
   data; its own schema is not validated.

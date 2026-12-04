@@ -12,7 +12,7 @@ import * as vscode from 'vscode';
 
 import { buildRows } from '../../core/ecuc/renderRows';
 import { scanEcucValues } from '../../core/ecuc/scanner';
-import { EcucCustomEditorProvider } from '../../host/ecucCustomEditorProvider';
+import { EcucCustomEditorProvider, type DefinitionSource } from '../../host/ecucCustomEditorProvider';
 import { EcucDocument } from '../../host/ecucDocument';
 import { repoRoot, sleep } from './testUtils';
 
@@ -108,16 +108,16 @@ interface Fixture {
 	document: EcucDocument;
 }
 
-async function openFixture(): Promise<Fixture> {
-	// The file must live under the test workspace folder for the extension host's
-	// file watcher to see external writes; the directory is removed in `suiteTeardown`.
-	const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.tmpdir();
+async function openFixture(source?: DefinitionSource, base?: string): Promise<Fixture> {
+	// Workspace files use the VS Code watcher; files outside a workspace use the
+	// Node polling watcher. Both fixtures are removed in `suiteTeardown`.
+	const workspace = base ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.tmpdir();
 	const dir = fs.mkdtempSync(path.join(workspace, 'ecuc-custom-test-'));
 	scratchDirs.push(dir);
 	const uri = vscode.Uri.file(path.join(dir, 'numeric.arxml'));
 	fs.copyFileSync(path.join(repoRoot, 'src', 'test', 'fixtures', 'editing', 'numeric.arxml'), uri.fsPath);
 	const token = new vscode.CancellationTokenSource().token;
-	const provider = new EcucCustomEditorProvider();
+	const provider = new EcucCustomEditorProvider(undefined, undefined, source);
 	const document = await provider.openCustomDocument(
 		uri,
 		{ backupId: undefined, untitledDocumentData: undefined },
@@ -129,6 +129,19 @@ async function openFixture(): Promise<Fixture> {
 }
 
 suite('ECUC custom editor lifecycle', () => {
+	test('opening registers the buffer with the index source', async () => {
+		const tracked: Array<{ uri: string; text: string }> = [];
+		const source: DefinitionSource = {
+			subscribe: () => ({ dispose: () => undefined }),
+			trackOpenDocument: (uri, text) => {
+				tracked.push({ uri: uri.toString(), text: text() });
+				return { dispose: () => undefined };
+			},
+		};
+		const { document } = await openFixture(source);
+		assert.deepStrictEqual(tracked, [{ uri: document.uri.toString(), text: document.text }]);
+	});
+
 	test('open, edit, undo, redo, save and revert keep the buffer and dirty state in step', async () => {
 		const { uri, provider, stub, document } = await openFixture();
 		const original = document.text;
@@ -226,6 +239,33 @@ suite('ECUC custom editor lifecycle', () => {
 			warningApi.showWarningMessage = saved;
 		}
 		await provider.saveCustomDocument(document, token);
+	});
+
+	test('a file outside every workspace folder reloads on external changes', async () => {
+		const { uri, document, stub } = await openFixture(undefined, os.tmpdir());
+		const changed = document.text.replace('<VALUE>7</VALUE>', '<VALUE>8</VALUE>');
+		fs.writeFileSync(uri.fsPath, changed, 'utf8');
+		await waitFor('the polling watcher reload', () => document.text === changed, 6_000);
+		assert.strictEqual(document.dirty, false);
+
+		const count = nodeId(document.text, 'Count');
+		await stub.send({ type: 'edit', nodeId: count, field: 'value', value: '42' });
+		await waitFor('the value edit', () => document.text.includes('<VALUE>42</VALUE>'));
+
+		const saved = warningApi.showWarningMessage;
+		let warned = false;
+		warningApi.showWarningMessage = (async () => {
+			warned = true;
+			return 'Keep My Changes';
+		}) as typeof vscode.window.showWarningMessage;
+		try {
+			fs.writeFileSync(uri.fsPath, changed.replace('<VALUE>8</VALUE>', '<VALUE>9</VALUE>'), 'utf8');
+			await waitFor('the polling conflict prompt', () => warned, 6_000);
+			assert.ok(document.text.includes('<VALUE>42</VALUE>'), 'the draft survives');
+			assert.strictEqual(document.dirty, true);
+		} finally {
+			warningApi.showWarningMessage = saved;
+		}
 	});
 
 	test('a dirty buffer backs up and reopens with the same bytes', async () => {

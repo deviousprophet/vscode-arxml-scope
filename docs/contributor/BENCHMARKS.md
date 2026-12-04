@@ -94,11 +94,11 @@ own document synchronization is skipped: the provider, TypeScript scan, row buil
 and engine are the real ones.
 
 Desktop VS Code refuses to synchronize extension-host text documents above 50 MB
-with `Files above 50MB cannot be synchronized with extensions`. A probe at 47.6 MiB
-opened the custom editor normally; 52.0 MiB failed before the provider rendered.
-That platform ceiling is why the 100/200 MiB rows are synthetic. The default policy
-warns at 20 MiB and hard-warns at 50 MiB, so the reachable warning range on this
-host is 20–50 MiB; the policy itself is covered by `core/documentSize.test.ts`.
+with `Files above 50MB cannot be synchronized with extensions`. The probes below were
+taken before the custom-document migration, when the provider still used a text
+document; the editor no longer does, so that platform ceiling no longer applies.
+The 100/200 MiB rows remain synthetic because they were measured that way. The default
+policy warns at 20 MiB and hard-warns at 50 MiB.
 
 Run it with:
 
