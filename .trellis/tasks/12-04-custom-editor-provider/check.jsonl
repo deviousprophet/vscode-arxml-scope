@@ -1,3 +1,0 @@
-{"file": ".trellis/spec/frontend/testing.md", "reason": "Verify save/undo/dirty and large-file parity coverage."}
-{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Verify the custom document seam and message unions."}
-{"file": "docs/contributor/ENGINE.md", "reason": "Verify engine document/row lifecycle after the provider switch."}

@@ -1,4 +1,0 @@
-{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Provider/document seams and message unions."}
-{"file": ".trellis/spec/frontend/testing.md", "reason": "Editor lifecycle and large-file parity tests."}
-{"file": "docs/contributor/ENGINE.md", "reason": "Engine document and row protocol used by the editor."}
-{"file": "docs/user/ECUC_EDITOR.md", "reason": "Current editor behavior and large-file expectations."}
