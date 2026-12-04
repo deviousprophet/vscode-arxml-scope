@@ -83,7 +83,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 	);
 	DiffPanel.setRevealTarget((uri, range) => ecucProvider.revealRange(uri, range));
 	setEcucRevealHandler((uri, range) => ecucProvider.revealOpenOrLarge(uri, range));
-	registerCommands(context, ecucProvider, new CompareSelectionStore(), indexService, resolvedEngine);
+	registerCommands(context, new CompareSelectionStore(), indexService, resolvedEngine);
 	return {
 		indexStats: () => indexService.stats(),
 		statusBarText: () => indexService.statusText(),

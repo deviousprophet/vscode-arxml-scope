@@ -14,7 +14,7 @@ import { innermostNodeIdAt } from '../../host/navigation';
 import { buildRows, EcucRow } from '../../core/ecuc/renderRows';
 import type { EditorProviderToWebview } from '../../webviewProtocol';
 import { fixtureText, slice } from '../core/modelTestUtils';
-import { activeViewType, fixtureUri, sleep } from './testUtils';
+import { fixtureUri } from './testUtils';
 
 const FIXTURE = 'editor/navigation.arxml';
 const VIEW_TYPE = 'vscode-arxml-scope.ecucEditor';
@@ -62,24 +62,6 @@ suite('editor reveal (AC4, AC5)', () => {
 			assert.strictEqual(editor.selection.start.character, range.start.character, id);
 			assert.strictEqual(editor.selection.end.character, range.end.character, id);
 		}
-	});
-
-	test('AC5: reveal from a text cursor opens the custom editor at the innermost node', async () => {
-		const uri = fixtureUri(FIXTURE);
-		const model = scanEcucValues(fixtureText(FIXTURE));
-		const index = buildNodeIndex(model);
-		const parameter = model.modules[0].containers[0].parameters[0];
-
-		const document = await vscode.workspace.openTextDocument(uri);
-		const editor = await vscode.window.showTextDocument(document);
-		const at = document.positionAt(parameter.valueRange!.start + 1);
-		editor.selection = new vscode.Selection(at, at);
-
-		const nodeId = await vscode.commands.executeCommand<string>('vscode-arxml-scope.revealInEcucEditor', uri);
-		assert.strictEqual(nodeId, index.idOf(parameter), 'the innermost containing node is selected');
-
-		await sleep(500);
-		assert.strictEqual(activeViewType(), VIEW_TYPE, 'the custom editor is open');
 	});
 
 	test('AC5: the requested selection is carried in the host document message', () => {

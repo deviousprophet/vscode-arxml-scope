@@ -309,7 +309,6 @@ The **Conditions** tab edits the workspace values used to evaluate each node's o
 | **Jump to target** (Details, reference only) | Follows a reference across files; a same-file target selects the row, an ECUC-Values target opens that file at its row, and any other ARXML target opens the text editor at its range. |
 | **Find references** (Details, module/container) | Lists every indexed reference that resolves to the selected element; choosing one reveals it in the text editor. |
 | **ARXML Scope: Reveal in ARXML Source** | Command Palette entry for the same reveal path. |
-| **ARXML Scope: Reveal in ECUC Editor** | From the active text editor, maps the cursor offset to the innermost ECUC node and opens/selects it in the ECUC editor. |
 
 Reveal in source uses the panel's own column, so the source opens beside the ECUC editor rather than
 beside whatever tab happens to be active. The `arxmlScope.ecuc.editor.revealMode` setting controls what

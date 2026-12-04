@@ -109,12 +109,6 @@ suite('editor activation (AC2, AC3, AC9)', () => {
 		await vscode.commands.executeCommand('vscode-arxml-scope.revealInSource', uri, index.idOf(parameter));
 		await sleep(200);
 
-		const editor = await vscode.window.showTextDocument(document);
-		const at = document.positionAt(parameter.valueRange!.start + 1);
-		editor.selection = new vscode.Selection(at, at);
-		await vscode.commands.executeCommand('vscode-arxml-scope.revealInEcucEditor', uri);
-		await sleep(500);
-
 		assert.deepStrictEqual(snapshot(dir), before, 'nothing was created, modified or deleted');
 		assert.strictEqual(fs.existsSync(path.join(dir, '.artext_cache')), false);
 	});

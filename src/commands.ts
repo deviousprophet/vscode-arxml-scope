@@ -14,10 +14,10 @@ import { exportDiffJson, exportDiffMarkdown } from './core/diff/diffExport';
 import type { DiffDocument } from './core/diff/diffModel';
 import { folderPairCounts, pairFolderEntries } from './core/diff/folderCompare';
 import type { FolderPair, FolderSideEntry } from './core/diff/folderCompare';
-import { EcucCustomEditorProvider, VIEW_TYPE, gateReason } from './host/ecucCustomEditorProvider';
+import { VIEW_TYPE, gateReason } from './host/ecucCustomEditorProvider';
 import { buildNodeIndex } from './core/ecuc/nodeId';
 import type { NodeEntry } from './core/ecuc/nodeId';
-import { followReference, innermostNodeIdAt, revealRangeInTextEditor } from './host/navigation';
+import { followReference, revealRangeInTextEditor } from './host/navigation';
 import { CompareSelectionStore, fileName, firstFileProblem } from './host/compareSelection';
 import { DiffPanel } from './host/diffPanel';
 import type { CoreEngine } from './host/engine/coreEngine';
@@ -35,7 +35,6 @@ import { IndexService } from './host/indexService';
 
 export function registerCommands(
 	context: vscode.ExtensionContext,
-	provider: EcucCustomEditorProvider,
 	compare: CompareSelectionStore,
 	indexService: IndexService,
 	engine: CoreEngine
@@ -46,9 +45,6 @@ export function registerCommands(
 		vscode.commands.registerCommand('vscode-arxml-scope.cycleCrossFileRules', () => cycleCrossFileRules()),
 		vscode.commands.registerCommand('vscode-arxml-scope.revealInSource', (uri?: vscode.Uri, nodeId?: string, follow?: boolean) =>
 			revealInSource(uri, nodeId, follow)
-		),
-		vscode.commands.registerCommand('vscode-arxml-scope.revealInEcucEditor', (uri?: vscode.Uri) =>
-			revealInEcucEditor(provider, uri)
 		),
 		vscode.commands.registerCommand('vscode-arxml-scope.selectAsFirst', (uri?: vscode.Uri) =>
 			selectAsFirst(compare, uri)
@@ -90,11 +86,6 @@ async function openEcucEditor(uri?: vscode.Uri): Promise<void> {
  * A gated file still opens, in the text editor. The warning states the reason
  * and the outcome, so the command never leaves the user with nothing on screen.
  */
-async function refuseToTextEditor(document: vscode.TextDocument, reason: string): Promise<void> {
-	void vscode.window.showWarningMessage(`${reason} Opened in the text editor instead.`);
-	await vscode.window.showTextDocument(document, { preview: true });
-}
-
 /**
  * Editor → source. `follow` resolves a reference's
  * target instead of revealing the reference itself; it is the webview's `follow`
@@ -146,59 +137,6 @@ async function revealFollowTarget(
 		return undefined;
 	}
 	return revealRangeInTextEditor(document, result.range);
-}
-
-/**
- * Source → editor. The cursor offset is mapped to the innermost node and
- * the custom editor is opened at it. Returns the node id, so the mapping is observable.
- */
-async function revealInEcucEditor(provider: EcucCustomEditorProvider, uri?: vscode.Uri): Promise<string | undefined> {
-	const editor = vscode.window.activeTextEditor;
-	const target = targetUri(uri);
-	if (!target) {
-		void vscode.window.showInformationMessage('Place the cursor in an .arxml file first.');
-		return undefined;
-	}
-	const document = await gatedDocumentAt(target);
-	if (document === undefined) {
-		return undefined;
-	}
-	return revealNodeAtCursor(provider, editor, document, target);
-}
-
-/** The opened document, or `undefined` with the gate's warning already shown. */
-async function gatedDocumentAt(target: vscode.Uri): Promise<vscode.TextDocument | undefined> {
-	const document = await vscode.workspace.openTextDocument(target);
-	const reason = gateReason(document.getText(), target.fsPath);
-	if (reason === undefined) {
-		return document;
-	}
-	await refuseToTextEditor(document, reason);
-	return undefined;
-}
-
-async function revealNodeAtCursor(
-	provider: EcucCustomEditorProvider,
-	editor: vscode.TextEditor | undefined,
-	document: vscode.TextDocument,
-	target: vscode.Uri
-): Promise<string | undefined> {
-	const offset = cursorOffset(editor, document, target);
-	const nodeId = innermostNodeIdAt(buildNodeIndex(scanEcucValues(document.getText())), offset);
-	if (!nodeId) {
-		void vscode.window.showInformationMessage('No ECUC node at the cursor.');
-		return undefined;
-	}
-	await provider.selectNode(target, nodeId);
-	return nodeId;
-}
-
-/** The active editor's cursor when it shows `target`, otherwise the document start. */
-function cursorOffset(editor: vscode.TextEditor | undefined, document: vscode.TextDocument, target: vscode.Uri): number {
-	if (editor === undefined || editor.document.uri.toString() !== target.toString()) {
-		return 0;
-	}
-	return document.offsetAt(editor.selection.active);
 }
 
 /** Validates and stashes the clicked file as the left side of the next compare. */
