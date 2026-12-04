@@ -9,9 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Opening an ECUC Values file above `arxmlScope.ecuc.largeFileLimitMB` (20 MiB by default) now warns with **Open Anyway** and **Open in Text Editor** instead of refusing the file; a 50 MiB hard warning is a second tier, and a dismissed modal leaves the same two actions on the editor page. The warning never blocks the editor, never opens the text editor automatically, and is evaluated once per open. Indexing and validation keep their own limits. VS Code cannot synchronize text documents above 50 MB to extensions, so 50 is the effective ceiling.
+- Opening an ECUC Values file above `arxmlScope.ecuc.largeFileLimitMB` (20 MiB by default) now warns with **Open Anyway** and **Open in Text Editor** instead of refusing the file; a 50 MiB hard warning is a second tier, and a dismissed modal leaves the same two actions on the editor page. The warning never blocks the editor, never opens the text editor automatically, and is evaluated once per open. Indexing and validation keep their own limits.
 - The semantic diff warns above 50 MiB per side and always lets **Open Anyway** continue; it never opens the text editor automatically.
-- Large files up to the VS Code 50 MB extension-host document ceiling now open in the ECUC editor after the warning; above that ceiling VS Code itself cannot deliver the document to the extension.
+- The ECUC editor now uses a custom document instead of a VS Code text document, so files above 50 MB open with the same editing, save, undo/redo, validation, cross-file navigation and diff features as smaller files.
+- Explicitly opened large files are indexed even above the background index cap, and large diff sides use host buffers so copy, save, search and reveal work without a text document.
 
 ## [0.15.0] - 2026-12-03
 
