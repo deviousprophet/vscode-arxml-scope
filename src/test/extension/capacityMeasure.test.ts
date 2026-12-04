@@ -2,7 +2,7 @@
  * Opt-in measurement of a real ECUC editor open at a large size.
  *
  * Not part of the normal suite. It builds a synthetic `.arxml`, starts the real
- * Rust engine, and calls the real `EcucEditorProvider` with a stub webview panel
+ * Rust engine, and calls the real `EcucCustomEditorProvider` with a stub webview panel
  * so the measured path is the same scan, row build, engine open and engine rows
  * an open uses. The warning limit is raised for the run (configuration, not a
  * feature flag), because at the default limit the open would wait for a modal.
@@ -32,12 +32,11 @@ import * as vscode from 'vscode';
 import { buildEcucArxml } from '../benchmarks/ecucLargeFixture';
 import { resolveEngine } from '../../host/engine/engineLoader';
 import type { CoreEngine } from '../../host/engine/coreEngine';
-import { EcucEditorProvider } from '../../host/ecucEditorProvider';
+import { EcucCustomEditorProvider } from '../../host/ecucCustomEditorProvider';
+import { openEditor, type EditorDocument } from './customEditorHarness';
 import { repoRoot, sleep } from './testUtils';
 
 const MiB = 1024 * 1024;
-/** Desktop VS Code refuses to synchronize extension-host documents above 50MB. */
-const EXTENSION_HOST_DOCUMENT_LIMIT_BYTES = 50 * 1000 * 1000;
 /** The default fixture is 12 modules of about 25.9 MiB per side. */
 const DEFAULT_FIXTURE_MIB = 25.9;
 const DEFAULT_FIXTURE_MODULES = 12;
@@ -45,7 +44,8 @@ const DEFAULT_FIXTURE_MODULES = 12;
 interface MeasuredMessage {
 	at: number;
 	type?: string;
-	document?: { rows?: unknown[] };
+	editId?: number;
+	document?: { rows?: Array<{ id: string; kind?: string; value?: string }> };
 }
 
 interface StubPanel {
@@ -122,7 +122,6 @@ interface CapacityFixture {
 	bytes: number;
 	actualMiB: number;
 	moduleCount: number;
-	realDocument: boolean;
 }
 
 function capacityFixture(targetMiB: number): CapacityFixture {
@@ -131,15 +130,8 @@ function capacityFixture(targetMiB: number): CapacityFixture {
 	const bytes = Buffer.byteLength(text, 'utf8');
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-capacity-'));
 	const uri = vscode.Uri.file(path.join(dir, 'capacity.arxml'));
-	const realDocument = bytes <= EXTENSION_HOST_DOCUMENT_LIMIT_BYTES;
-	if (realDocument) {
-		fs.writeFileSync(uri.fsPath, text);
-	}
-	return { dir, uri, text, bytes, actualMiB: bytes / MiB, moduleCount, realDocument };
-}
-
-async function capacityDocument(fixture: CapacityFixture): Promise<vscode.TextDocument> {
-	return fixture.realDocument ? vscode.workspace.openTextDocument(fixture.uri) : syntheticDocument(fixture.uri, fixture.text);
+	fs.writeFileSync(uri.fsPath, text);
+	return { dir, uri, text, bytes, actualMiB: bytes / MiB, moduleCount };
 }
 
 function startSampler(): { baseline: number; peak: () => number; stop: () => void } {
@@ -169,19 +161,30 @@ async function settleMessages(messages: MeasuredMessage[]): Promise<MeasuredMess
 }
 
 async function measureEdit(
-	realDocument: boolean,
-	document: vscode.TextDocument,
+	stub: StubPanel,
+	document: EditorDocument,
 	messages: MeasuredMessage[]
 ): Promise<number | undefined> {
-	if (!realDocument) {
+	const row = documents(messages)
+		.at(-1)
+		?.document?.rows?.find((candidate) => candidate.kind === 'parameter' && candidate.value !== undefined);
+	if (row === undefined) {
 		return undefined;
 	}
 	const messageCount = messages.length;
-	const edit = new vscode.WorkspaceEdit();
-	edit.insert(document.uri, new vscode.Position(0, 0), ' ');
 	const editStart = Date.now();
-	await vscode.workspace.applyEdit(edit);
-	await waitFor('the edit reply', () => messages.length > messageCount, 120_000);
+	await stub.send({
+		type: 'edit',
+		nodeId: row.id,
+		field: 'value',
+		value: row.value === '1' ? '2' : '1'
+	});
+	await waitFor(
+		'the edit reply',
+		() => messages.some((message) => message.type === 'editResult' && message.editId === 0) || messages.length > messageCount,
+		120_000
+	);
+	assert.ok(document.getText().length > 0, 'the measured buffer is still readable');
 	return Date.now() - editStart;
 }
 
@@ -206,7 +209,7 @@ function capacityReport(
 		moduleCount: fixture.moduleCount,
 		actualMiB: Number(fixture.actualMiB.toFixed(1)),
 		bytes: fixture.bytes,
-		documentSource: fixture.realDocument ? 'text-document' : 'synthetic',
+		documentSource: 'custom-document',
 		firstRows: first.document?.rows?.length ?? 0,
 		rowPosts: docs.length,
 		firstPaintMs: first.at - openStart,
@@ -231,17 +234,16 @@ async function runCapacity(targetMiB: number): Promise<Record<string, unknown>> 
 		await config.update('largeFileLimitMB', 50, vscode.ConfigurationTarget.Workspace);
 		(vscode.window as unknown as { showWarningMessage: typeof vscode.window.showWarningMessage }).showWarningMessage =
 			(async () => 'Open Anyway') as typeof vscode.window.showWarningMessage;
-		const provider = new EcucEditorProvider(undefined, vscode.Uri.file(repoRoot), undefined, engine);
-		const document = await capacityDocument(fixture);
+		const provider = new EcucCustomEditorProvider(undefined, vscode.Uri.file(repoRoot), undefined, engine);
 		const messages: MeasuredMessage[] = [];
 		const stub = stubPanel(messages);
 
 		const openStart = Date.now();
-		provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
+		const document = await openEditor(provider, fixture.uri, stub.panel);
 		const readyAt = Date.now();
 		await stub.send({ type: 'ready' });
 		const docs = await settleMessages(messages);
-		const editRoundTripMs = await measureEdit(fixture.realDocument, document, messages);
+		const editRoundTripMs = await measureEdit(stub, document, messages);
 		const health = await engine.health?.();
 		return capacityReport(targetMiB, fixture, openStart, readyAt, docs, editRoundTripMs, health, sampler);
 	} finally {

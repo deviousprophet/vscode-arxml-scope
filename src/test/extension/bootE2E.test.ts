@@ -16,10 +16,11 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
 import { DiffPanel } from '../../host/diffPanel';
-import { EcucEditorProvider } from '../../host/ecucEditorProvider';
+import { EcucCustomEditorProvider } from '../../host/ecucCustomEditorProvider';
 import { resolveEngine } from '../../host/engine/engineLoader';
 import type { CoreEngine } from '../../host/engine/coreEngine';
 import { fixtureUri, repoRoot, sleep } from './testUtils';
+import { openEditor } from './customEditorHarness';
 
 interface PageMessage {
 	type?: string;
@@ -285,13 +286,8 @@ registerBootSuite('boot end-to-end (editor and diff)', function () {
 	test('AC1: the real editor page boots cold and pushes the first rows', async () => {
 		const harness = createEditorPanel((html) => withProbe(html, {}));
 		try {
-			const document = await vscode.workspace.openTextDocument(fixtureUri('editor/render.arxml'));
-			const provider = new EcucEditorProvider();
-			provider.resolveCustomTextEditor(
-				document,
-				harness.panel,
-				new vscode.CancellationTokenSource().token
-			);
+			const provider = new EcucCustomEditorProvider();
+			await openEditor(provider, fixtureUri('editor/render.arxml'), harness.panel);
 			await waitForEditorBoot(harness);
 			assert.strictEqual(harness.htmlAssignments, 1, 'the cold page loaded once');
 			assert.deepStrictEqual(warnings, [], 'a booting page never warns');
@@ -304,13 +300,8 @@ registerBootSuite('boot end-to-end (editor and diff)', function () {
 		const harness = createEditorPanel((html) => withProbe(html, { slowWorkerMs: 1_500 }));
 		const started = Date.now();
 		try {
-			const document = await vscode.workspace.openTextDocument(fixtureUri('editor/render.arxml'));
-			const provider = new EcucEditorProvider();
-			provider.resolveCustomTextEditor(
-				document,
-				harness.panel,
-				new vscode.CancellationTokenSource().token
-			);
+			const provider = new EcucCustomEditorProvider();
+			await openEditor(provider, fixtureUri('editor/render.arxml'), harness.panel);
 			// The page waits for the delayed worker, then finishes the same handshake.
 			await waitForEditorBoot(harness);
 			assert.ok(
@@ -359,13 +350,8 @@ registerBootSuite('boot end-to-end (editor and diff)', function () {
 			withProbe(html, { silentBoot: assignment === 1 })
 		);
 		try {
-			const document = await vscode.workspace.openTextDocument(fixtureUri('editor/render.arxml'));
-			const provider = new EcucEditorProvider();
-			provider.resolveCustomTextEditor(
-				document,
-				harness.panel,
-				new vscode.CancellationTokenSource().token
-			);
+			const provider = new EcucCustomEditorProvider();
+			await openEditor(provider, fixtureUri('editor/render.arxml'), harness.panel);
 			await waitFor(
 				'the boot watchdog warning',
 				() => warnings.some((message) => message.includes('did not start')),

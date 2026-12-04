@@ -25,7 +25,7 @@ import { ConditionValueStore, parseConditionEntries } from './conditionValues';
 import { buildRows, RowBuildOptions } from '../core/ecuc/renderRows';
 import { buildNodeIndex } from '../core/ecuc/nodeId';
 import type { NodeEntry } from '../core/ecuc/nodeId';
-import { buildEdit, buildFieldEdit, nodeFor, regionOf, type EditPlan } from './ecucEdit';
+import { buildEdit, buildFieldEdit, resolveEdit, type EditPlan } from './ecucEdit';
 import {
 	duplicateNameRefusal,
 	planDelete,
@@ -195,6 +195,8 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	private readonly panels = new Map<string, vscode.WebviewPanel>();
 	/** The live session for each panel, for save/revert hooks that only get the document. */
 	private readonly sessions = new Map<string, EditorSession>();
+	/** Coalesces file-watcher events while one external check is still reading disk. */
+	private readonly externalChecks = new Map<string, Promise<void>>();
 	/** Selections requested before their panel existed, consumed by `resolveCustomEditor`. */
 	private readonly pending = new Map<string, string>();
 	/**
@@ -427,6 +429,9 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		const session = this.sessions.get(document.uri.toString());
 		if (session !== undefined) {
 			await this.reloadEngineDocument(session);
+			if (session.engineDocId === undefined) {
+				session.rescan();
+			}
 			this.postDirty(session);
 		}
 	}
@@ -581,6 +586,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 
 		bootSession = session;
 		this.sessions.set(key, session);
+		disposables.push(this.watchDocument(document, session));
 		this.updateTitle(session);
 
 		disposables.push(
@@ -733,6 +739,75 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 				this.noteStableSave?.(document.uri);
 			}
 			this.postDirty(session);
+		}
+	}
+
+	/** Watches the backing file while the panel is open. */
+	private watchDocument(document: EcucDocument, session: EditorSession): vscode.Disposable {
+		const watcher = vscode.workspace.createFileSystemWatcher(document.uri.fsPath.replace(/\\/g, '/'));
+		const check = (): void => {
+			void this.handleExternalChange(document, session);
+		};
+		return vscode.Disposable.from(watcher, watcher.onDidChange(check), watcher.onDidCreate(check));
+	}
+
+	/**
+	 * A write from outside the editor. A clean buffer adopts the new bytes; a dirty one
+	 * asks before discarding the local draft. Our own save can trigger the watcher too,
+	 * so equal text is ignored.
+	 */
+	private async handleExternalChange(document: EcucDocument, session: EditorSession): Promise<void> {
+		const key = document.uri.toString();
+		const running = this.externalChecks.get(key);
+		if (running !== undefined) {
+			await running;
+			return;
+		}
+		const check = this.checkExternalChange(document, session).finally(() => {
+			this.externalChecks.delete(key);
+		});
+		this.externalChecks.set(key, check);
+		await check;
+	}
+
+	private async checkExternalChange(document: EcucDocument, session: EditorSession): Promise<void> {
+		let bytes: Uint8Array;
+		try {
+			bytes = await vscode.workspace.fs.readFile(document.uri);
+		} catch {
+			return;
+		}
+		const encoding = detectEncoding(bytes) ?? { label: 'utf-8', bomBytes: 0 };
+		const text = new TextDecoder(encoding.label).decode(bytes.subarray(encoding.bomBytes));
+		if (text === document.text) {
+			return;
+		}
+		if (!document.dirty) {
+			document.restore(text, encoding);
+			await this.reloadEngineDocument(session);
+			if (session.engineDocId === undefined) {
+				session.rescan();
+			}
+			this.postDirty(session);
+			return;
+		}
+		const name = path.basename(document.uri.fsPath);
+		const choice = await vscode.window.showWarningMessage(
+			`"${name}" changed on disk. Reloading discards your unsaved changes.`,
+			{ modal: true },
+			'Reload from Disk',
+			'Keep My Changes'
+		);
+		if (choice !== 'Reload from Disk') {
+			return;
+		}
+		// VS Code owns the dirty flag and the undo stack, so ask it to revert the editor
+		// rather than silently replacing the buffer underneath it.
+		const version = document.version;
+		session.panel.reveal(session.panel.viewColumn);
+		await vscode.commands.executeCommand('workbench.action.files.revert');
+		if (document.version === version) {
+			await this.revertCustomDocument(document, new vscode.CancellationTokenSource().token);
 		}
 	}
 
@@ -1535,23 +1610,21 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		value: string
 	): Promise<EditOutcome> {
 		const text = session.document.text;
-		const model = scanEcucValues(text);
-		const plan = planFieldEdit(model, text, nodeId, field, value);
+		const plan = planFieldEdit(scanEcucValues(text), text, nodeId, field, value);
 		if (!plan.ok) {
 			await postInlineNotice(session.panel, plan.reason);
 			return { ok: false, reason: plan.reason };
 		}
-		const node = nodeFor(model, nodeId);
-		const described = node === undefined ? undefined : regionOf(node, text, plan.record.region);
-		if (described === undefined || described.oldText !== plan.record.oldText) {
-			return this.refusePlannedEdit(session, 'the file changed since the value was read; try again');
+		const resolved = resolveEdit(text, plan.record);
+		if (!resolved.ok) {
+			return this.refusePlannedEdit(session, resolved.reason);
 		}
 		return this.applyRange(
 			session,
 			nodeId,
-			described.range,
-			described.oldText,
-			plan.record.newText,
+			resolved.range,
+			plan.record.oldText,
+			resolved.newText,
 			plan.nextNodeId
 		);
 	}
@@ -1827,7 +1900,6 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	private async reloadEngineDocument(session: EditorSession): Promise<void> {
 		const engine = this.engine;
 		if (engine === undefined) {
-			session.rescan();
 			return;
 		}
 		if (session.engineDocId !== undefined) {

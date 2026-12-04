@@ -19,10 +19,14 @@ import { repoRoot, sleep } from './testUtils';
 interface StubPanel {
 	panel: vscode.WebviewPanel;
 	send(message: unknown): Promise<void>;
+	dispose(): void;
 }
+
+const scratchPanels: StubPanel[] = [];
 
 function stubPanel(): StubPanel {
 	const listeners: Array<(message: unknown) => void> = [];
+	const disposeListeners: Array<() => void> = [];
 	const raw = {
 		webview: {
 			options: {},
@@ -30,23 +34,29 @@ function stubPanel(): StubPanel {
 			cspSource: 'https://webview.test',
 			asWebviewUri: (uri: vscode.Uri) => uri,
 			onDidReceiveMessage: (listener: (message: unknown) => void) => {
-				listeners.push(listener);
-				return new vscode.Disposable(() => undefined);
+				const at = listeners.push(listener) - 1;
+				return new vscode.Disposable(() => listeners.splice(at, 1));
 			},
 			postMessage: () => Promise.resolve(true),
 		},
 		title: '',
 		reveal: () => undefined,
-		onDidDispose: () => new vscode.Disposable(() => undefined),
+		onDidDispose: (listener: () => void) => {
+			disposeListeners.push(listener);
+			return new vscode.Disposable(() => undefined);
+		},
 	};
-	return {
+	const stub: StubPanel = {
 		panel: raw as unknown as vscode.WebviewPanel,
 		send: async (message) => {
-			for (const listener of listeners) {
+			for (const listener of [...listeners]) {
 				listener(message);
 			}
 		},
+		dispose: () => disposeListeners.forEach((listener) => listener()),
 	};
+	scratchPanels.push(stub);
+	return stub;
 }
 
 async function waitFor(what: string, predicate: () => boolean, timeoutMs = 5000): Promise<void> {
@@ -66,6 +76,31 @@ function nodeId(text: string, label: string): string {
 	return row.id;
 }
 
+const scratchDirs: string[] = [];
+
+type WarningApi = {
+	showWarningMessage: typeof vscode.window.showWarningMessage;
+};
+
+const warningApi = vscode.window as unknown as WarningApi;
+let suiteWarning: typeof vscode.window.showWarningMessage;
+
+suiteSetup(() => {
+	// External-change prompts are modal; tests must never open a real one.
+	suiteWarning = warningApi.showWarningMessage;
+	warningApi.showWarningMessage = (async () => 'Keep My Changes') as typeof vscode.window.showWarningMessage;
+});
+
+suiteTeardown(() => {
+	warningApi.showWarningMessage = suiteWarning;
+	for (const panel of scratchPanels) {
+		panel.dispose();
+	}
+	for (const dir of scratchDirs) {
+		fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+	}
+});
+
 interface Fixture {
 	uri: vscode.Uri;
 	provider: EcucCustomEditorProvider;
@@ -74,7 +109,11 @@ interface Fixture {
 }
 
 async function openFixture(): Promise<Fixture> {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecuc-custom-'));
+	// The file must live under the test workspace folder for the extension host's
+	// file watcher to see external writes; the directory is removed in `suiteTeardown`.
+	const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.tmpdir();
+	const dir = fs.mkdtempSync(path.join(workspace, 'ecuc-custom-test-'));
+	scratchDirs.push(dir);
 	const uri = vscode.Uri.file(path.join(dir, 'numeric.arxml'));
 	fs.copyFileSync(path.join(repoRoot, 'src', 'test', 'fixtures', 'editing', 'numeric.arxml'), uri.fsPath);
 	const token = new vscode.CancellationTokenSource().token;
@@ -136,6 +175,57 @@ suite('ECUC custom editor lifecycle', () => {
 			fs.readFileSync(path.join(repoRoot, 'src', 'test', 'fixtures', 'editing', 'numeric.expected.arxml'), 'utf8')
 		);
 		subscription.dispose();
+	});
+
+	test('a clean buffer adopts an external change', async () => {
+		const { uri, document } = await openFixture();
+		const changed = document.text.replace('<VALUE>7</VALUE>', '<VALUE>8</VALUE>');
+		assert.notStrictEqual(changed, document.text, 'the fixture has the expected value');
+		fs.writeFileSync(uri.fsPath, changed, 'utf8');
+
+		await waitFor('the external reload', () => document.text === changed, 6_000);
+		assert.strictEqual(document.dirty, false);
+	});
+
+	test('a dirty buffer prompts before an external reload', async () => {
+		const { uri, provider, stub, document } = await openFixture();
+		const count = nodeId(document.text, 'Count');
+		const token = new vscode.CancellationTokenSource().token;
+		await stub.send({ type: 'edit', nodeId: count, field: 'value', value: '42' });
+		await waitFor('the value edit', () => document.text.includes('<VALUE>42</VALUE>'));
+
+		const saved = warningApi.showWarningMessage;
+		let warned = false;
+		warningApi.showWarningMessage = (async () => {
+			warned = true;
+			return 'Keep My Changes';
+		}) as typeof vscode.window.showWarningMessage;
+		try {
+			const disk = fs.readFileSync(uri.fsPath, 'utf8');
+			const external = disk.replace('<VALUE>7</VALUE>', '<VALUE>9</VALUE>');
+			fs.writeFileSync(uri.fsPath, external, 'utf8');
+			try {
+				await waitFor('the conflict prompt', () => warned, 6_000);
+			} catch {
+				assert.fail(`warned=${warned} dirty=${document.dirty} changed=${document.text.includes('<VALUE>9</VALUE>')}`);
+			}
+			assert.ok(document.text.includes('<VALUE>42</VALUE>'), 'keeping the draft leaves the buffer alone');
+			assert.strictEqual(document.dirty, true);
+			await sleep(200);
+
+			warningApi.showWarningMessage = (async () => 'Reload from Disk') as typeof vscode.window.showWarningMessage;
+			const newer = external.replace('<VALUE>9</VALUE>', '<VALUE>11</VALUE>');
+			fs.writeFileSync(uri.fsPath, newer, 'utf8');
+			await waitFor('the disk reload', () => document.text.includes('<VALUE>11</VALUE>'), 6_000);
+			assert.strictEqual(document.dirty, false);
+			assert.strictEqual(document.text.includes('<VALUE>42</VALUE>'), false);
+			// Let any second watcher event from the same write drain while the stub is
+			// still the active dialog service.
+			await sleep(300);
+		} finally {
+			warningApi.showWarningMessage = saved;
+		}
+		await provider.saveCustomDocument(document, token);
 	});
 
 	test('a dirty buffer backs up and reopens with the same bytes', async () => {

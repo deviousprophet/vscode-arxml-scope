@@ -8,7 +8,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 
 import { scanEcucValues } from '../../core/ecuc/scanner';
-import { gateReason, VIEW_TYPE } from '../../host/ecucEditorProvider';
+import { gateReason, VIEW_TYPE } from '../../host/ecucCustomEditorProvider';
 import { buildNodeIndex } from '../../core/ecuc/nodeId';
 import { fixtureText } from '../core/modelTestUtils';
 import { activeViewType, fixtureUri, repoRoot, sleep } from './testUtils';

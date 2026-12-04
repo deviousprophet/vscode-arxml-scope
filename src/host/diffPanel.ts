@@ -22,7 +22,7 @@ import { applyDiffPatch } from '../core/diff/diffPatch';
 import type { CoreEngine, EngineCopyRequest, EngineDiffPatchResult, EngineDiffSide } from './engine/coreEngine';
 import { diffShell } from './webviewShell';
 import { fileName } from './compareSelection';
-import { gateReason } from './ecucEditorProvider';
+import { gateReason } from './ecucCustomEditorProvider';
 import { diffDecisionFor } from '../core/ecuc/documentSize';
 import { revealRangeInTextEditor } from './navigation';
 import { watchBoot } from './bootWatchdog';

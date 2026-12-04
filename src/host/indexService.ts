@@ -22,7 +22,7 @@ import type {
 } from '../core/index/indexModel';
 import type { ElementResolution, IndexSubscription } from '../core/index/workspaceView';
 import { EngineWorkspace, type WorkspaceEngine } from './engine/engineWorkspace';
-import type { DefinitionSource } from './ecucEditorProvider';
+import type { DefinitionSource } from './ecucCustomEditorProvider';
 
 const DEBOUNCE_MS = 250;
 /** How long a save may claim its index projection is unchanged; the watcher fire is ~250 ms. */

@@ -16,9 +16,9 @@ import * as vscode from 'vscode';
 
 import { EcucDocumentModel } from '../../core/ecuc/model';
 import { scanEcucValues } from '../../core/ecuc/scanner';
-import { LineIndex } from '../../core/text/offsets';
-import { EcucEditorProvider } from '../../host/ecucEditorProvider';
+import { EcucCustomEditorProvider } from '../../host/ecucCustomEditorProvider';
 import { buildNodeIndex } from '../../core/ecuc/nodeId';
+import { openDocument, type EditorDocument } from './customEditorHarness';
 import { EcucRow, buildRows } from '../../core/ecuc/renderRows';
 import { fixtureText } from '../core/modelTestUtils';
 import { sleep } from './testUtils';
@@ -44,6 +44,7 @@ interface StubPanel {
 	panel: vscode.WebviewPanel;
 	raw: StubPanelShape;
 	messages: StubMessage[];
+	send(message: unknown): Promise<void>;
 	dispose(): void;
 }
 
@@ -51,11 +52,15 @@ interface StubPanel {
 function stubPanel(): StubPanel {
 	const messages: StubMessage[] = [];
 	const disposeListeners: Array<() => void> = [];
+	const listeners = new Set<(message: unknown) => void>();
 	const raw: StubPanelShape = {
 		webview: {
 			options: {},
 			html: '',
-			onDidReceiveMessage: () => new vscode.Disposable(() => undefined),
+			onDidReceiveMessage: (listener) => {
+				listeners.add(listener);
+				return new vscode.Disposable(() => listeners.delete(listener));
+			},
 			postMessage: (message) => {
 				messages.push(message as StubMessage);
 				return Promise.resolve(true);
@@ -71,6 +76,11 @@ function stubPanel(): StubPanel {
 		panel: raw as unknown as vscode.WebviewPanel,
 		raw,
 		messages,
+		send: async (message) => {
+			for (const listener of listeners) {
+				listener(message);
+			}
+		},
 		dispose: () => disposeListeners.forEach((listener) => listener()),
 	};
 }
@@ -78,7 +88,7 @@ function stubPanel(): StubPanel {
 /** Opens a scratch copy of the navigation fixture, so no committed file is touched. */
 async function withScratchDocument(
 	name: string,
-	run: (uri: vscode.Uri, document: vscode.TextDocument) => Promise<void>
+	run: (uri: vscode.Uri, document: EditorDocument) => Promise<void>
 ): Promise<void> {
 	await withScratchText(name, fixtureText('editor/navigation.arxml'), run);
 }
@@ -87,13 +97,13 @@ async function withScratchDocument(
 async function withScratchText(
 	name: string,
 	text: string,
-	run: (uri: vscode.Uri, document: vscode.TextDocument) => Promise<void>
+	run: (uri: vscode.Uri, document: EditorDocument) => Promise<void>
 ): Promise<void> {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-scope-rescan-'));
 	const uri = vscode.Uri.file(path.join(dir, name));
 	fs.writeFileSync(uri.fsPath, text, 'utf8');
 	try {
-		await run(uri, await vscode.workspace.openTextDocument(uri));
+		await run(uri, await openDocument(uri));
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 	}
@@ -110,22 +120,19 @@ async function waitFor(what: string, predicate: () => boolean, timeoutMs = 3000)
 	assert.fail(`timed out waiting for ${what}`);
 }
 
-/** Replaces a parameter's `<VALUE>` text in memory; never saved. */
+/** Sends an accepted value edit through the page protocol; never saved. */
 async function replaceValue(
-	uri: vscode.Uri,
-	document: vscode.TextDocument,
+	stub: StubPanel,
+	document: EditorDocument,
 	from: string,
 	to: string
 ): Promise<void> {
 	const model = scanEcucValues(document.getText());
 	const parameter = model.modules[0].containers[0].parameters[0];
 	assert.strictEqual(parameter.displayValue, from, 'the fixture still holds the expected value');
-	const lineIndex = new LineIndex(document.getText());
-	const start = lineIndex.positionAt(parameter.valueRange!.start);
-	const end = lineIndex.positionAt(parameter.valueRange!.end);
-	const edit = new vscode.WorkspaceEdit();
-	edit.replace(uri, new vscode.Range(start.line, start.character, end.line, end.character), to);
-	assert.ok(await vscode.workspace.applyEdit(edit), 'the in-memory edit applies');
+	const id = buildNodeIndex(model).idOf(parameter)!;
+	await stub.send({ type: 'edit', nodeId: id, field: 'value', value: to });
+	await waitFor('the value edit', () => document.getText().includes(`<VALUE>${to}</VALUE>`));
 }
 
 /** A minimal ECUC-Values file whose container order is the argument order. */
@@ -182,59 +189,48 @@ function initialPayload(html: string): { rows: EcucRow[]; selectedId?: string } 
 }
 
 suite('editor re-scan (design §1.5, §2.2)', () => {
-	test('§1.5: a document change re-scans and pushes the refreshed rows', async () => {
+	test('§1.5: an accepted edit re-scans and pushes the refreshed rows', async () => {
 		await withScratchDocument('rescan.arxml', async (uri, document) => {
-			const provider = new EcucEditorProvider();
+			const provider = new EcucCustomEditorProvider();
 			const stub = stubPanel();
-			provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
+			document.attach(provider);
+			provider.resolveCustomEditor(document.ecuc, stub.panel, new vscode.CancellationTokenSource().token);
 
 			const initial = initialPayload(stub.raw.webview.html);
 			assert.strictEqual(initial.rows.length, 0, 'the shell carries no row payload');
 			assert.strictEqual(stub.messages.length, 0, 'nothing is pushed before the document changes');
 
-			// Count the platform's own change events for this document, so "one refresh
-			// path" is asserted against what VS Code actually reports rather than against
-			// a guess about how many events one `applyEdit` produces. A second
-			// subscription would push more messages than there are events.
-			let events = 0;
-			const listener = vscode.workspace.onDidChangeTextDocument((event) => {
-				if (event.document.uri.toString() === uri.toString()) {
-					events++;
-				}
-			});
+			await replaceValue(stub, document, '7', '8');
+			await sleep(100);
 
-			await replaceValue(uri, document, '7', '8');
-
-			assert.ok(events >= 1, 'the platform reported the change');
-			assert.strictEqual(stub.messages.length, events, 'exactly one push per document change');
-			const pushed = stub.messages.at(-1)!;
-			assert.strictEqual(pushed.type, 'document');
+			const pushes = stub.messages.filter((message) => message.type === 'document');
+			assert.strictEqual(pushes.length, 1, 'exactly one push per accepted edit');
+			const pushed = pushes.at(-1)!;
 			assert.ok(Array.isArray(pushed.document?.rows), 'the payload is row data, not a tree string');
 			assert.ok(pushed.document!.rows.some((row) => row.kind === 'parameter' && row.value === '8'), 'the new value');
 			assert.ok(!pushed.document!.rows.some((row) => row.kind === 'parameter' && row.value === '7'), 'not the stale one');
 
-			// The subscription must not outlive the panel.
+			// The page listener must not outlive the panel.
 			stub.dispose();
 			const pushedBeforeDispose = stub.messages.length;
-			await replaceValue(uri, document, '8', '9');
+			await stub.send({ type: 'edit', nodeId: '/missing', field: 'value', value: '9' });
+			await sleep(50);
 			assert.strictEqual(stub.messages.length, pushedBeforeDispose, 'a disposed panel is not refreshed');
-			listener.dispose();
 		});
 	});
 
 	test('§1.5: a change to another document does not refresh this panel', async () => {
 		await withScratchDocument('watched.arxml', async (_watchedUri, watched) => {
-			await withScratchDocument('other.arxml', async (otherUri, other) => {
-				const provider = new EcucEditorProvider();
+			await withScratchDocument('other.arxml', async (_otherUri, other) => {
+				const provider = new EcucCustomEditorProvider();
 				const stub = stubPanel();
-				provider.resolveCustomTextEditor(watched, stub.panel, new vscode.CancellationTokenSource().token);
+				watched.attach(provider);
+				provider.resolveCustomEditor(watched.ecuc, stub.panel, new vscode.CancellationTokenSource().token);
 
-				const edit = new vscode.WorkspaceEdit();
-				edit.insert(otherUri, new vscode.Position(0, 0), '<!-- other document -->\n');
-				assert.ok(await vscode.workspace.applyEdit(edit));
+				other.ecuc.applyEdits([{ start: 0, end: 0, text: '<!-- other document -->\n' }]);
 				await sleep(50);
 
-				assert.strictEqual(stub.messages.length, 0, 'only the panel’s own document refreshes it');
+				assert.strictEqual(stub.messages.length, 0, 'only the panel’s own buffer refreshes it');
 				assert.ok(other.getText().startsWith('<!-- other document -->'), 'the other edit applied');
 			});
 		});
@@ -242,9 +238,10 @@ suite('editor re-scan (design §1.5, §2.2)', () => {
 
 	test('§2.4: a re-scan keeps the node that source → editor selected', async () => {
 		await withScratchDocument('selection.arxml', async (uri, document) => {
-			const provider = new EcucEditorProvider();
+			const provider = new EcucCustomEditorProvider();
 			const stub = stubPanel();
-			provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
+			document.attach(provider);
+			provider.resolveCustomEditor(document.ecuc, stub.panel, new vscode.CancellationTokenSource().token);
 
 			const model = scanEcucValues(document.getText());
 			const index = buildNodeIndex(model);
@@ -254,10 +251,7 @@ suite('editor re-scan (design §1.5, §2.2)', () => {
 			assert.strictEqual(stub.messages.at(-1)?.type, 'select', 'the open panel is told to select');
 			assert.strictEqual(stub.messages.at(-1)?.nodeId, id);
 
-			const edit = new vscode.WorkspaceEdit();
-			edit.insert(uri, new vscode.Position(0, 0), '<!-- touched -->\n');
-			assert.ok(await vscode.workspace.applyEdit(edit));
-			await sleep(50);
+			await replaceValue(stub, document, '7', '8');
 
 			const refreshed = stub.messages.filter((message) => message.type === 'document').at(-1);
 			assert.ok(refreshed, 'the re-scan is pushed');
@@ -268,9 +262,10 @@ suite('editor re-scan (design §1.5, §2.2)', () => {
 
 	test('AC3: toggling the sort setting re-renders an open panel', async () => {
 		await withScratchText('settings.arxml', ecucText(['ContZ', 'ContA']), async (_uri, document) => {
-			const provider = new EcucEditorProvider();
+			const provider = new EcucCustomEditorProvider();
 			const stub = stubPanel();
-			provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
+			document.attach(provider);
+			provider.resolveCustomEditor(document.ecuc, stub.panel, new vscode.CancellationTokenSource().token);
 
 			const staticShell = stub.raw.webview.html;
 			assert.ok(staticShell.includes('editorViewer.js'), 'the page is the bundled entrypoint');

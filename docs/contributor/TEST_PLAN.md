@@ -112,7 +112,7 @@ invalid, undo, CRLF, raw `>`, attribute `>`, stale region, engine fast path.
 | ID | Case | Expected |
 |---|---|---|
 | EDIT-01 | same value edited twice in a row | second edit plans against shifted ranges and succeeds |
-| EDIT-02 | edit at the very start/end of the file | offsets clamp, one WorkspaceEdit, no corruption |
+| EDIT-02 | edit at the very start/end of the file | offsets clamp, one buffer change, no corruption |
 | EDIT-03 | value containing `&`, `<`, `>`, quotes | written escaped once; row shows decoded text |
 | EDIT-04 | value changed by an external editor between plan and write | refused, no partial write |
 | EDIT-05 | engine fast path vs the host's TypeScript panel path for the same edit | identical bytes and identical row; there is no core fallback |
@@ -399,7 +399,7 @@ neither is affected by the open warning.
 13. Ancestor synthesis has no end-to-end panel regression: `synthesizeInto` is a closure
     inside `DiffPanel.open`. MERGE-06 builds the wrap and insertion by hand, so the
     sibling-anchor bug would not have been caught there; the fix is covered by review only.
-14. A copy's one-`WorkspaceEdit`/undo path and MERGE-15's engine patch are not exercised in
+14. A copy's one-buffer-change/undo path and MERGE-15's engine patch are not exercised in
     `vscode-test` (no webview message bridge); the planner and page cover the span and the
     message shape.
 15. The fuzz corpus (gap 4), `cancel` (ENG-01) and ENG-07 have no follow-up task: the

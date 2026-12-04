@@ -6,13 +6,10 @@
  * writes exactly one `WorkspaceEdit`. Nothing is reformatted, so undo is the
  * platform's own single step.
  */
-import * as vscode from 'vscode';
 import { ContainerNode, EcucDocumentModel, ModuleNode, ParameterNode, Range, lastShortName } from '../core/ecuc/model';
 import { scanEcucValues } from '../core/ecuc/scanner';
 import { validateShortName } from '../core/ecuc/validate';
-import { LineIndex } from '../core/text/offsets';
 import { EcucNode, buildNodeIndex } from '../core/ecuc/nodeId';
-import { ApplyResult } from './ecucEdit';
 import { touchesCdata } from './editRange';
 
 export type StructureAction = 'delete' | 'duplicate';
@@ -429,22 +426,6 @@ export function planStructureEdit(text: string, record: StructureEditRecord): St
 	return { ok: false, reason: 'the structural action is not recognised' };
 }
 
-/**
- * Applies one structural record as exactly one `WorkspaceEdit`, after re-scanning and
- * checking the bytes the plan saw. A moved node or a now-taken duplicate name is a
- * refusal, never a write against text the user did not see.
- */
-export async function applyStructureEdit(
-	document: vscode.TextDocument,
-	record: StructureEditRecord
-): Promise<ApplyResult> {
-	const plan = planStructureEdit(document.getText(), record);
-	if (!plan.ok) {
-		return plan;
-	}
-	return writeReplacement(document, { start: plan.edit.start, end: plan.edit.end }, plan.edit.text);
-}
-
 function planStructureDelete(
 	text: string,
 	node: StructureNode,
@@ -507,20 +488,4 @@ function duplicateRecordRefusal(
 		return undefined;
 	}
 	return duplicateNameRefusal(model, record.nodeId, record.duplicateName ?? '');
-}
-
-async function writeReplacement(document: vscode.TextDocument, range: Range, newText: string): Promise<ApplyResult> {
-	const lineIndex = new LineIndex(document.getText());
-	const start = lineIndex.positionAt(range.start);
-	const end = lineIndex.positionAt(range.end);
-	const edit = new vscode.WorkspaceEdit();
-	edit.replace(
-		document.uri,
-		new vscode.Range(start.line, start.character, end.line, end.character),
-		newText
-	);
-	if (!(await vscode.workspace.applyEdit(edit))) {
-		return { ok: false, reason: 'VS Code refused the edit' };
-	}
-	return { ok: true };
 }

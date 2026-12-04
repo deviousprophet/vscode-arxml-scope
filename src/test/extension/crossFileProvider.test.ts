@@ -11,9 +11,10 @@ import * as vscode from 'vscode';
 import type { ElementResolution } from '../../core/index/workspaceView';
 import { buildRows } from '../../core/ecuc/renderRows';
 import { scanEcucValues } from '../../core/ecuc/scanner';
-import type { DefinitionSource, EcucEditorProvider } from '../../host/ecucEditorProvider';
-import { EcucEditorProvider as Provider } from '../../host/ecucEditorProvider';
+import type { DefinitionSource } from '../../host/ecucCustomEditorProvider';
+import { EcucCustomEditorProvider as Provider } from '../../host/ecucCustomEditorProvider';
 import { fixtureText } from '../core/modelTestUtils';
+import { openEditor } from './customEditorHarness';
 import { sleep } from './testUtils';
 
 const SOURCE = `<AUTOSAR><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS><ECUC-MODULE-CONFIGURATION-VALUES><SHORT-NAME>M</SHORT-NAME><CONTAINERS><ECUC-CONTAINER-VALUE><SHORT-NAME>Holder</SHORT-NAME><REFERENCE-VALUES><ECUC-REFERENCE-VALUE><DEFINITION-REF DEST="ECUC-REFERENCE-DEF">/P/M/Def/Ref</DEFINITION-REF><VALUE-REF DEST="ECUC-CONTAINER-VALUE">/P/T/Target</VALUE-REF></ECUC-REFERENCE-VALUE></REFERENCE-VALUES></ECUC-CONTAINER-VALUE></CONTAINERS></ECUC-MODULE-CONFIGURATION-VALUES></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`;
@@ -85,14 +86,13 @@ suite('cross-file provider follow (extension)', () => {
 						: { ok: false, reason: 'absent', path: targetPath };
 				},
 			};
-			const provider: EcucEditorProvider = new Provider(undefined, undefined, sourceIndex);
-			const document = await vscode.workspace.openTextDocument(sourceUri);
+			const provider = new Provider(undefined, undefined, sourceIndex);
+			const stub = stubPanel();
+			const document = await openEditor(provider, sourceUri, stub.panel);
 			const rows = buildRows(scanEcucValues(document.getText())).rows;
 			const reference = rows.find((row) => row.kind === 'reference');
 			assert.ok(reference, 'the source has a reference row');
 
-			const stub = stubPanel();
-			provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
 			stub.send({ type: 'ready' });
 			stub.send({ type: 'follow', nodeId: reference!.id });
 			await waitFor(

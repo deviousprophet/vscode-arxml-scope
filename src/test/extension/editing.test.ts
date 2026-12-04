@@ -19,9 +19,9 @@ import * as vscode from 'vscode';
 import { SORT_EXCEPTIONS } from '../../core/ecuc/order';
 import { scanEcucValues } from '../../core/ecuc/scanner';
 import { LineIndex } from '../../core/text/offsets';
-import { EcucEditorProvider } from '../../host/ecucEditorProvider';
+import { EcucCustomEditorProvider } from '../../host/ecucCustomEditorProvider';
+import { openDocument, type EditorDocument } from './customEditorHarness';
 import {
-	applyEdit,
 	buildEdit,
 	buildFieldEdit,
 	nodeFor,
@@ -122,17 +122,13 @@ function committed(name: string): string {
 /** Opens a scratch copy of a committed fixture, so no test can rewrite the repository. */
 async function withEditingFixture(
 	name: string,
-	run: (uri: vscode.Uri, document: vscode.TextDocument, dir: string) => Promise<void>
+	run: (uri: vscode.Uri, document: EditorDocument, dir: string) => Promise<void>
 ): Promise<void> {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-scope-editing-'));
 	const uri = vscode.Uri.file(path.join(dir, name));
 	fs.copyFileSync(committed(name), uri.fsPath);
 	try {
-		const document = await vscode.workspace.openTextDocument(uri);
-		// Undo/redo are platform commands: they act on the active text editor, so make
-		// this test's document the one they target instead of relying on test order.
-		await vscode.window.showTextDocument(document);
-		await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+		const document = await openDocument(uri);
 		await run(uri, document, dir);
 	} finally {
 		// VS Code's file watcher and local history keep a handle on a saved or reverted
@@ -222,14 +218,20 @@ function expectedRows(text: string): EcucRow[] {
 	}).rows;
 }
 
-function open(document: vscode.TextDocument, engine?: CoreEngine): { provider: EcucEditorProvider; stub: StubPanel } {
-	const provider = new EcucEditorProvider(undefined, undefined, undefined, engine);
+function open(document: EditorDocument, engine?: CoreEngine): { provider: EcucCustomEditorProvider; stub: StubPanel } {
+	const provider = new EcucCustomEditorProvider(undefined, undefined, undefined, engine);
 	const stub = stubPanel();
-	provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
+	document.attach(provider);
+	provider.resolveCustomEditor(document.ecuc, stub.panel, new vscode.CancellationTokenSource().token);
 	return { provider, stub };
 }
 
-function positionMismatches(text: string, document: vscode.TextDocument): number[] {
+interface PositionedText {
+	getText(range?: vscode.Range): string;
+	positionAt(offset: number): vscode.Position;
+}
+
+function positionMismatches(text: string, document: PositionedText): number[] {
 	const index = new LineIndex(text);
 	const mismatches: number[] = [];
 	for (let offset = 0; offset <= text.length; offset++) {
@@ -256,7 +258,7 @@ function assertOnlyEolMismatches(text: string, mismatches: readonly number[]): v
 function assertRegionSelection(
 	text: string,
 	index: LineIndex,
-	document: vscode.TextDocument
+	document: PositionedText
 ): void {
 	// What the write actually depends on: the `Range` built from `LineIndex` selects
 	// exactly the bytes of the region it was computed for.
@@ -413,11 +415,10 @@ suite('editor value editing (AC1–AC9)', () => {
 		await withEditingFixture('numeric.arxml', async (_uri, document) => {
 			const original = document.getText();
 			const { stub } = open(document);
-			await vscode.window.showTextDocument(document);
 			await stub.send({ type: 'edit', nodeId: parameterId(original, 'Count'), value: '42' });
 			await waitFor('the edit', () => document.getText().includes('<VALUE>42</VALUE>'));
 
-			await vscode.commands.executeCommand('undo');
+			await document.undo();
 			await waitFor('one undo to restore the original bytes', () => document.getText() === original);
 			assert.strictEqual(document.getText(), original, 'the original bytes, not a reconstruction');
 			assert.strictEqual(
@@ -426,7 +427,7 @@ suite('editor value editing (AC1–AC9)', () => {
 				'the committed fixture is untouched'
 			);
 
-			await vscode.commands.executeCommand('redo');
+			await document.redo();
 			await waitFor('one redo to re-apply the edit', () =>
 				document.getText().includes('<VALUE>42</VALUE>')
 			);
@@ -458,8 +459,7 @@ suite('editor value editing (AC1–AC9)', () => {
 			await waitFor('the second edit to dirty the document', () => document.isDirty);
 			assert.strictEqual(document.isDirty, true);
 
-			await vscode.window.showTextDocument(document);
-			await vscode.commands.executeCommand('workbench.action.files.revert');
+			await document.revert();
 			await waitFor('the revert to reload from disk', () => document.getText().includes('<VALUE>42</VALUE>'));
 			assert.strictEqual(document.getText(), fixtureText('editing/numeric.expected.arxml'));
 			assert.strictEqual(fs.readFileSync(uri.fsPath, 'utf8'), fixtureText('editing/numeric.expected.arxml'));
@@ -673,15 +673,9 @@ suite('editor value editing (AC1–AC9)', () => {
 			const model = scanEcucValues(document.getText());
 			const parameter = parameterFor(model, plan.record.nodeId)!;
 			const region = regionOf(parameter, document.getText(), 'value')!;
-			const other = new vscode.WorkspaceEdit();
-			other.replace(
-				uri,
-				new vscode.Range(document.positionAt(region.range.start), document.positionAt(region.range.end)),
-				'11'
-			);
-			assert.ok(await vscode.workspace.applyEdit(other), 'the competing edit applies');
+			document.replaceRange(region.range.start, region.range.end, '11');
 
-			const result = await applyEdit(document, plan.record);
+			const result = document.applyRecord(plan.record);
 			assert.strictEqual(result.ok, false, 'a stale record is not applied');
 			assert.ok(document.getText().includes('<VALUE>11</VALUE>'), 'the competing bytes survive');
 		});
@@ -698,7 +692,7 @@ suite('editor value editing (AC1–AC9)', () => {
 				oldText: '7',
 				newText: '42',
 			};
-			const result = await applyEdit(document, record);
+			const result = document.applyRecord(record);
 
 			assert.strictEqual(result.ok, false, 'an unresolvable region is not applied');
 			assert.ok(
@@ -728,18 +722,17 @@ suite('editor value editing (AC1–AC9)', () => {
 		await withEditingFixture('numeric.arxml', async (_uri, document) => {
 			const original = document.getText();
 			const { stub } = open(document);
-			await vscode.window.showTextDocument(document);
 
 			await stub.send({ type: 'edit', nodeId: parameterId(original, 'Count'), value: '42' });
 			await waitFor('the pushed edit', () => lastRows(stub).some((row) => row.value === '42'));
 			assert.deepStrictEqual(lastRows(stub), expectedRows(document.getText()), 'after the edit');
 
-			await vscode.commands.executeCommand('undo');
+			await document.undo();
 			await waitFor('the pushed undo', () => lastRows(stub).some((row) => row.value === '7'));
 			assert.deepStrictEqual(lastRows(stub), expectedRows(document.getText()), 'after the undo');
 			assert.ok(!lastRows(stub).some((row) => row.value === '42'), 'no stale value is on screen');
 
-			await vscode.commands.executeCommand('redo');
+			await document.redo();
 			await waitFor('the pushed redo', () => lastRows(stub).some((row) => row.value === '42'));
 			assert.deepStrictEqual(lastRows(stub), expectedRows(document.getText()), 'after the redo');
 		});
@@ -749,13 +742,26 @@ suite('editor value editing (AC1–AC9)', () => {
 		await withEditingFixture('numeric.arxml', async (_uri, document) => {
 			const original = document.getText();
 			const { stub } = open(document);
-			await vscode.window.showTextDocument(document);
+			const commandApi = vscode.commands as unknown as {
+				executeCommand: typeof vscode.commands.executeCommand;
+			};
+			const saved = commandApi.executeCommand;
+			commandApi.executeCommand = (async (command: string, ...args: unknown[]) => {
+				if (command === 'undo') {
+					await document.undo();
+					return undefined;
+				}
+				return saved(command, ...args);
+			}) as typeof vscode.commands.executeCommand;
+			try {
+				await stub.send({ type: 'edit', nodeId: parameterId(original, 'Count'), value: '42' });
+				// No wait: the undo must queue behind the edit on the host chain, not race it.
+				await stub.send({ type: 'undo' });
 
-			await stub.send({ type: 'edit', nodeId: parameterId(original, 'Count'), value: '42' });
-			// No wait: the undo must queue behind the edit on the host chain, not race it.
-			await stub.send({ type: 'undo' });
-
-			await waitFor('the edit followed by its undo', () => document.getText() === original);
+				await waitFor('the edit followed by its undo', () => document.getText() === original);
+			} finally {
+				commandApi.executeCommand = saved;
+			}
 			await waitFor('the original row', () => lastRows(stub).some((row) => row.value === '7'));
 			assert.ok(!lastRows(stub).some((row) => row.value === '42'), 'the edit is really undone');
 			assert.deepStrictEqual(lastRows(stub), expectedRows(document.getText()), 'after the queued undo');
@@ -808,12 +814,15 @@ suite('editor value editing (AC1–AC9)', () => {
 	});
 
 	test('§2.2: the offset-to-position conversion the write uses is VS Code’s, on CRLF too', async () => {
-		await withEditingFixture('crlf.arxml', async (_uri, document) => {
+		await withEditingFixture('crlf.arxml', async (uri, document) => {
 			const text = document.getText();
 			const index = new LineIndex(text);
-			const mismatches = positionMismatches(text, document);
+			// The buffer conversion is checked against VS Code's own TextDocument
+			// positions; the TextDocument is test-only and never enters the editor path.
+			const reference = await vscode.workspace.openTextDocument(uri);
+			const mismatches = positionMismatches(text, reference);
 			assertOnlyEolMismatches(text, mismatches);
-			assertRegionSelection(text, index, document);
+			assertRegionSelection(text, index, reference);
 		});
 	});
 
@@ -906,11 +915,10 @@ suite('editor value editing (AC1–AC9)', () => {
 		await withEditingFixture('numeric.arxml', async (_uri, document) => {
 			const original = document.getText();
 			const { stub } = open(document);
-			await vscode.window.showTextDocument(document);
 
 			await stub.send({ type: 'edit', nodeId: parameterId(original, 'Count'), value: '42' });
 			await waitFor('the first edit', () => document.getText().includes('<VALUE>42</VALUE>'));
-			await vscode.commands.executeCommand('undo');
+			await document.undo();
 			await waitFor('the pushed undo', () => lastRows(stub).some((row) => row.value === '7'));
 			assert.strictEqual(document.getText(), original, 'one press restores the bytes');
 
@@ -1064,7 +1072,6 @@ suite('editor container field editing (R1–R5)', () => {
 		await withEditingFixture('container.arxml', async (uri, document, dir) => {
 			const original = document.getText();
 			const { stub } = open(document);
-			await vscode.window.showTextDocument(document);
 			const id = containerId(original, 'FirstCont');
 			await stub.send({ type: 'select', nodeId: id });
 
@@ -1100,10 +1107,10 @@ suite('editor container field editing (R1–R5)', () => {
 			await document.save();
 			assert.strictEqual(fs.readFileSync(path.join(dir, 'container.arxml'), 'utf8'), renamed);
 
-			await vscode.commands.executeCommand('undo');
+			await document.undo();
 			await waitFor('one undo', () => document.getText() === original);
 			assert.strictEqual(document.getText(), original, 'one press restores the previous bytes');
-			await vscode.commands.executeCommand('redo');
+			await document.redo();
 			await waitFor('one redo', () => document.getText() === renamed);
 			assert.strictEqual(document.getText(), renamed);
 		});
@@ -1113,7 +1120,6 @@ suite('editor container field editing (R1–R5)', () => {
 		await withEditingFixture('container.arxml', async (uri, document, dir) => {
 			const original = document.getText();
 			const { stub } = open(document);
-			await vscode.window.showTextDocument(document);
 			const id = containerId(original, 'FirstCont');
 			await stub.send({ type: 'select', nodeId: id });
 
@@ -1150,10 +1156,10 @@ suite('editor container field editing (R1–R5)', () => {
 			await document.save();
 			assert.strictEqual(fs.readFileSync(path.join(dir, 'container.arxml'), 'utf8'), edited);
 
-			await vscode.commands.executeCommand('undo');
+			await document.undo();
 			await waitFor('one undo', () => document.getText() === original);
 			assert.strictEqual(document.getText(), original);
-			await vscode.commands.executeCommand('redo');
+			await document.redo();
 			await waitFor('one redo', () => document.getText() === edited);
 		});
 	});
@@ -1246,7 +1252,7 @@ suite('editor container field editing (R1–R5)', () => {
 			const second = buildFieldEdit(model, text, id, 'definitionRef', '/PkgF/ContDefs/ContMod/Two');
 			assert.ok(first.ok && second.ok);
 
-			assert.deepStrictEqual(await applyEdit(document, first.record), { ok: true });
+			assert.deepStrictEqual(document.applyRecord(first.record), { ok: true });
 			const written = document.getText();
 			assert.strictEqual(
 				written,
@@ -1257,7 +1263,7 @@ suite('editor container field editing (R1–R5)', () => {
 				'one contiguous change, hand-derived'
 			);
 
-			const stale = await applyEdit(document, second.record);
+			const stale = document.applyRecord(second.record);
 			assert.strictEqual(stale.ok, false, 'the stale record is refused');
 			assert.ok(stale.ok === false && stale.reason.includes('changed since'), String(stale));
 			assert.strictEqual(document.getText(), written, 'the refusal wrote nothing');
@@ -1321,7 +1327,7 @@ suite('plan coverage: EDIT', () => {
 	/** Sends one value edit for `name` through the panel listener and waits for it. */
 	async function editValue(
 		stub: StubPanel,
-		document: vscode.TextDocument,
+		document: EditorDocument,
 		name: string,
 		value: string,
 		needle = value
@@ -1369,10 +1375,8 @@ suite('plan coverage: EDIT', () => {
 			assert.ok(plan.ok);
 			const parameter = parameterFor(scanEcucValues(document.getText()), plan.record.nodeId)!;
 			const region = regionOf(parameter, document.getText(), 'value')!;
-			const other = new vscode.WorkspaceEdit();
-			other.replace(uri, new vscode.Range(document.positionAt(region.range.start), document.positionAt(region.range.end)), '11');
-			assert.ok(await vscode.workspace.applyEdit(other));
-			const result = await applyEdit(document, plan.record);
+			document.replaceRange(region.range.start, region.range.end, '11');
+			const result = document.applyRecord(plan.record);
 			assert.strictEqual(result.ok, false);
 			assert.ok(document.getText().includes('<VALUE>11</VALUE>'), 'the competing bytes survive');
 		});
@@ -1528,8 +1532,8 @@ suite('plan coverage: EDIT through the engine', () => {
 	/** Two scratch copies of `name`: one through the engine, one through the TypeScript path. */
 	async function twoCopies(name: string): Promise<{
 		dir: string;
-		engineDocument: vscode.TextDocument;
-		legacyDocument: vscode.TextDocument;
+		engineDocument: EditorDocument;
+		legacyDocument: EditorDocument;
 	}> {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-scope-engine-edit-'));
 		const engineFile = path.join(dir, 'engine.arxml');
@@ -1539,8 +1543,8 @@ suite('plan coverage: EDIT through the engine', () => {
 		try {
 			return {
 				dir,
-				engineDocument: await vscode.workspace.openTextDocument(vscode.Uri.file(engineFile)),
-				legacyDocument: await vscode.workspace.openTextDocument(vscode.Uri.file(legacyFile))
+				engineDocument: await openDocument(vscode.Uri.file(engineFile)),
+				legacyDocument: await openDocument(vscode.Uri.file(legacyFile))
 			};
 		} catch (error) {
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -1555,14 +1559,18 @@ suite('plan coverage: EDIT through the engine', () => {
 		try {
 			const tracked = trackedEngine(resolved);
 			const enginePanel = stubPanel();
-			new EcucEditorProvider(undefined, undefined, undefined, tracked.engine).resolveCustomTextEditor(
-				copies.engineDocument,
+			const engineProvider = new EcucCustomEditorProvider(undefined, undefined, undefined, tracked.engine);
+			copies.engineDocument.attach(engineProvider);
+			engineProvider.resolveCustomEditor(
+				copies.engineDocument.ecuc,
 				enginePanel.panel,
 				new vscode.CancellationTokenSource().token
 			);
 			const legacyPanel = stubPanel();
-			new EcucEditorProvider().resolveCustomTextEditor(
-				copies.legacyDocument,
+			const legacyProvider = new EcucCustomEditorProvider();
+			copies.legacyDocument.attach(legacyProvider);
+			legacyProvider.resolveCustomEditor(
+				copies.legacyDocument.ecuc,
 				legacyPanel.panel,
 				new vscode.CancellationTokenSource().token
 			);
@@ -1611,8 +1619,10 @@ suite('plan coverage: EDIT through the engine', () => {
 		const copies = await twoCopies('textual.arxml');
 		try {
 			const panel = stubPanel();
-			new EcucEditorProvider(undefined, undefined, undefined, resolved).resolveCustomTextEditor(
-				copies.engineDocument,
+			const provider = new EcucCustomEditorProvider(undefined, undefined, undefined, resolved);
+			copies.engineDocument.attach(provider);
+			provider.resolveCustomEditor(
+				copies.engineDocument.ecuc,
 				panel.panel,
 				new vscode.CancellationTokenSource().token
 			);
@@ -1652,14 +1662,15 @@ suite('plan coverage: EDIT through the engine', () => {
 			try {
 				const tracked = trackedEngine(resolved);
 				const stub = stubPanel();
-				new EcucEditorProvider(undefined, undefined, undefined, tracked.engine).resolveCustomTextEditor(
-					document,
+				const provider = new EcucCustomEditorProvider(undefined, undefined, undefined, tracked.engine);
+				document.attach(provider);
+				provider.resolveCustomEditor(
+					document.ecuc,
 					stub.panel,
 					new vscode.CancellationTokenSource().token
 				);
 				await openedWithin('the engine document handle', tracked.opened);
-				await vscode.window.showTextDocument(document);
-
+	
 				const patchCount = (): number =>
 					stub.messages.filter((message) => message.type === 'documentPatch').length;
 
@@ -1670,7 +1681,7 @@ suite('plan coverage: EDIT through the engine', () => {
 				const edited = document.getText();
 				await waitFor('the edit row patch', () => patchCount() >= 1);
 
-				await vscode.commands.executeCommand('undo');
+				await document.undo();
 				await waitFor('one undo to restore the bytes', () => document.getText() === original);
 				await waitFor('the undo row patch', () => patchCount() >= 2);
 				assert.ok(!stub.panel.title.includes('•'), 'undo never adds a duplicate title marker');
@@ -1678,7 +1689,7 @@ suite('plan coverage: EDIT through the engine', () => {
 				assert.strictEqual(lastRows(stub).find((row) => row.label === 'Count')?.value, '7');
 				assert.deepStrictEqual(lastRows(stub), expectedRows(original), 'the rows follow the undo');
 
-				await vscode.commands.executeCommand('redo');
+				await document.redo();
 				await waitFor('one redo to re-apply the edit', () => document.getText() === edited);
 				await waitFor('the redo row patch', () => patchCount() >= 3);
 				assert.ok(!stub.panel.title.includes('•'), 'redo never adds a duplicate title marker');

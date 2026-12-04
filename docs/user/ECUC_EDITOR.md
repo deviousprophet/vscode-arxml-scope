@@ -82,7 +82,7 @@ sticky scope headers.
 | `Alt+Z` | Toggle word wrap. |
 | `Ctrl+S` | Save to disk; also flushes an edit still in the short idle window. |
 | `Ctrl+F` / `Ctrl+H` | Find, or find and replace. |
-| `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` | Undo/redo; editor-originated edits update instantly, changes from elsewhere use the document history. |
+| `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` | Undo/redo; each accepted edit is one step in the editor's document history. |
 
 ### Search and replace
 
@@ -209,6 +209,11 @@ indicator. Edits carry an id and document revision; the host serializes its buff
 acknowledges each one. A refused or locally invalid value stays visible with a red marker,
 never applies to the buffer, and blocks saving. `Ctrl+S` flushes any edit still in the idle
 window, waits for validation, and writes the buffer to disk.
+
+The editor watches the file on disk while the panel is open (files opened from a workspace folder).
+A change while the buffer is clean is adopted and re-rendered; a change while it is dirty asks before
+discarding the draft, with **Reload from Disk** or **Keep My Changes**. Reloading re-reads the bytes
+and clears the undo history.
 
 Only values and short names accept typing. Elsewhere the editor is read-only: a blocked keystroke
 shows `Read-only text — edit only values and short names` and leaves the cursor where it was.

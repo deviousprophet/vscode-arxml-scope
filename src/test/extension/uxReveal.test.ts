@@ -15,10 +15,11 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 
 import { scanEcucValues } from '../../core/ecuc/scanner';
-import { EcucEditorProvider, VIEW_TYPE } from '../../host/ecucEditorProvider';
+import { EcucCustomEditorProvider, VIEW_TYPE } from '../../host/ecucCustomEditorProvider';
 import { revealMode } from '../../host/navigation';
 import { buildNodeIndex } from '../../core/ecuc/nodeId';
 import { fixtureText, slice } from '../core/modelTestUtils';
+import { openDocument, type EditorDocument } from './customEditorHarness';
 import { activeViewType, fixtureUri, sleep } from './testUtils';
 
 interface StubMessage {
@@ -66,13 +67,13 @@ function stubPanel(): Stub {
 /** A scratch copy of a fixture, so no committed file is opened by the provider. */
 async function withScratch(
 	name: string,
-	run: (uri: vscode.Uri, document: vscode.TextDocument) => Promise<void>
+	run: (uri: vscode.Uri, document: EditorDocument) => Promise<void>
 ): Promise<void> {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-scope-ux-'));
 	const uri = vscode.Uri.file(path.join(dir, name));
 	fs.writeFileSync(uri.fsPath, fixtureText('editor/navigation.arxml'), 'utf8');
 	try {
-		await run(uri, await vscode.workspace.openTextDocument(uri));
+		await run(uri, await openDocument(uri));
 	} finally {
 		// Windows can hold a handle briefly after the editor closes; retry like
 		// the other scratch helpers (editing.test.ts, engine.test.ts).
@@ -164,9 +165,10 @@ suite('editor reveal (AC1, AC2)', () => {
 
 	test('AC1: a select from the tree opens no text editor and survives the next re-scan', async () => {
 		await withScratch('select.arxml', async (uri, document) => {
-			const provider = new EcucEditorProvider();
+			const provider = new EcucCustomEditorProvider();
 			const stub = stubPanel();
-			provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
+			document.attach(provider);
+			provider.resolveCustomEditor(document.ecuc, stub.panel, new vscode.CancellationTokenSource().token);
 
 			const model = scanEcucValues(document.getText());
 			const index = buildNodeIndex(model);
@@ -179,9 +181,7 @@ suite('editor reveal (AC1, AC2)', () => {
 
 			// The selection is host state, so a re-scan cannot move it back to the node
 			// the editor happened to open at.
-			const edit = new vscode.WorkspaceEdit();
-			edit.insert(uri, new vscode.Position(0, 0), '<!-- touched -->\n');
-			assert.ok(await vscode.workspace.applyEdit(edit));
+			stub.send({ type: 'conditions', entries: [] });
 			await sleep(100);
 
 			const pushed = stub.messages.filter((message) => message.type === 'document').at(-1);
@@ -193,9 +193,10 @@ suite('editor reveal (AC1, AC2)', () => {
 
 	test('AC12: following a same-file reference selects the target container in the editor', async () => {
 		await withScratch('follow.arxml', async (_uri, document) => {
-			const provider = new EcucEditorProvider();
+			const provider = new EcucCustomEditorProvider();
 			const stub = stubPanel();
-			provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
+			document.attach(provider);
+			provider.resolveCustomEditor(document.ecuc, stub.panel, new vscode.CancellationTokenSource().token);
 
 			const model = scanEcucValues(document.getText());
 			const index = buildNodeIndex(model);

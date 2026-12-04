@@ -235,6 +235,24 @@ export class EcucDocument implements vscode.CustomDocument {
 		return new vscode.Position(position.line, position.character);
 	}
 
+	/** UTF-16 offset of a line/character position, clamped into the buffer. */
+	offsetAt(position: vscode.Position): number {
+		const starts = this._lineIndex.starts;
+		const line = Math.max(0, Math.min(position.line, starts.length - 1));
+		const lineStart = starts[line];
+		const next = starts[line + 1] ?? this._text.length;
+		let lineEnd = next;
+		if (lineEnd > lineStart && this._text.charCodeAt(lineEnd - 1) === 10) {
+			lineEnd -= 1;
+			if (lineEnd > lineStart && this._text.charCodeAt(lineEnd - 1) === 13) {
+				lineEnd -= 1;
+			}
+		} else if (lineEnd > lineStart && this._text.charCodeAt(lineEnd - 1) === 13) {
+			lineEnd -= 1;
+		}
+		return Math.min(lineStart + Math.max(0, position.character), lineEnd);
+	}
+
 	/** The buffer text under a host range, for callers that check a planned span. */
 	slice(start: number, end: number): string {
 		return this._text.slice(start, end);

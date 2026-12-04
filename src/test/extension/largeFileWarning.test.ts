@@ -12,8 +12,9 @@ import * as vscode from 'vscode';
 
 import { fixtureText } from '../core/modelTestUtils';
 import { sleep } from './testUtils';
-import { EcucEditorProvider } from '../../host/ecucEditorProvider';
+import { EcucCustomEditorProvider } from '../../host/ecucCustomEditorProvider';
 import { indexSettings } from '../../host/indexService';
+import { openEditor, type EditorDocument } from './customEditorHarness';
 
 const MiB = 1024 * 1024;
 const LIMIT_KEY = 'largeFileLimitMB';
@@ -76,8 +77,8 @@ interface Harness {
 	openWith: string[];
 	stub: StubPanel;
 	panel: vscode.WebviewPanel;
-	document: vscode.TextDocument;
-	provider: EcucEditorProvider;
+	document: EditorDocument;
+	provider: EcucCustomEditorProvider;
 }
 
 /**
@@ -120,10 +121,9 @@ async function withWarnedDocument(run: (harness: Harness) => Promise<void>): Pro
 
 	try {
 		await config.update(LIMIT_KEY, 1, vscode.ConfigurationTarget.Workspace);
-		const document = await vscode.workspace.openTextDocument(uri);
 		const stub = stubPanel();
-		const provider = new EcucEditorProvider();
-		provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
+		const provider = new EcucCustomEditorProvider();
+		const document = await openEditor(provider, uri, stub.panel);
 		await run({ warnings, openWith, stub, panel: stub.panel, document, provider });
 	} finally {
 		warningApi.showWarningMessage = savedWarning;
@@ -161,10 +161,8 @@ suite('large-file open warning', () => {
 			assert.match(stub.html(), /id="tree"/, 'the editor replaced the notice');
 			await stub.send({ type: 'ready' });
 
-			// A refresh or edit never re-prompts.
-			const edit = new vscode.WorkspaceEdit();
-			edit.insert(document.uri, new vscode.Position(0, 0), ' ');
-			await vscode.workspace.applyEdit(edit);
+			// An edit message never re-prompts.
+			await stub.send({ type: 'edit', nodeId: '/missing', field: 'value', value: '1' });
 			await sleep(100);
 			assert.strictEqual(warnings.length, 1, 'edits do not re-evaluate the open warning');
 			assert.deepStrictEqual(openWith, []);
