@@ -203,12 +203,12 @@ collapsed sections and visibility persist across a webview reload.
 The Document surface supports direct value and container-short-name typing; definition-ref and
 structural edits stay in Details or the row context menu. Details is another view of the same
 in-memory draft: typing there updates the Monaco value and vice versa. The editor is optimistic:
-the typed text appears immediately and a valid edit is written to the open `TextDocument` after a
-short idle pause, so the tab's normal dirty dot is the only unsaved-changes indicator. Edits carry
-an id and document revision; the host serializes its `WorkspaceEdit`s and acknowledges each one.
-A refused or locally invalid value stays visible with a red marker, never applies to the
-`TextDocument`, and blocks saving. `Ctrl+S` flushes any edit still in the idle window, waits for
-validation, and saves the document to disk.
+the typed text appears immediately and a valid edit is applied to the editor's custom-document
+buffer after a short idle pause, so the tab's normal dirty dot is the only unsaved-changes
+indicator. Edits carry an id and document revision; the host serializes its buffer edits and
+acknowledges each one. A refused or locally invalid value stays visible with a red marker,
+never applies to the buffer, and blocks saving. `Ctrl+S` flushes any edit still in the idle
+window, waits for validation, and writes the buffer to disk.
 
 Only values and short names accept typing. Elsewhere the editor is read-only: a blocked keystroke
 shows `Read-only text — edit only values and short names` and leaves the cursor where it was.
@@ -250,12 +250,11 @@ never marked.
 - Direct typing is local-first: the value stays visible while the host write is in flight, and a
   host re-scan cannot overwrite a newer local field.
 
-Each accepted edit is exactly one `WorkspaceEdit` on the real text document, so it is one undo step.
-Undo and redo of edits made in this editor update the visible value immediately while the document
-catches up; one `Ctrl+Z` still equals one document edit. Changes made outside the editor (external
-files, diff copies, other panels) use the document history and may show the host result after a
-short pause. Saving waits for any queued undo/redo to reach the document first. Invalid local text is
-undone and redone locally before it ever reaches the document.
+Each accepted edit is exactly one change in the custom document's buffer, so it is one undo step
+in the editor's history.
+Undo and redo update the visible value immediately while the engine rows catch up; one `Ctrl+Z`
+still equals one buffer change. Saving waits for any queued undo/redo to reach the buffer first.
+Invalid local text is undone and redone locally before it ever reaches the buffer.
 
 The editor validates the value against the Rust engine's retained model, which also returns the exact
 span to replace, so the host does not re-scan to find or to apply the region. After the write the engine
@@ -263,8 +262,8 @@ answers the document change with a one-row patch: the page replaces that row in 
 keeps the new bytes. A structural change (a rename, delete or duplicate) still re-scans and re-pushes
 the row store, because it moves rows rather than one value.
 
-The engine's copy of the text is a cache of the real document: every change it applies comes from
-`onDidChangeTextDocument`, and if the document moves while the engine is opening it, the panel stays on
+The engine's copy of the text is a cache of the custom document's buffer: every change it applies
+comes from the host's accepted buffer edits, and if the buffer moves while the engine is opening it, the panel stays on
 the TypeScript path for that session instead of risking a desynchronised edit.
 
 ### Structural edits

@@ -400,6 +400,35 @@ function duplicateNameFor(
 	return name ?? defaultDuplicateName(node.shortName, siblingNames(model, node));
 }
 
+/** One replacement the provider can apply to its own text buffer. */
+export interface StructureEdit {
+	start: number;
+	end: number;
+	text: string;
+}
+
+export type StructureEditPlan = { ok: true; edit: StructureEdit } | { ok: false; reason: string };
+
+/**
+ * Plans one structural record against the current text, after re-scanning and
+ * checking the bytes the plan saw. A moved node or a now-taken duplicate name is a
+ * refusal, never a write against text the user did not see.
+ */
+export function planStructureEdit(text: string, record: StructureEditRecord): StructureEditPlan {
+	const model = scanEcucValues(text);
+	const node = structureNodeFor(model, record.nodeId);
+	if (!node) {
+		return { ok: false, reason: 'the node is no longer a container or parameter' };
+	}
+	if (record.action === 'delete') {
+		return planStructureDelete(text, node, record);
+	}
+	if (record.action === 'duplicate') {
+		return planStructureDuplicate(text, model, node, record);
+	}
+	return { ok: false, reason: 'the structural action is not recognised' };
+}
+
 /**
  * Applies one structural record as exactly one `WorkspaceEdit`, after re-scanning and
  * checking the bytes the plan saw. A moved node or a now-taken duplicate name is a
@@ -409,27 +438,18 @@ export async function applyStructureEdit(
 	document: vscode.TextDocument,
 	record: StructureEditRecord
 ): Promise<ApplyResult> {
-	const text = document.getText();
-	const model = scanEcucValues(text);
-	const node = structureNodeFor(model, record.nodeId);
-	if (!node) {
-		return { ok: false, reason: 'the node is no longer a container or parameter' };
+	const plan = planStructureEdit(document.getText(), record);
+	if (!plan.ok) {
+		return plan;
 	}
-	if (record.action === 'delete') {
-		return applyStructureDelete(document, text, node, record);
-	}
-	if (record.action === 'duplicate') {
-		return applyStructureDuplicate(document, text, model, node, record);
-	}
-	return { ok: false, reason: 'the structural action is not recognised' };
+	return writeReplacement(document, { start: plan.edit.start, end: plan.edit.end }, plan.edit.text);
 }
 
-async function applyStructureDelete(
-	document: vscode.TextDocument,
+function planStructureDelete(
 	text: string,
 	node: StructureNode,
 	record: StructureEditRecord
-): Promise<ApplyResult> {
+): StructureEditPlan {
 	if (!validRange(text, node.range)) {
 		return { ok: false, reason: 'the node no longer has a removable source range' };
 	}
@@ -440,16 +460,15 @@ async function applyStructureDelete(
 	if (text.slice(span.start, span.end) !== record.oldText) {
 		return { ok: false, reason: 'the file changed since the row was read; try again' };
 	}
-	return writeReplacement(document, span, '');
+	return { ok: true, edit: { start: span.start, end: span.end, text: '' } };
 }
 
-async function applyStructureDuplicate(
-	document: vscode.TextDocument,
+function planStructureDuplicate(
 	text: string,
 	model: EcucDocumentModel,
 	node: StructureNode,
 	record: StructureEditRecord
-): Promise<ApplyResult> {
+): StructureEditPlan {
 	const refusal = duplicateSourceRefusal(model, text, node, record);
 	if (refusal !== undefined) {
 		return { ok: false, reason: refusal };
@@ -458,7 +477,7 @@ async function applyStructureDuplicate(
 	if (insertion === undefined) {
 		return { ok: false, reason: 'the node no longer has the text a duplicate needs' };
 	}
-	return writeReplacement(document, { start: node.range.end, end: node.range.end }, insertion);
+	return { ok: true, edit: { start: node.range.end, end: node.range.end, text: insertion } };
 }
 
 function duplicateSourceRefusal(

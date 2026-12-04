@@ -1,0 +1,2085 @@
+/**
+ * The ECUC custom editor.
+ *
+ * The editor owns its text: `openCustomDocument` reads and decodes the file with
+ * `workspace.fs`, `resolveCustomEditor` renders one panel, and every accepted
+ * page edit is applied to the `EcucDocument` buffer before the engine and rows
+ * are told about it. Save, revert, backup and dirty state are the custom
+ * document's own hooks, so no sibling `TextDocument` is involved at any size.
+ */
+import { randomBytes } from 'crypto';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import { isArxmlPath, isEcucValues } from '../core/ecuc/detect';
+import {
+	DEFAULT_LARGE_FILE_LIMIT_MB,
+	decisionFor,
+	type OpenSizeDecision,
+} from '../core/ecuc/documentSize';
+import { ReferenceNode, SortMode } from '../core/ecuc/model';
+import { SORT_EXCEPTIONS } from '../core/ecuc/order';
+import { scanEcucValues } from '../core/ecuc/scanner';
+import type { ConditionEntry } from '../core/ecuc/conditionEntry';
+import { ConditionValue } from '../core/ecuc/syscond';
+import { ConditionValueStore, parseConditionEntries } from './conditionValues';
+import { buildRows, RowBuildOptions } from '../core/ecuc/renderRows';
+import { buildNodeIndex } from '../core/ecuc/nodeId';
+import type { NodeEntry } from '../core/ecuc/nodeId';
+import { buildEdit, buildFieldEdit, nodeFor, regionOf, type EditPlan } from './ecucEdit';
+import {
+	duplicateNameRefusal,
+	planDelete,
+	planDuplicate,
+	planStructureEdit,
+} from './ecucStructureEdit';
+import type { StructureEditRecord } from './ecucStructureEdit';
+import { EcucDocument, writeEcucBackup, type EcucTextEdit } from './ecucDocument';
+import { detectEncoding } from '../core/text/encoding';
+import { LineIndex } from '../core/text/offsets';
+import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineQuarantine, EngineRowOptions, EngineRowPatch } from './engine/coreEngine';
+import { isParameterValuePatch } from './engine/coreEngine';
+import { followReference, nodeIdForRange, revealRangeInTextEditor } from './navigation';
+import { watchBootPhases, type BootPhases } from './bootWatchdog';
+import type { BootWatchdog } from './bootWatchdog';
+import { editorShell, largeFileNoticeShell } from './webviewShell';
+import { editorMessageType, documentHeader, isLargeFileNoticeMessage } from '../webviewProtocol';
+import type { EditorWebviewToProvider, LargeFileNoticeContent, MonacoSettings } from '../webviewProtocol';
+import type { ReplaceResult } from '../core/searchModel';
+import type { IndexElement, IndexReference } from '../core/index/indexModel';
+import type { ElementResolution } from '../core/index/workspaceView';
+import { copyDirty } from './copyDirty';
+
+export const VIEW_TYPE = 'vscode-arxml-scope.ecucEditor';
+
+/**
+ * The index surface the provider needs. `IndexService` implements it; the
+ * provider stays independent of the host service's lifecycle. Every answer is
+ * engine-backed: rows arriving from `doc.rows` carry their own definition data.
+ */
+export interface DefinitionSource {
+	subscribe(listener: () => void): { dispose(): void };
+	/** Navigation through the engine workspace index. */
+	resolveTargetAsync?(
+		targetPath: string,
+		targetDest?: string,
+		sourceFile?: string
+	): Promise<ElementResolution>;
+	referencesForAsync?(target: IndexElement): Promise<IndexReference[]>;
+}
+
+/** How long a panel may take to start its script before the host warns. */
+const BOOT_TIMEOUT_MS = 10_000;
+/** How long the editor may take to become ready once the script started. */
+const READY_TIMEOUT_MS = 30_000;
+/** The longest the page may take to submit and acknowledge its pending edits. */
+const FLUSH_TIMEOUT_MS = 2_000;
+
+/** The field a `type: 'edit'` message targets; absent means the parameter `<VALUE>`. */
+type EditField = 'value' | 'shortName' | 'definitionRef';
+
+/** The host outcome for one optimistic edit. */
+interface EditOutcome {
+	ok: boolean;
+	reason?: string;
+	/** The edited node's id after the write, when the host can prove it changed. */
+	nextNodeId?: string;
+}
+
+const EDIT_FIELDS: readonly EditField[] = ['value', 'shortName', 'definitionRef'];
+
+/** The per-panel state one page message may read or update. */
+interface EditorSession {
+	document: EcucDocument;
+	panel: vscode.WebviewPanel;
+	key: string;
+	boot: BootPhases;
+	bootStart: number;
+	model(): ReturnType<typeof scanEcucValues>;
+	push(): void;
+	/** Re-scans the buffer and pushes the full row store. */
+	rescan(): void;
+	/** The engine document handle, once it is open; absent until then or without an engine. */
+	engineDocId?: number;
+	/** The in-flight open; find/replace wait for it instead of racing the first paint. */
+	engineOpening?: Promise<void>;
+	/** True after a crash quarantined this document; the Reload action clears it. */
+	quarantined: boolean;
+	/** True when the engine moved the text but the TypeScript model has not caught up. */
+	state: { stale: boolean };
+	/** True when the last applied change cannot alter the file's index projection. Starts false. */
+	indexStable: boolean;
+	/** True when the page mounted and is listening. */
+	ready: boolean;
+	/** Serializes host writes for this document so acknowledgements cannot race. */
+	editChain: Promise<void>;
+	/** Pending save-flush handshakes, keyed by request id. */
+	flushes: Map<number, () => void>;
+	flushSequence: number;
+}
+
+/** A reference chosen in the Quick Pick plus the document it was opened from. */
+interface PickedReference {
+	document: vscode.TextDocument;
+	reference: IndexReference;
+}
+
+/** A resolved `referencesFor`, or `undefined` when the workspace index is absent. */
+type ReferenceLookup = (target: IndexElement) => Promise<IndexReference[]>;
+
+type NavigationMessage = Extract<EditorWebviewToProvider, { type: 'reveal' | 'follow' | 'references' }>;
+
+/**
+ * The open-time warning limit in MiB. It is read once when a panel resolves and
+ * only feeds the size policy; indexing and validation keep their own settings.
+ */
+function largeFileLimitMB(): number {
+	return vscode.workspace
+		.getConfiguration('arxmlScope.ecuc')
+		.get<number>('largeFileLimitMB', DEFAULT_LARGE_FILE_LIMIT_MB);
+}
+
+/**
+ * Why a document cannot be rendered, or `undefined` when it can.
+ * Shared by the provider and the open command so both refuse for the same reason.
+ * Size is not a refusal: it is a warning evaluated by the provider when it opens.
+ */
+export function gateReason(text: string, filePath: string): string | undefined {
+	const name = path.basename(filePath);
+	if (!isArxmlPath(filePath)) {
+		return `"${name}" is not an .arxml file, so the ECUC Values editor cannot show it.`;
+	}
+	if (!isEcucValues(text, filePath)) {
+		return `"${name}" contains no ECUC values, so the ECUC Values editor cannot show it.`;
+	}
+	return undefined;
+}
+
+function editorSettings(): { sort: SortMode; sortExcept: readonly string[] } {
+	const config = vscode.workspace.getConfiguration('arxmlScope.ecuc.editor');
+	const sort = config.get<SortMode>('sort', 'all');
+	return {
+		sort: sort === 'declaration' ? 'declaration' : 'all',
+		sortExcept: config.get<string[]>('sortExcept', [...SORT_EXCEPTIONS]),
+	};
+}
+
+/** The curated `editor.*` values the Monaco surface inherits. */
+function monacoSettings(): MonacoSettings {
+	const config = vscode.workspace.getConfiguration('editor');
+	return {
+		fontFamily: config.get<string>('fontFamily'),
+		fontSize: config.get<number>('fontSize'),
+		lineHeight: config.get<number>('lineHeight'),
+		fontWeight: config.get<string>('fontWeight'),
+		wordWrap: config.get<'on' | 'off' | 'wordWrapColumn' | 'bounded'>('wordWrap', 'off'),
+		wordWrapColumn: config.get<number>('wordWrapColumn'),
+		minimap: config.get<boolean>('minimap.enabled', true),
+		stickyScroll: config.get<boolean>('stickyScroll.enabled', true),
+		indentationGuides: config.get<boolean>('guides.indentation', true),
+		bracketPairGuides: config.get<boolean | 'active'>('guides.bracketPairs', false),
+		cursorStyle: config.get<MonacoSettings['cursorStyle']>('cursorStyle'),
+		cursorBlinking: config.get<MonacoSettings['cursorBlinking']>('cursorBlinking', 'blink'),
+		smoothScrolling: config.get<boolean>('smoothScrolling', true),
+		renderWhitespace: config.get<MonacoSettings['renderWhitespace']>('renderWhitespace', 'selection'),
+	};
+}
+
+
+export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<EcucDocument> {
+	private readonly changeEmitter = new vscode.EventEmitter<
+		vscode.CustomDocumentEditEvent<EcucDocument>
+	>();
+	/** VS Code's dirty/close prompts listen here; the page keeps its own draft history. */
+	readonly onDidChangeCustomDocument = this.changeEmitter.event;
+	/** Open panels by document, so `selectNode` can reach a panel that already exists. */
+	private readonly panels = new Map<string, vscode.WebviewPanel>();
+	/** The live session for each panel, for save/revert hooks that only get the document. */
+	private readonly sessions = new Map<string, EditorSession>();
+	/** Selections requested before their panel existed, consumed by `resolveCustomEditor`. */
+	private readonly pending = new Map<string, string>();
+	/**
+	 * The node each open panel is currently focused on. The re-scan payload carries it,
+	 * so a change to the document cannot silently move the selection back to whatever
+	 * node the editor happened to be opened at.
+	 */
+	private readonly selections = new Map<string, string>();
+	/**
+	 * The normalized condition entries. Without a store (unit tests) they live
+	 * for the provider's lifetime only; a real workspace passes a
+	 * `ConditionValueStore` over `context.workspaceState`.
+	 */
+	private conditionEntries: ConditionEntry[];
+	/** Persists the normalized condition entries; absent in unit tests. */
+	private readonly conditionStore?: ConditionValueStore;
+	/** The extension root, for `asWebviewUri` on the bundled page assets. */
+	private readonly extensionUri: vscode.Uri;
+	/** Definition lookup and change notifications; absent in unit tests. */
+	private readonly definitionSource?: DefinitionSource;
+	/** The Rust engine process; absent in unit tests, which drive the TypeScript path. */
+	private readonly engine?: CoreEngine;
+	/** Told when a save cannot alter the index projection; absent in unit tests. */
+	private readonly noteStableSave?: (uri: vscode.Uri) => void;
+	/** Optional boot timing log; absent in unit tests. */
+	private readonly log: (line: string) => void;
+
+	constructor(
+		conditionStore?: ConditionValueStore,
+		extensionUri?: vscode.Uri,
+		definitionSource?: DefinitionSource,
+		engine?: CoreEngine,
+		noteStableSave?: (uri: vscode.Uri) => void,
+		log?: (line: string) => void
+	) {
+		this.conditionStore = conditionStore;
+		this.conditionEntries = storedConditionEntries(conditionStore);
+		this.extensionUri = resolvedExtensionUri(extensionUri);
+		this.definitionSource = definitionSource;
+		this.engine = engine;
+		this.noteStableSave = noteStableSave;
+		this.log = log ?? (() => undefined);
+	}
+
+	/** A bundled page asset URI, with a plain fallback for unit-test stubs. */
+	private asset(webview: vscode.Webview, name: string): string {
+		return typeof webview.asWebviewUri === 'function'
+			? webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', name)).toString()
+			: `https://webview.test/${name}`;
+	}
+
+	/** The editor page's static shell plus its bundled script/style URIs. */
+	private html(webview: vscode.Webview): string {
+		const cspSource = webview.cspSource || 'https://webview.test';
+		return editorShell({
+			cspSource,
+			scriptUri: this.asset(webview, 'editorViewer.js'),
+			styleUri: this.asset(webview, 'editorViewer.css'),
+			workerUri: this.asset(webview, 'monaco.worker.js'),
+			nonce: randomBytes(16).toString('base64'),
+		});
+	}
+
+	/** The notice page shown before a warned file enters the editor. */
+	private noticeHtml(webview: vscode.Webview): string {
+		return largeFileNoticeShell({
+			cspSource: webview.cspSource || 'https://webview.test',
+			scriptUri: this.asset(webview, 'largeFileNotice.js'),
+			styleUri: this.asset(webview, 'largeFileNotice.css'),
+			nonce: randomBytes(16).toString('base64'),
+		});
+	}
+
+	/** The evaluation map, rebuilt from the same normalization `load` applies. */
+	private conditionValues(): Map<string, ConditionValue> {
+		return parseConditionEntries(this.conditionEntries).values;
+	}
+
+	/** The row-build options for one panel: settings and conditions. */
+	private rowOptions(_key: string): RowBuildOptions {
+		return { ...editorSettings(), conditions: this.conditionValues() };
+	}
+
+	/** Engine-built rows, annotated from its own workspace instead of a host lookup. */
+	private async engineRows(session: EditorSession): Promise<ReturnType<typeof buildRows>['rows']> {
+		const engine = this.engine;
+		if (engine === undefined || session.engineDocId === undefined) {
+			throw new Error('no engine document');
+		}
+		const settings = editorSettings();
+		return engine.documentRows(session.engineDocId, {
+			sort: settings.sort,
+			sortExcept: settings.sortExcept,
+			conditions: Object.fromEntries(this.conditionValues())
+		});
+	}
+
+	/**
+	 * Show the open-time notice instead of the editor, plus the modal that names
+	 * the size and the limit. A dismissed modal leaves the notice in place; both
+	 * the modal and the page offer the same two explicit actions. The decision is
+	 * not re-evaluated on edits or refreshes.
+	 */
+	private showLargeFileNotice(
+		document: EcucDocument,
+		panel: vscode.WebviewPanel,
+		decision: OpenSizeDecision
+	): void {
+		const key = document.uri.toString();
+		const name = path.basename(document.uri.fsPath);
+		const content: LargeFileNoticeContent = {
+			type: 'largeFileNotice',
+			name,
+			sizeMiB: decision.sizeMiB,
+			limitMiB: String(decision.limitMB),
+			warning: decision.warning === 'hard' ? 'hard' : 'large',
+			message: decision.message,
+		};
+		let messageListener: vscode.Disposable | undefined;
+		let settled = false;
+		const stopNoticeMessages = (): void => {
+			messageListener?.dispose();
+			messageListener = undefined;
+		};
+		const start = (): void => {
+			if (settled) {
+				return;
+			}
+			settled = true;
+			stopNoticeMessages();
+			this.startEditor(document, panel);
+		};
+		const openInTextEditor = (): void => {
+			if (settled) {
+				return;
+			}
+			settled = true;
+			stopNoticeMessages();
+			panel.dispose();
+			void vscode.commands.executeCommand('vscode.openWith', document.uri, 'default');
+		};
+
+		panel.webview.options = {
+			enableScripts: true,
+			localResourceRoots: [this.extensionUri],
+		};
+		panel.webview.html = this.noticeHtml(panel.webview);
+
+		messageListener = panel.webview.onDidReceiveMessage((raw: unknown) => {
+			if (!isLargeFileNoticeMessage(raw)) {
+				return;
+			}
+			if (raw.type === 'ready') {
+				void panel.webview.postMessage(content);
+				return;
+			}
+			if (raw.action === 'open') {
+				start();
+			} else {
+				openInTextEditor();
+			}
+		});
+		panel.onDidDispose(() => {
+			stopNoticeMessages();
+			this.forget(key);
+		});
+
+		void vscode.window
+			.showWarningMessage(
+				`"${name}" is ${decision.sizeMiB} MiB; the ECUC editor warns above ${decision.limitMB} MiB.`,
+				{
+					modal: true,
+					detail:
+						'Opening this file may take a while and use a lot of memory. Validation, cross-file rules and indexing keep their own limits and are unaffected.',
+				},
+				'Open Anyway',
+				'Open in Text Editor'
+			)
+			.then((choice) => {
+				if (choice === 'Open Anyway') {
+					start();
+				} else if (choice === 'Open in Text Editor') {
+					openInTextEditor();
+				}
+			});
+	}
+
+	public async openCustomDocument(
+		uri: vscode.Uri,
+		context: vscode.CustomDocumentOpenContext,
+		token: vscode.CancellationToken
+	): Promise<EcucDocument> {
+		return EcucDocument.open(uri, context.backupId, token);
+	}
+
+	public async saveCustomDocument(document: EcucDocument, token: vscode.CancellationToken): Promise<void> {
+		await this.writeDocument(document, token);
+	}
+
+	public async saveCustomDocumentAs(
+		document: EcucDocument,
+		destination: vscode.Uri,
+		token: vscode.CancellationToken
+	): Promise<void> {
+		if (token.isCancellationRequested) {
+			return;
+		}
+		const session = this.sessions.get(document.uri.toString());
+		if (session !== undefined) {
+			await this.flushBeforeSave(session);
+		}
+		const version = document.version;
+		await vscode.workspace.fs.writeFile(destination, document.encode());
+		if (document.version === version) {
+			document.markSaved();
+		}
+		if (session !== undefined) {
+			this.postDirty(session);
+		}
+	}
+
+	public async revertCustomDocument(document: EcucDocument, token: vscode.CancellationToken): Promise<void> {
+		if (token.isCancellationRequested) {
+			return;
+		}
+		const bytes = await vscode.workspace.fs.readFile(document.uri);
+		const encoding = detectEncoding(bytes) ?? { label: 'utf-8', bomBytes: 0 };
+		const text = new TextDecoder(encoding.label).decode(bytes.subarray(encoding.bomBytes));
+		document.restore(text, encoding);
+		const session = this.sessions.get(document.uri.toString());
+		if (session !== undefined) {
+			await this.reloadEngineDocument(session);
+			this.postDirty(session);
+		}
+	}
+
+	public async backupCustomDocument(
+		document: EcucDocument,
+		context: vscode.CustomDocumentBackupContext,
+		token: vscode.CancellationToken
+	): Promise<vscode.CustomDocumentBackup> {
+		await writeEcucBackup(document, context.destination, token);
+		return {
+			id: context.destination.toString(),
+			delete: () => {
+				void vscode.workspace.fs.delete(context.destination).then(undefined, () => undefined);
+			},
+		};
+	}
+
+	public resolveCustomEditor(
+		document: EcucDocument,
+		panel: vscode.WebviewPanel,
+		_token: vscode.CancellationToken
+	): void {
+		const key = document.uri.toString();
+		this.panels.set(key, panel);
+
+		const text = document.text;
+		const reason = gateReason(text, document.uri.fsPath);
+		if (reason) {
+			// Explain, then hand the file back to the text editor. Nothing is rendered:
+			// `webview.html` is never set, so there is no empty shell to flash.
+			void vscode.window.showWarningMessage(reason);
+			void vscode.commands.executeCommand('vscode.openWith', document.uri, 'default');
+			panel.onDidDispose(() => this.forget(key));
+			return;
+		}
+
+		// The size warning is evaluated once per open. Choosing `Open Anyway` runs
+		// the normal path below; no feature is disabled and the text editor is only
+		// reached by an explicit choice.
+		const decision = decisionFor(Buffer.byteLength(text, 'utf8'), { limitMB: largeFileLimitMB() });
+		if (decision.warning !== 'none') {
+			this.showLargeFileNotice(document, panel, decision);
+			return;
+		}
+		this.startEditor(document, panel);
+	}
+
+	/**
+	 * The normal editor path. It is separate from `resolveCustomEditor` so a
+	 * warned file can enter it after `Open Anyway`, still once per open.
+	 */
+	private startEditor(document: EcucDocument, panel: vscode.WebviewPanel): void {
+		const key = document.uri.toString();
+		const disposables: vscode.Disposable[] = [];
+		this.resumeSelection(key);
+		const bootStart = Date.now();
+		const bootName = path.basename(document.uri.fsPath);
+		let model = scanEcucValues(document.text);
+		this.log(`[boot] ${bootName} scan ${Date.now() - bootStart}ms`);
+
+		panel.webview.options = {
+			enableScripts: true,
+			localResourceRoots: [this.extensionUri],
+		};
+		panel.webview.html = this.html(panel.webview);
+		this.log(`[boot] ${bootName} html ${Date.now() - bootStart}ms`);
+
+		// Distinguish a script that never ran from an editor that is still mounting.
+		let bootSession: EditorSession | undefined;
+		const boot = this.createBoot(document, panel, () => bootSession);
+
+		// The single refresh path: an accepted buffer change — an edit, undo/redo, a
+		// structural action or a replace — re-scans and pushes row data, so no range on
+		// screen can outlive the text it points at. The same push serves a settings
+		// change, which re-renders the model that is already scanned.
+		// The engine answers edits without touching the TypeScript model, so the model
+		// goes stale until something needs it. `push` and `model()` re-scan first.
+		const state = { stale: false };
+		const rescanModel = (): void => {
+			model = scanEcucValues(document.text);
+			state.stale = false;
+		};
+		const push = (): void => {
+			if (state.stale) {
+				rescanModel();
+			}
+			const revision = document.version;
+			const current = this.selections.get(key);
+			const post = (rows: ReturnType<typeof buildRows>['rows']): void => {
+				// The page owns the row store; a re-scan replaces it without markup.
+				void panel.webview.postMessage({
+					type: 'document',
+					document: {
+						rows,
+						selectedId: current,
+						header: documentHeader(model),
+						settings: monacoSettings(),
+						revision,
+						dirty: document.dirty
+					},
+				});
+			};
+			const active = bootSession;
+			const localRows = buildRows(model, this.rowOptions(key)).rows;
+			post(localRows);
+			const engineSession = this.activeEngineSession(active);
+			if (engineSession !== undefined) {
+				void this.engineRows(engineSession)
+					.then((rows) => {
+						// A reply computed from an older engine document must not overwrite
+						// the newer local rows; the page only drops a lower revision.
+						if (document.version === revision) {
+							post(rows);
+						}
+					})
+					.catch((error) => {
+						this.log(`[engine] rows failed: ${error instanceof Error ? error.message : String(error)}`);
+					});
+			}
+			this.updateTitle(session);
+		};
+
+		// The engine keeps the text and the rows, so an accepted edit is answered with a
+		// one-row patch. Without a handle (unit tests, engine still opening, a structural
+		// change) the full TypeScript re-scan remains the single fallback.
+		const session: EditorSession = {
+			document,
+			panel,
+			key,
+			boot,
+			bootStart,
+			state,
+			indexStable: false,
+			quarantined: false,
+			ready: false,
+			editChain: Promise.resolve(),
+			flushes: new Map(),
+			flushSequence: 0,
+			model: () => {
+				if (state.stale) {
+					rescanModel();
+				}
+				return model;
+			},
+			push,
+			rescan: () => {
+				rescanModel();
+				push();
+			}
+		};
+
+		bootSession = session;
+		this.sessions.set(key, session);
+		this.updateTitle(session);
+
+		disposables.push(
+			vscode.window.onDidChangeActiveColorTheme(() => {
+				void panel.webview.postMessage({ type: 'theme' });
+			})
+		);
+
+		// `arxmlScope.ecuc.editor.sort` / `sortExcept` are read at every render, but
+		// nothing re-renders an open panel on its own, so without this the setting would
+		// only take effect after the document next changed or the editor was reopened.
+		disposables.push(
+			vscode.workspace.onDidChangeConfiguration((event) => {
+				if (event.affectsConfiguration('arxmlScope.ecuc.editor')) {
+					push();
+				}
+				if (event.affectsConfiguration('editor')) {
+					void panel.webview.postMessage({ type: 'settings', settings: monacoSettings() });
+				}
+			})
+		);
+
+		// A definition file saved elsewhere changes the details of an already open
+		// panel; the subscription is owned by the panel, so closing it stops the push.
+		if (this.definitionSource !== undefined) {
+			disposables.push(this.definitionSource.subscribe(() => push()));
+		}
+
+		session.engineOpening = this.openEngineDocument(session).finally(() => {
+			session.engineOpening = undefined;
+		});
+
+		disposables.push(
+			copyDirty.onDidChange((changed) => {
+				if (changed === key) {
+					this.postCopyDirty(session);
+				}
+			})
+		);
+
+		disposables.push(
+			panel.webview.onDidReceiveMessage((raw: unknown) => this.handlePanelMessage(raw, session))
+		);
+
+		panel.onDidDispose(() => {
+			boot.dispose();
+			for (const disposable of disposables) {
+				disposable.dispose();
+			}
+			if (session.engineDocId !== undefined) {
+				void this.engine?.closeDocument(session.engineDocId);
+			}
+			this.forget(key);
+		});
+	}
+
+	/** Releases everything this provider keeps for a document. */
+	private forget(key: string): void {
+		this.panels.delete(key);
+		this.sessions.delete(key);
+		this.selections.delete(key);
+		this.pending.delete(key);
+	}
+
+	/** Keep the webview tab title on the file name; the native dirty dot owns unsaved state. */
+	private updateTitle(session: EditorSession): void {
+		const title = path.basename(session.document.uri.fsPath);
+		if (session.panel.title !== title) {
+			session.panel.title = title;
+		}
+	}
+
+	/** Push the revision and dirty flag after a host-side change or save. */
+	private postDirty(session: EditorSession): void {
+		this.updateTitle(session);
+		void session.panel.webview.postMessage({
+			type: 'dirty',
+			dirty: session.document.dirty,
+			revision: session.document.version
+		});
+	}
+
+	/** Push the rows a merge copy wrote and the user has not saved yet. */
+	private postCopyDirty(session: EditorSession): void {
+		void session.panel.webview.postMessage({
+			type: 'copyDirty',
+			rows: copyDirty.keys(session.document.uri)
+		});
+	}
+
+	/** Ask the page for its final pending values, then let the queued writes finish. */
+	private async flushBeforeSave(session: EditorSession): Promise<void> {
+		if (!session.ready) {
+			await session.editChain;
+			return;
+		}
+		const requestId = (session.flushSequence += 1);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const answer = new Promise<void>((resolve) => {
+			const finish = (): void => {
+				if (timer !== undefined) {
+					clearTimeout(timer);
+					timer = undefined;
+				}
+				resolve();
+			};
+			session.flushes.set(requestId, finish);
+			timer = setTimeout(() => {
+				if (session.flushes.delete(requestId)) {
+					finish();
+				}
+			}, FLUSH_TIMEOUT_MS);
+		});
+		await session.panel.webview.postMessage({ type: 'flushEdits', requestId });
+		// Never let a silent page hold the save past the timeout: the document is
+		// saved as it stands, exactly as it would be without the handshake.
+		await answer;
+		await session.editChain;
+	}
+
+	private resolveFlush(session: EditorSession, requestId: number): void {
+		const resolve = session.flushes.get(requestId);
+		if (resolve !== undefined) {
+			session.flushes.delete(requestId);
+			resolve();
+		}
+	}
+
+	/** Saves the buffer after the page's accepted edits have drained. */
+	private async saveDocument(session: EditorSession): Promise<void> {
+		await this.writeDocument(session.document, undefined);
+	}
+
+	/** Writes the buffer to `uri` (or its own file) and marks it clean. */
+	private async writeDocument(document: EcucDocument, token: vscode.CancellationToken | undefined): Promise<void> {
+		const session = this.sessions.get(document.uri.toString());
+		if (session !== undefined) {
+			await this.flushBeforeSave(session);
+		}
+		if (token?.isCancellationRequested === true) {
+			return;
+		}
+		const version = document.version;
+		await vscode.workspace.fs.writeFile(document.uri, document.encode());
+		if (document.version === version) {
+			document.markSaved();
+		}
+		if (session !== undefined) {
+			if (session.indexStable) {
+				this.noteStableSave?.(document.uri);
+			}
+			this.postDirty(session);
+		}
+	}
+
+	/** Consumes a pending selection for a panel that just opened, or restores the last one. */
+	private resumeSelection(key: string): void {
+		const selectedId = this.pending.get(key) ?? this.selections.get(key);
+		this.pending.delete(key);
+		if (selectedId !== undefined) {
+			this.selections.set(key, selectedId);
+		}
+	}
+
+	/** One page message: protocol guard, session messages, then node-id messages. */
+	private handlePanelMessage(raw: unknown, session: EditorSession): void {
+		if (!editorMessageType(raw)) {
+			return;
+		}
+		const message = raw as EditorWebviewToProvider;
+		if (this.handleSessionMessage(message, session)) {
+			return;
+		}
+		this.handleNodeMessage(message, session);
+	}
+
+	/** Handles the messages that carry no node id; true when one matched. */
+	private handleSessionMessage(message: EditorWebviewToProvider, session: EditorSession): boolean {
+		if (this.handleSessionCommand(message, session)) {
+			return true;
+		}
+		return this.handleFindReplaceMessage(message, session);
+	}
+
+	private handleSessionCommand(message: EditorWebviewToProvider, session: EditorSession): boolean {
+		if (this.handleBootMessage(message, session)) {
+			return true;
+		}
+		if (message.type === 'conditions') {
+			this.handleConditions(message, session);
+			return true;
+		}
+		return this.handleSessionAction(message, session);
+	}
+
+	private handleBootMessage(message: EditorWebviewToProvider, session: EditorSession): boolean {
+		if (message.type === 'bootStarted') {
+			session.boot.scriptStarted();
+			this.log(`[boot] ${path.basename(session.document.uri.fsPath)} script ${Date.now() - session.bootStart}ms`);
+			return true;
+		}
+		if (message.type === 'ready') {
+			this.handleReady(session);
+			return true;
+		}
+		return false;
+	}
+
+	private handleSessionAction(message: EditorWebviewToProvider, session: EditorSession): boolean {
+		if (isHistoryCommand(message.type)) {
+			// Undo/redo must not overtake a write-through edit that is still draining.
+			session.editChain = session.editChain
+				.then(async () => {
+					await vscode.commands.executeCommand(message.type);
+				})
+				.catch(() => undefined);
+			return true;
+		}
+		if (message.type === 'reload') {
+			session.rescan();
+			return true;
+		}
+		if (message.type === 'flushed') {
+			this.handleFlushed(message, session);
+			return true;
+		}
+		return this.handleSaveMessage(message, session);
+	}
+
+	private handleFlushed(
+		message: Extract<EditorWebviewToProvider, { type: 'flushed' }>,
+		session: EditorSession
+	): void {
+		if (typeof message.requestId === 'number') {
+			this.resolveFlush(session, message.requestId);
+		}
+	}
+
+	private handleSaveMessage(message: EditorWebviewToProvider, session: EditorSession): boolean {
+		if (message.type !== 'save') {
+			return false;
+		}
+		void this.saveDocument(session);
+		return true;
+	}
+
+	private handleFindReplaceMessage(message: EditorWebviewToProvider, session: EditorSession): boolean {
+		if (message.type === 'find') {
+			void this.handleFind(message, session);
+			return true;
+		}
+		if (message.type === 'replace') {
+			session.editChain = session.editChain
+				.then(() => this.handleReplace(message, session))
+				.catch(() => undefined);
+			return true;
+		}
+		return false;
+	}
+
+	private engineForFind(session: EditorSession): { engine: CoreEngine; docId: number } | undefined {
+		const engine = this.engine;
+		const docId = session.engineDocId;
+		if (engine?.searchDocument === undefined || docId === undefined) {
+			return undefined;
+		}
+		return { engine, docId };
+	}
+
+	private engineForReplace(session: EditorSession): { engine: CoreEngine; docId: number } | undefined {
+		const engine = this.engine;
+		const docId = session.engineDocId;
+		if (engine?.replaceDocument === undefined || docId === undefined) {
+			return undefined;
+		}
+		return { engine, docId };
+	}
+
+	private async handleFind(
+		message: Extract<EditorWebviewToProvider, { type: 'find' }>,
+		session: EditorSession
+	): Promise<void> {
+		await session.engineOpening;
+		const target = this.engineForFind(session);
+		if (target === undefined) {
+			await this.postFindError(session, message.requestId, 'Search is unavailable because the engine document is not open');
+			return;
+		}
+		try {
+			const result = await target.engine.searchDocument!(target.docId, message.query, message.options);
+			await session.panel.webview.postMessage({ type: 'findResult', requestId: message.requestId, result });
+		} catch (error) {
+			this.noteEngineQuarantine(session);
+			await this.postFindError(session, message.requestId, describeError(error));
+		}
+	}
+
+	private async postFindError(session: EditorSession, requestId: number, reason: string): Promise<void> {
+		await session.panel.webview.postMessage({
+			type: 'findResult',
+			requestId,
+			result: { matches: [], total: 0, limited: false },
+			error: reason
+		});
+	}
+
+	private async handleReplace(
+		message: Extract<EditorWebviewToProvider, { type: 'replace' }>,
+		session: EditorSession
+	): Promise<void> {
+		await session.engineOpening;
+		const target = this.engineForReplace(session);
+		if (target === undefined) {
+			await this.postReplaceError(
+				session,
+				message.requestId,
+				'Replace is unavailable because the engine document is not open'
+			);
+			return;
+		}
+		try {
+			await this.performReplace(target.engine, message, session, target.docId);
+		} catch (error) {
+			this.noteEngineQuarantine(session);
+			await this.postReplaceError(session, message.requestId, describeError(error));
+		}
+	}
+
+	private async performReplace(
+		engine: CoreEngine,
+		message: Extract<EditorWebviewToProvider, { type: 'replace' }>,
+		session: EditorSession,
+		docId: number
+	): Promise<void> {
+		const { type: _type, requestId, ...request } = message;
+		const result = await engine.replaceDocument!(docId, request);
+		if (result.ok && result.plans.length > 0) {
+			const applied = await this.applyReplacePlans(session, result);
+			if (!applied.ok) {
+				result.ok = false;
+				result.reason = applied.reason;
+			}
+		}
+		await session.panel.webview.postMessage({ type: 'replaceResult', requestId, result });
+	}
+
+	private async postReplaceError(session: EditorSession, requestId: number, reason: string): Promise<void> {
+		await session.panel.webview.postMessage({
+			type: 'replaceResult',
+			requestId,
+			result: {
+				ok: false,
+				plans: [],
+				reason,
+				replacedFields: 0,
+				replacedOccurrences: 0,
+				stopped: false
+			}
+		});
+	}
+
+	/** Applies every plan to the buffer as one change; ranges are UTF-16 offsets. */
+	private async applyReplacePlans(
+		session: EditorSession,
+		result: ReplaceResult
+	): Promise<{ ok: true } | { ok: false; reason: string }> {
+		const edits = result.plans.map((plan) => ({
+			start: plan.record.range.start,
+			end: plan.record.range.end,
+			text: plan.record.newText
+		}));
+		try {
+			await this.applyBufferEdits(session, edits);
+		} catch {
+			return { ok: false, reason: 'the replace spans moved before they could be applied' };
+		}
+		return { ok: true };
+	}
+
+	private createBoot(
+		document: EcucDocument,
+		panel: vscode.WebviewPanel,
+		session: () => EditorSession | undefined
+	): BootPhases {
+		return watchBootPhases(
+			{
+				script: () => this.warnBoot(document, panel, 'script', session),
+				ready: () => this.warnBoot(document, panel, 'ready', session)
+			},
+			BOOT_TIMEOUT_MS,
+			READY_TIMEOUT_MS
+		);
+	}
+
+	private warnBoot(
+		document: EcucDocument,
+		panel: vscode.WebviewPanel,
+		phase: 'script' | 'ready',
+		getSession: () => EditorSession | undefined
+	): void {
+		const name = path.basename(document.uri.fsPath);
+		const elapsed = bootElapsed(getSession());
+		const message = bootMessage(name, phase, elapsed);
+		this.log(`[boot] ${name} ${phase} timeout${elapsed}`);
+		void vscode.window.showWarningMessage(message, ...bootActions(phase)).then((choice) => {
+			this.handleBootChoice(choice, document, panel, getSession);
+		});
+	}
+
+	private handleBootChoice(
+		choice: string | undefined,
+		document: EcucDocument,
+		panel: vscode.WebviewPanel,
+		getSession: () => EditorSession | undefined
+	): void {
+		if (choice === 'Reload Editor') {
+			this.reloadBoot(document, panel, getSession);
+		} else if (choice === 'Open Developer Tools') {
+			void vscode.commands.executeCommand('workbench.action.webview.openDeveloperTools').then(undefined, () => undefined);
+		}
+	}
+
+	private reloadBoot(
+		document: EcucDocument,
+		panel: vscode.WebviewPanel,
+		getSession: () => EditorSession | undefined
+	): void {
+		const session = getSession();
+		session?.boot.dispose();
+		panel.webview.html = this.html(panel.webview);
+		if (session !== undefined) {
+			session.boot = this.createBoot(document, panel, getSession);
+		}
+		this.log(`[boot] ${path.basename(document.uri.fsPath)} reload requested`);
+	}
+
+	private handleReady(session: EditorSession): void {
+		session.ready = true;
+		session.boot.ready();
+		this.log(`[boot] ${path.basename(session.document.uri.fsPath)} ready ${Date.now() - session.bootStart}ms`);
+		// The page can be reloaded without reopening the panel; re-post the
+		// host's current entries and the row document so a reload cannot show
+		// stale values or an empty tree.
+		void session.panel.webview.postMessage({ type: 'conditions', entries: this.conditionEntries });
+		session.push();
+		this.postCopyDirty(session);
+	}
+
+	private handleConditions(
+		message: Extract<EditorWebviewToProvider, { type: 'conditions' }>,
+		session: EditorSession
+	): void {
+		// A non-array payload is ignored rather than treated as "clear all membership".
+		if (!Array.isArray(message.entries)) {
+			return;
+		}
+		const parsed = parseConditionEntries(message.entries);
+		this.conditionEntries = parsed.entries;
+		void this.conditionStore?.save(parsed.entries);
+		if (parsed.invalid.length > 0) {
+			void session.panel.webview.postMessage({
+				type: 'notice',
+				message: invalidConditionsText(parsed.invalid),
+				kind: 'warn',
+				scope: 'conditions',
+			});
+		}
+		session.push();
+	}
+
+	/** Dispatches one node-id message: navigation first, then edits and structure. */
+	private handleNodeMessage(message: EditorWebviewToProvider, session: EditorSession): void {
+		const nodeId = messageNodeId(message);
+		if (nodeId === undefined) {
+			return;
+		}
+		if (isNavigationMessage(message)) {
+			void this.handleNavigation(message, nodeId, session);
+			return;
+		}
+		if (message.type === 'edit') {
+			this.handleEditMessage(message, nodeId, session);
+			return;
+		}
+		this.handleStructureMessage(message, nodeId, session);
+	}
+
+	private async handleNavigation(
+		message: NavigationMessage,
+		nodeId: string,
+		session: EditorSession
+	): Promise<void> {
+		const model = session.model();
+		if (message.type === 'reveal') {
+			await this.revealEntry(model, nodeId, session);
+			return;
+		}
+		if (message.type === 'follow') {
+			await this.followEntry(model, nodeId, session);
+			return;
+		}
+		// A stale id keeps the old no-path notice instead of silently doing nothing.
+		await this.findReferences(session.document, this.nodeEntry(model, nodeId), session.panel);
+	}
+
+	private async revealEntry(
+		model: ReturnType<typeof scanEcucValues>,
+		nodeId: string,
+		session: EditorSession
+	): Promise<void> {
+		const entry = this.nodeEntry(model, nodeId);
+		if (entry !== undefined) {
+			await this.revealNode(session.document, entry, session.panel);
+		}
+	}
+
+	private async followEntry(
+		model: ReturnType<typeof scanEcucValues>,
+		nodeId: string,
+		session: EditorSession
+	): Promise<void> {
+		const entry = this.nodeEntry(model, nodeId);
+		if (entry !== undefined) {
+			await this.followReference(session.document, model, entry, session.panel);
+		}
+	}
+
+	private handleEditMessage(
+		message: Extract<EditorWebviewToProvider, { type: 'edit' }>,
+		nodeId: string,
+		session: EditorSession
+	): void {
+		if (typeof message.value !== 'string') {
+			return;
+		}
+		const field = editFieldOf(message);
+		const editId = editIdOf(message);
+		// An unknown field is ignored rather than guessed at.
+		if (!EDIT_FIELDS.includes(field)) {
+			void session.panel.webview.postMessage(
+				editFailureMessage(session, editId, 'the edit field is unknown')
+			);
+			return;
+		}
+		session.editChain = session.editChain
+			.then(async () => {
+				const outcome = await this.editField(session, nodeId, field, message.value);
+				await session.panel.webview.postMessage(editResultMessage(session, editId, outcome));
+				this.postDirty(session);
+			})
+			.catch(async (error: unknown) => {
+				await session.panel.webview.postMessage(
+					editFailureMessage(session, editId, describeError(error))
+				);
+			});
+	}
+
+	private handleStructureMessage(
+		message: EditorWebviewToProvider,
+		nodeId: string,
+		session: EditorSession
+	): void {
+		if (message.type === 'delete') {
+			session.editChain = session.editChain
+				.then(() => this.deleteRow(session, nodeId))
+				.catch(() => undefined);
+		} else if (message.type === 'duplicate') {
+			session.editChain = session.editChain
+				.then(() => this.duplicateRow(session, nodeId))
+				.catch(() => undefined);
+		} else if (message.type === 'select') {
+			// A click in the tree is view state the host must know too: the re-scan
+			// payload carries the selection, so without this a document change would
+			// move the selection back.
+			this.selections.set(session.key, nodeId);
+		}
+	}
+
+	/**
+	 * Opens the custom editor for `uri` with `nodeId` selected, or moves the selection
+	 * of the panel that is already showing it.
+	 */
+	public async selectNode(uri: vscode.Uri, nodeId: string): Promise<void> {
+		const key = uri.toString();
+		const panel = this.panels.get(key);
+		if (panel) {
+			this.selections.set(key, nodeId);
+			panel.reveal();
+			await panel.webview.postMessage({ type: 'select', nodeId });
+			return;
+		}
+		this.pending.set(key, nodeId);
+		await vscode.commands.executeCommand('vscode.openWith', uri, VIEW_TYPE);
+	}
+
+	/** Resolves a page's node id against the current model; a stale id yields undefined. */
+	private nodeEntry(
+		model: ReturnType<typeof scanEcucValues>,
+		nodeId: string
+	): NodeEntry | undefined {
+		return buildNodeIndex(model).byId.get(nodeId);
+	}
+
+	/**
+	 * Reveals a node's range in the source without destroying the custom editor's tab.
+	 * The panel's own column is passed through so the source opens
+	 * beside the tree rather than beside whatever happens to be "active".
+	 */
+	private async revealNode(
+		document: EcucDocument,
+		entry: NodeEntry,
+		panel: vscode.WebviewPanel
+	): Promise<void> {
+		await revealRangeInTextEditor(document, entry.range, { viewColumn: panel.viewColumn });
+	}
+
+	private async followReference(
+		document: EcucDocument,
+		model: ReturnType<typeof scanEcucValues>,
+		entry: NodeEntry,
+		panel: vscode.WebviewPanel
+	): Promise<void> {
+		if (entry.kind !== 'reference') {
+			return;
+		}
+		const reference = entry.node as ReferenceNode;
+		const raw = reference.targetRawPath ?? '';
+		const workspace = await this.resolveWorkspaceTarget(document, raw, reference.targetDest);
+		if (await this.followInWorkspace(document, model, raw, workspace, panel)) {
+			return;
+		}
+		// No workspace index, or no row for the resolved range: keep the same-file behaviour.
+		await this.followSameFile(document, model, reference, panel);
+	}
+
+	/** The workspace resolution for one target, when the host supplies an index. */
+	private async resolveWorkspaceTarget(
+		document: EcucDocument,
+		raw: string,
+		targetDest: string | undefined
+	): Promise<ElementResolution | undefined> {
+		const source = this.definitionSource;
+		return source?.resolveTargetAsync?.(raw, targetDest, document.uri.toString());
+	}
+
+	/** True when the workspace resolution owns the outcome, including a refusal notice. */
+	private async followInWorkspace(
+		document: EcucDocument,
+		model: ReturnType<typeof scanEcucValues>,
+		raw: string,
+		workspace: ElementResolution | undefined,
+		panel: vscode.WebviewPanel
+	): Promise<boolean> {
+		if (workspace === undefined) {
+			return false;
+		}
+		if (!workspace.ok) {
+			await this.postStructureNotice(panel, refusalReason(workspace, raw));
+			return true;
+		}
+		const target = await this.pickWorkspaceTarget(workspace, raw);
+		if (target === undefined) {
+			return true;
+		}
+		return this.revealWorkspaceTarget(document, model, target, panel);
+	}
+
+	/** The canonical element, or the copy the user picked from a multi-copy target. */
+	private async pickWorkspaceTarget(
+		resolution: Extract<ElementResolution, { ok: true }>,
+		raw: string
+	): Promise<IndexElement | undefined> {
+		if (resolution.copies.length <= 1) {
+			return resolution.element;
+		}
+		const items: Array<vscode.QuickPickItem & { copy: IndexElement }> = [];
+		for (const copy of resolution.copies) {
+			const uri = vscode.Uri.parse(copy.file);
+			const copyDocument = await vscode.workspace.openTextDocument(uri);
+			items.push({
+				label: `${path.basename(uri.fsPath)}:${copyDocument.positionAt(copy.range.start).line + 1}`,
+				copy,
+			});
+		}
+		const picked = await vscode.window.showQuickPick(items, {
+			placeHolder: `Copies of "${raw}"`,
+		});
+		return picked?.copy;
+	}
+
+	/** True when the target was selected in this panel or opened in another editor. */
+	private async revealWorkspaceTarget(
+		document: EcucDocument,
+		model: ReturnType<typeof scanEcucValues>,
+		target: IndexElement,
+		panel: vscode.WebviewPanel
+	): Promise<boolean> {
+		if (target.file !== document.uri.toString()) {
+			await this.openElement(target, panel);
+			return true;
+		}
+		const targetId = nodeIdForRange(buildNodeIndex(model), target.range);
+		if (!targetId) {
+			return false;
+		}
+		this.selections.set(document.uri.toString(), targetId);
+		panel.reveal();
+		await panel.webview.postMessage({ type: 'select', nodeId: targetId });
+		return true;
+	}
+
+	/** The pre-index behaviour: resolve the reference inside this model. */
+	private async followSameFile(
+		document: EcucDocument,
+		model: ReturnType<typeof scanEcucValues>,
+		reference: ReferenceNode,
+		panel: vscode.WebviewPanel
+	): Promise<void> {
+		const result = followReference(model, reference);
+		if (!result.ok) {
+			await panel.webview.postMessage({ type: 'notice', message: result.reason, kind: 'warn', scope: 'details' });
+			return;
+		}
+		const targetId = nodeIdForRange(buildNodeIndex(model), result.range);
+		if (!targetId) {
+			await panel.webview.postMessage({
+				type: 'notice',
+				message: 'The same-file target is present but not an ECUC row.',
+				kind: 'warn',
+				scope: 'details',
+			});
+			return;
+		}
+		this.selections.set(document.uri.toString(), targetId);
+		panel.reveal();
+		await panel.webview.postMessage({ type: 'select', nodeId: targetId });
+	}
+
+	/**
+	 * Opens a resolved target. An ECUC-Values target opens in this custom editor
+	 * at the row; any other ARXML target opens in the text editor at its range.
+	 */
+	private async openElement(element: IndexElement, panel: vscode.WebviewPanel): Promise<void> {
+		const uri = vscode.Uri.parse(element.file);
+		const targetDocument = await vscode.workspace.openTextDocument(uri);
+		if (isEcucValues(targetDocument.getText(), uri.fsPath)) {
+			const targetModel = scanEcucValues(targetDocument.getText());
+			const targetId = nodeIdForRange(buildNodeIndex(targetModel), element.range);
+			if (targetId !== undefined) {
+				await this.selectNode(uri, targetId);
+				return;
+			}
+		}
+		await revealRangeInTextEditor(targetDocument, element.range, { viewColumn: panel.viewColumn });
+	}
+
+	/** Lists every indexed reference that resolves to the selected module/container. */
+	private async findReferences(
+		document: EcucDocument,
+		entry: NodeEntry | undefined,
+		panel: vscode.WebviewPanel
+	): Promise<void> {
+		const targetEntry = await this.requireReferenceEntry(entry, panel);
+		if (targetEntry === undefined) {
+			return;
+		}
+		const lookup = this.referenceLookup();
+		if (lookup === undefined) {
+			await this.postStructureNotice(panel, 'The workspace index is unavailable; no cross-file references to list.');
+			return;
+		}
+		const references = await lookup(indexedTarget(document, targetEntry));
+		const picked = await this.pickReferences(references, targetEntry.label, panel);
+		if (picked === undefined) {
+			return;
+		}
+		await revealRangeInTextEditor(picked.document, picked.reference.range, { viewColumn: panel.viewColumn });
+	}
+
+	/** The entry when it can carry references; otherwise the Details notice was posted. */
+	private async requireReferenceEntry(
+		entry: NodeEntry | undefined,
+		panel: vscode.WebviewPanel
+	): Promise<(NodeEntry & { path: string }) | undefined> {
+		if (!isReferenceTarget(entry)) {
+			await this.postStructureNotice(panel, 'Find references needs a module or container with an AR path.');
+			return undefined;
+		}
+		return entry;
+	}
+
+	/** The index's reference lookup bound to its service, or nothing when unavailable. */
+	private referenceLookup(): ReferenceLookup | undefined {
+		const source = this.definitionSource;
+		return source?.referencesForAsync?.bind(source);
+	}
+
+	/** Shows the reference list and opens the chosen range. */
+	private async pickReferences(
+		references: readonly IndexReference[],
+		label: string,
+		panel: vscode.WebviewPanel
+	): Promise<PickedReference | undefined> {
+		if (references.length === 0) {
+			await this.postStructureNotice(panel, `No references found for "${label}".`);
+			return undefined;
+		}
+		const documents = new Map<string, vscode.TextDocument>();
+		const items: Array<vscode.QuickPickItem & { reference: IndexReference }> = [];
+		for (const reference of references) {
+			const targetDocument = await referenceDocument(documents, reference.file);
+			items.push(referenceItem(targetDocument, reference));
+		}
+		const picked = await vscode.window.showQuickPick(items, {
+			placeHolder: `References to "${label}"`,
+			matchOnDescription: true,
+			matchOnDetail: true,
+		});
+		if (picked === undefined) {
+			return undefined;
+		}
+		return pickedReference(documents, picked);
+	}
+
+	/**
+	 * Delete one container/parameter after a modal confirmation. The plan is built
+	 * against the current bytes; a refusal never writes and reports in Details.
+	 */
+	private async deleteRow(session: EditorSession, nodeId: string): Promise<void> {
+		const text = session.document.text;
+		const plan = planDelete(scanEcucValues(text), text, nodeId);
+		if (!plan.ok) {
+			await this.postStructureNotice(session.panel, plan.reason);
+			return;
+		}
+		if (!(await confirmDelete(plan))) {
+			return;
+		}
+		await this.applyStructure(session, plan.record);
+	}
+
+	/** Applies a structural record and reports a refusal in Details. */
+	private async applyStructure(session: EditorSession, record: StructureEditRecord): Promise<void> {
+		const plan = planStructureEdit(session.document.text, record);
+		if (!plan.ok) {
+			await this.postStructureNotice(session.panel, plan.reason);
+			return;
+		}
+		await this.applyBufferEdits(session, [plan.edit]);
+	}
+
+	/**
+	 * Duplicate one container/parameter after a modal confirmation. A container also
+	 * asks for a unique short name first; a parameter keeps its DEFINITION-REF, which
+	 * is the AUTOSAR multi-instance shape.
+	 */
+	private async duplicateRow(session: EditorSession, nodeId: string): Promise<void> {
+		const initialText = session.document.text;
+		const initial = planDuplicate(scanEcucValues(initialText), initialText, nodeId);
+		if (!initial.ok) {
+			await this.postStructureNotice(session.panel, initial.reason);
+			return;
+		}
+		const name = await this.duplicateNameFor(session.document, nodeId, initial.record.duplicateName);
+		if (name === null) {
+			return;
+		}
+		await this.confirmDuplicate(session, nodeId, name);
+	}
+
+	/** The chosen duplicate name, `undefined` for a parameter, or `null` when cancelled. */
+	private async duplicateNameFor(
+		document: EcucDocument,
+		nodeId: string,
+		suggested: string | undefined
+	): Promise<string | null | undefined> {
+		if (suggested === undefined) {
+			return undefined;
+		}
+		const chosen = await vscode.window.showInputBox({
+			prompt: 'New short name for the duplicate',
+			value: suggested,
+			validateInput: (value) => duplicateNameRefusal(scanEcucValues(document.text), nodeId, value),
+		});
+		return chosen === undefined ? null : chosen.trim();
+	}
+
+	/** Re-plans against the current bytes, confirms the modal, then writes. */
+	private async confirmDuplicate(
+		session: EditorSession,
+		nodeId: string,
+		name: string | undefined
+	): Promise<void> {
+		const text = session.document.text;
+		const plan = planDuplicate(scanEcucValues(text), text, nodeId, name);
+		if (!plan.ok) {
+			await this.postStructureNotice(session.panel, plan.reason);
+			return;
+		}
+		if (!(await confirmDuplicateWrite(plan.label, name))) {
+			return;
+		}
+		await this.applyStructure(session, plan.record);
+	}
+
+	private async postStructureNotice(panel: vscode.WebviewPanel, message: string): Promise<void> {
+		await panel.webview.postMessage({
+			type: 'notice',
+			message,
+			kind: 'warn',
+			scope: 'details',
+		});
+	}
+
+	/**
+	 * The write path: validate against a fresh scan, refuse with a `notice` and no
+	 * mutation, or apply exactly one edit to the buffer. A refusal carries
+	 * `inline: true`: the details panel shows it beside the field, and the page keeps
+	 * it out of the toolbar notice unless that panel is hidden.
+	 *
+	 * A container rename changes the path-based id the panel is selected by, so the
+	 * predicted id is stored **before** the write: the row push that follows then
+	 * already carries the surviving id. A refusal restores the previous selection
+	 * entry, so a refused edit cannot move the selection on its own.
+	 *
+	 * The refresh after a successful write is `afterBufferChange`: one engine patch or
+	 * one full re-scan, never both for a single change.
+	 */
+	private async editField(
+		session: EditorSession,
+		nodeId: string,
+		field: EditField,
+		value: string
+	): Promise<EditOutcome> {
+		if (this.canUseEngine(session)) {
+			return this.editFieldThroughEngine(session, session.engineDocId, nodeId, field, value);
+		}
+		return this.editFieldLegacy(session, nodeId, field, value);
+	}
+
+	private canUseEngine(
+		session: EditorSession | undefined
+	): session is EditorSession & { engineDocId: number } {
+		return session !== undefined && session.engineDocId !== undefined && this.engine !== undefined;
+	}
+
+	/** The TypeScript write path: plan against a fresh scan, then apply to the buffer. */
+	private async editFieldLegacy(
+		session: EditorSession,
+		nodeId: string,
+		field: EditField,
+		value: string
+	): Promise<EditOutcome> {
+		const text = session.document.text;
+		const model = scanEcucValues(text);
+		const plan = planFieldEdit(model, text, nodeId, field, value);
+		if (!plan.ok) {
+			await postInlineNotice(session.panel, plan.reason);
+			return { ok: false, reason: plan.reason };
+		}
+		const node = nodeFor(model, nodeId);
+		const described = node === undefined ? undefined : regionOf(node, text, plan.record.region);
+		if (described === undefined || described.oldText !== plan.record.oldText) {
+			return this.refusePlannedEdit(session, 'the file changed since the value was read; try again');
+		}
+		return this.applyRange(
+			session,
+			nodeId,
+			described.range,
+			described.oldText,
+			plan.record.newText,
+			plan.nextNodeId
+		);
+	}
+
+	/**
+	 * The engine plans against the retained model, so the host neither re-scans to find
+	 * the region nor re-scans to apply it: the plan carries the span and the bytes it
+	 * expects, which the host verifies before applying to the buffer.
+	 */
+	private async editFieldThroughEngine(
+		session: EditorSession,
+		docId: number,
+		nodeId: string,
+		field: EditField,
+		value: string
+	): Promise<EditOutcome> {
+		const planned = await this.requirePlan(session, docId, nodeId, field, value);
+		if (planned.plan === undefined) {
+			return { ok: false, reason: planned.reason };
+		}
+		return this.applyPlannedEdit(session, nodeId, planned.plan);
+	}
+
+	/** The engine's plan, or a refusal reason after explaining it inline. */
+	private async requirePlan(
+		session: EditorSession,
+		docId: number,
+		nodeId: string,
+		field: EditField,
+		value: string
+	): Promise<{ plan?: EngineEditPlan; reason?: string }> {
+		const engine = this.engine;
+		if (engine === undefined) {
+			return { reason: 'the engine is not available' };
+		}
+		try {
+			return acceptPlan(session.panel, await engine.planEdit(docId, planRequest(field, nodeId, value)));
+		} catch (error) {
+			this.noteEngineQuarantine(session);
+			throw error;
+		}
+	}
+
+	/** Verifies the planned bytes and applies them to the buffer in one change. */
+	private async applyPlannedEdit(
+		session: EditorSession,
+		nodeId: string,
+		plan: EngineEditPlan
+	): Promise<EditOutcome> {
+		const record = plan.record;
+		if (record === undefined) {
+			return { ok: false, reason: 'the edit was refused' };
+		}
+		return this.applyRange(
+			session,
+			nodeId,
+			record.range,
+			record.oldText,
+			record.newText,
+			plan.nextNodeId
+		);
+	}
+
+	/** One verified span into the buffer, with the selection rolled back on failure. */
+	private async applyRange(
+		session: EditorSession,
+		nodeId: string,
+		range: { start: number; end: number },
+		oldText: string,
+		newText: string,
+		nextNodeId: string | undefined
+	): Promise<EditOutcome> {
+		if (session.document.slice(range.start, range.end) !== oldText) {
+			return this.refusePlannedEdit(session, 'the file changed since the value was read; try again');
+		}
+		const previous = this.selections.get(session.key);
+		this.rememberPredictedId(session.key, nodeId, nextNodeId);
+		try {
+			await this.applyBufferEdits(session, [{ start: range.start, end: range.end, text: newText }]);
+		} catch {
+			this.restoreSelection(session.key, previous);
+			return this.refusePlannedEdit(session, 'the edit span moved before it could be applied');
+		}
+		return { ok: true, nextNodeId: changedNodeId(nodeId, nextNodeId) };
+	}
+
+	private async refusePlannedEdit(session: EditorSession, reason: string): Promise<EditOutcome> {
+		await postInlineNotice(session.panel, reason);
+		return { ok: false, reason };
+	}
+
+	/** Opens the document and accepts the handle only when the text did not move. */
+	private async openInEngine(
+		engine: CoreEngine,
+		session: EditorSession,
+		version: number,
+		options: EngineRowOptions
+	): Promise<void> {
+		const docId = await engine.openDocument(session.document.uri.toString(), () => session.document.text, options);
+		// The text moved while the engine was parsing: its baseline is stale, so the
+		// TypeScript path stays in charge for this panel.
+		if (session.document.version !== version) {
+			await engine.closeDocument(docId);
+			return;
+		}
+		session.engineDocId = docId;
+		session.quarantined = false;
+	}
+
+	/** The session whose engine document can answer rows, if one is open. */
+	private activeEngineSession(session: EditorSession | undefined): EditorSession | undefined {
+		if (session === undefined) {
+			return undefined;
+		}
+		if (session.engineDocId === undefined || this.engine === undefined) {
+			return undefined;
+		}
+		return session;
+	}
+
+	private async openEngineDocument(session: EditorSession): Promise<void> {
+		const engine = this.engine;
+		if (engine === undefined || session.quarantined) {
+			return;
+		}
+		const settings = editorSettings();
+		const conditions = Object.fromEntries(this.conditionValues());
+		const version = session.document.version;
+		try {
+			await this.openInEngine(engine, session, version, {
+				sort: settings.sort,
+				sortExcept: settings.sortExcept,
+				conditions
+			});
+			session.push();
+		} catch {
+			session.engineDocId = undefined;
+			this.noteEngineQuarantine(session);
+		}
+	}
+
+	/**
+	 * A crash is only reported once per document. The document stays readable through
+	 * the TypeScript path; Reload clears the supervisor quarantine and tries again.
+	 */
+	private noteEngineQuarantine(session: EditorSession): EngineQuarantine | undefined {
+		if (session.quarantined) {
+			return undefined;
+		}
+		const quarantine = this.engine?.quarantineFor?.(session.document.uri.toString());
+		if (quarantine === undefined) {
+			return undefined;
+		}
+		session.quarantined = true;
+		session.engineDocId = undefined;
+		const name = path.basename(session.document.uri.fsPath);
+		const message =
+			`The Rust engine crashed while processing "${name}": ${quarantine.reason}. ` +
+			'This document is quarantined and stays readable; Reload to try it again. ' +
+			'Other documents keep using the engine.';
+		void session.panel.webview.postMessage({ type: 'notice', message, kind: 'warn' });
+		void vscode.window.showWarningMessage(message, 'Reload').then((choice) => {
+			if (choice === 'Reload') {
+				void this.reloadQuarantinedDocument(session);
+			}
+		});
+		return quarantine;
+	}
+
+	private async announceReopened(session: EditorSession): Promise<void> {
+		if (session.engineDocId === undefined) {
+			return;
+		}
+		const name = path.basename(session.document.uri.fsPath);
+		await session.panel.webview.postMessage({
+			type: 'notice',
+			message: `"${name}" is back in the Rust engine.`,
+			kind: 'info'
+		});
+	}
+
+	private async reloadQuarantinedDocument(session: EditorSession): Promise<void> {
+		const engine = this.engine;
+		if (engine === undefined) {
+			return;
+		}
+		if (!session.quarantined) {
+			return;
+		}
+		engine.clearQuarantine?.(session.document.uri.toString());
+		session.quarantined = false;
+		session.engineDocId = undefined;
+		await this.openEngineDocument(session);
+		await this.announceReopened(session);
+	}
+
+	/**
+	 * Applies one accepted edit to the buffer and publishes it as a VS Code edit
+	 * event, so the platform's undo stack (and the native dirty dot) see the change.
+	 */
+	private async applyBufferEdits(
+		session: EditorSession,
+		edits: readonly EcucTextEdit[]
+	): Promise<void> {
+		const backward = session.document.applyEdits(edits);
+		if (backward.length === 0) {
+			return;
+		}
+		this.changeEmitter.fire({
+			document: session.document,
+			undo: () => this.undoGroup(session, backward),
+			redo: () => this.redoGroup(session, edits)
+		});
+		await this.afterBufferChange(session, edits);
+	}
+
+	/** VS Code's undo callback: put the accepted bytes back. */
+	private undoGroup(session: EditorSession, backward: readonly EcucTextEdit[]): Promise<void> {
+		session.document.applyEdits(backward);
+		return this.afterBufferChange(session, backward);
+	}
+
+	/** VS Code's redo callback: re-apply the accepted edit. */
+	private redoGroup(session: EditorSession, forward: readonly EcucTextEdit[]): Promise<void> {
+		session.document.applyEdits(forward);
+		return this.afterBufferChange(session, forward);
+	}
+
+	/**
+	 * One accepted buffer change: the engine or full re-scan, then the dirty flag.
+	 * The edit event is fired by the caller; undo/redo callbacks must not fire again.
+	 */
+	private async afterBufferChange(
+		session: EditorSession,
+		changes: readonly EcucTextEdit[]
+	): Promise<void> {
+		const patch = await this.patchFor(session, changes);
+		session.indexStable = isParameterValuePatch(patch);
+		if (patch === undefined || patch.structural) {
+			session.rescan();
+			return;
+		}
+		session.state.stale = true;
+		await session.panel.webview.postMessage({
+			type: 'documentPatch',
+			patch,
+			revision: session.document.version,
+			dirty: session.document.dirty
+		});
+		// An undo or revert arrives here too, so the `•` follows this change.
+		this.updateTitle(session);
+	}
+
+	/** The engine's row patch for one buffer change, or `undefined` when it cannot answer. */
+	private async patchFor(
+		session: EditorSession,
+		changes: readonly EcucTextEdit[]
+	): Promise<EngineRowPatch | undefined> {
+		const engine = this.engine;
+		const docId = session.engineDocId;
+		if (engine === undefined || docId === undefined) {
+			return undefined;
+		}
+		try {
+			return await engine.updateDocument(docId, changes);
+		} catch {
+			this.noteEngineQuarantine(session);
+			return undefined;
+		}
+	}
+
+	/** Closes and re-opens the engine document after a revert replaced the buffer. */
+	private async reloadEngineDocument(session: EditorSession): Promise<void> {
+		const engine = this.engine;
+		if (engine === undefined) {
+			session.rescan();
+			return;
+		}
+		if (session.engineDocId !== undefined) {
+			await engine.closeDocument(session.engineDocId);
+			session.engineDocId = undefined;
+		}
+		session.quarantined = false;
+		await this.openEngineDocument(session);
+	}
+
+	/** Stores the post-write id a rename predicts, so the panel stays on the node. */
+	private rememberPredictedId(key: string, nodeId: string, nextNodeId: string | undefined): void {
+		if (nextNodeId !== undefined && nextNodeId !== nodeId) {
+			this.selections.set(key, nextNodeId);
+		}
+	}
+
+	private restoreSelection(key: string, previous: string | undefined): void {
+		if (previous === undefined) {
+			this.selections.delete(key);
+		} else {
+			this.selections.set(key, previous);
+		}
+	}
+}
+
+function describeError(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/** The accepted plan, or a refusal reason after showing it beside the field. */
+async function acceptPlan(
+	panel: vscode.WebviewPanel,
+	plan: EngineEditPlan
+): Promise<{ plan?: EngineEditPlan; reason?: string }> {
+	if (plan.ok && plan.record !== undefined) {
+		return { plan };
+	}
+	const reason = plan.reason ?? 'the edit was refused';
+	await postInlineNotice(panel, reason);
+	return { reason };
+}
+
+/** The protocol shape for one edit request. */
+function planRequest(field: EditField, nodeId: string, value: string): EngineEditRequest {
+	return field === 'value' ? { kind: 'value', nodeId, value } : { kind: 'field', nodeId, field, value };
+}
+
+/** True for the two document-history commands the page may forward. */
+function isHistoryCommand(type: EditorWebviewToProvider['type']): boolean {
+	return type === 'undo' || type === 'redo';
+}
+
+/** The field an edit targets; absent means the parameter `<VALUE>`. */
+function editFieldOf(message: Extract<EditorWebviewToProvider, { type: 'edit' }>): EditField {
+	return message.field ?? 'value';
+}
+
+/** The page's edit id, or 0 when it sent none. */
+function editIdOf(message: Extract<EditorWebviewToProvider, { type: 'edit' }>): number {
+	return typeof message.editId === 'number' ? message.editId : 0;
+}
+
+/** One successful `editResult`; optional fields stay absent rather than undefined. */
+function editResultMessage(
+	session: EditorSession,
+	editId: number,
+	outcome: EditOutcome
+): { type: 'editResult'; editId: number; ok: boolean; reason?: string; nextNodeId?: string; revision: number } {
+	return {
+		type: 'editResult',
+		editId,
+		ok: outcome.ok,
+		...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+		...(outcome.nextNodeId === undefined ? {} : { nextNodeId: outcome.nextNodeId }),
+		revision: session.document.version
+	};
+}
+
+/** One refused or failed `editResult`. */
+function editFailureMessage(
+	session: EditorSession,
+	editId: number,
+	reason: string
+): { type: 'editResult'; editId: number; ok: false; reason: string; revision: number } {
+	return {
+		type: 'editResult',
+		editId,
+		ok: false,
+		reason,
+		revision: session.document.version
+	};
+}
+
+/** The TypeScript plan for a value or one of the other editable fields. */
+function planFieldEdit(
+	model: ReturnType<typeof scanEcucValues>,
+	text: string,
+	nodeId: string,
+	field: EditField,
+	value: string
+): EditPlan {
+	return field === 'value'
+		? buildEdit(model, text, nodeId, value)
+		: buildFieldEdit(model, text, nodeId, field, value);
+}
+
+/** The id the page should follow after a write; absent when it did not change. */
+function changedNodeId(nodeId: string, nextNodeId: string | undefined): string | undefined {
+	return nextNodeId === nodeId ? undefined : nextNodeId;
+}
+
+/** The user-facing summary of ignored condition names, first five then a count. */
+function invalidConditionsText(invalid: readonly string[]): string {
+	const names = invalid.slice(0, 5).join(', ');
+	const more = invalid.length > 5 ? ` and ${invalid.length - 5} more` : '';
+	return `Ignored ${invalid.length} invalid condition name${invalid.length === 1 ? '' : 's'}: ${names}${more}.`;
+}
+
+/** The page's node id, when the message carries one. */
+function messageNodeId(message: EditorWebviewToProvider): string | undefined {
+	return 'nodeId' in message && typeof message.nodeId === 'string' ? message.nodeId : undefined;
+}
+
+/** The messages that navigate the source editor or the reference list. */
+function isNavigationMessage(message: EditorWebviewToProvider): message is NavigationMessage {
+	return message.type === 'reveal' || message.type === 'follow' || message.type === 'references';
+}
+
+/** True for a row that can carry an AR path and therefore have references. */
+function isReferenceTarget(entry: NodeEntry | undefined): entry is NodeEntry & { path: string } {
+	return entry !== undefined && entry.path !== undefined;
+}
+
+/** The index element shape a row contributes to `referencesFor`. */
+function indexedTarget(document: { uri: vscode.Uri }, entry: NodeEntry & { path: string }): IndexElement {
+	return {
+		kind: entry.kind === 'module' ? 'module' : 'container',
+		path: entry.path,
+		file: document.uri.toString(),
+		range: entry.range,
+	};
+}
+
+/** The already-opened document for a URI, or a fresh open cached for the next reference. */
+async function referenceDocument(
+	documents: Map<string, vscode.TextDocument>,
+	file: string
+): Promise<vscode.TextDocument> {
+	const known = documents.get(file);
+	if (known !== undefined) {
+		return known;
+	}
+	const opened = await vscode.workspace.openTextDocument(vscode.Uri.parse(file));
+	documents.set(file, opened);
+	return opened;
+}
+
+/** One quick-pick item for a cross-file reference. */
+function referenceItem(
+	targetDocument: vscode.TextDocument,
+	reference: IndexReference
+): vscode.QuickPickItem & { reference: IndexReference } {
+	const line = targetDocument.positionAt(reference.range.start).line + 1;
+	return {
+		label: `${path.basename(targetDocument.uri.fsPath)}:${line}`,
+		description: reference.definitionRef ?? reference.targetRawPath ?? '',
+		detail: reference.sourcePath,
+		reference,
+	};
+}
+
+/** The picked item plus its already-opened document. */
+function pickedReference(
+	documents: Map<string, vscode.TextDocument>,
+	picked: vscode.QuickPickItem & { reference: IndexReference }
+): PickedReference | undefined {
+	const targetDocument = documents.get(picked.reference.file);
+	if (targetDocument === undefined) {
+		return undefined;
+	}
+	return { document: targetDocument, reference: picked.reference };
+}
+
+/** A follow refusal in the user's terms; never exposes an internal enum. */
+function refusalReason(resolution: Extract<ElementResolution, { ok: false }>, rawPath: string): string {
+	switch (resolution.reason) {
+		case 'absent':
+			return `No workspace target for "${rawPath}".`;
+		case 'ambiguous':
+			return `Target "${rawPath}" is ambiguous; no file was opened.`;
+		case 'dest-mismatch':
+			return `Target "${rawPath}" is a ${resolution.actualKind}, not the type the reference expects.`;
+	}
+}
+
+/** The condition entries a store holds, or none when the provider runs without one. */
+function storedConditionEntries(store?: ConditionValueStore): ConditionEntry[] {
+	return store?.load() ?? [];
+}
+
+/** The explicit extension root, the packaged one, or the built output's parent. */
+function resolvedExtensionUri(explicit?: vscode.Uri): vscode.Uri {
+	return explicit ?? packagedExtensionUri() ?? vscode.Uri.file(path.join(__dirname, '..'));
+}
+
+function packagedExtensionUri(): vscode.Uri | undefined {
+	return vscode.extensions.getExtension('deviousprophet.vscode-arxml-scope')?.extensionUri;
+}
+
+/** A Details notice shown beside the edited field rather than only in the toolbar. */
+async function postInlineNotice(panel: vscode.WebviewPanel, message: string): Promise<void> {
+	await panel.webview.postMessage({ type: 'notice', message, kind: 'warn', inline: true, scope: 'details' });
+}
+
+async function confirmDelete(plan: { label: string; descendants: number }): Promise<boolean> {
+	const answer = await vscode.window.showWarningMessage(
+		`Delete "${plan.label}"?${deletedDescendants(plan.descendants)} You can undo with Ctrl+Z.`,
+		{ modal: true },
+		'Delete'
+	);
+	return answer === 'Delete';
+}
+
+function deletedDescendants(count: number): string {
+	if (count === 0) {
+		return '';
+	}
+	return ` Its ${count} descendant${count === 1 ? '' : 's'} will also be deleted.`;
+}
+
+async function confirmDuplicateWrite(label: string, name: string | undefined): Promise<boolean> {
+	const message = name === undefined ? `Duplicate parameter "${label}"?` : `Duplicate "${label}" as "${name}"?`;
+	const answer = await vscode.window.showWarningMessage(
+		`${message} You can undo with Ctrl+Z.`,
+		{ modal: true },
+		'Duplicate'
+	);
+	return answer === 'Duplicate';
+}
+
+
+function bootElapsed(session: EditorSession | undefined): string {
+	return session === undefined ? '' : ` after ${Date.now() - session.bootStart}ms`;
+}
+
+function bootMessage(name: string, phase: 'script' | 'ready', elapsed: string): string {
+	return phase === 'script'
+		? `"${name}" opened, but the ECUC editor page did not start${elapsed}. Run "Developer: Open Webview Developer Tools" to see the error.`
+		: `"${name}" opened, but the ECUC editor is still starting${elapsed}.`;
+}
+
+function bootActions(phase: 'script' | 'ready'): string[] {
+	return phase === 'script' ? ['Reload Editor', 'Open Developer Tools'] : ['Reload Editor'];
+}

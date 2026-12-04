@@ -167,6 +167,13 @@ function besideColumn(column: vscode.ViewColumn): vscode.ViewColumn {
 	return column > 0 ? ((column + 1) as vscode.ViewColumn) : vscode.ViewColumn.Beside;
 }
 
+/** A document the reveal helpers can read without requiring VS Code's text model. */
+export type RevealSource = { uri: vscode.Uri; text: string } | { uri: vscode.Uri; getText(): string };
+
+function sourceText(document: RevealSource): string {
+	return 'text' in document ? document.text : document.getText();
+}
+
 /**
  * Shows `range` in the text editor for `document` without destroying the custom
  * editor's tab. Reuses a text editor already showing the file, so
@@ -174,11 +181,11 @@ function besideColumn(column: vscode.ViewColumn): vscode.ViewColumn {
  * (or beside the active group) as a preview with focus preserved.
  */
 export async function revealRangeInTextEditor(
-	document: vscode.TextDocument,
+	document: RevealSource,
 	range: Range,
 	options: RevealOptions = {}
 ): Promise<vscode.Range> {
-	const selection = toVscodeRange(new LineIndex(document.getText()), range);
+	const selection = toVscodeRange(new LineIndex(sourceText(document)), range);
 	const mode = options.mode ?? revealMode();
 
 	if (mode === 'replace') {
@@ -192,7 +199,7 @@ export async function revealRangeInTextEditor(
 
 /** The old behaviour, kept for anyone who wants the tab swapped. */
 async function replaceWithTextEditor(
-	document: vscode.TextDocument,
+	document: RevealSource,
 	selection: vscode.Range
 ): Promise<vscode.Range> {
 	await vscode.commands.executeCommand('vscode.openWith', document.uri, 'default', { selection });
@@ -221,14 +228,14 @@ async function closeCustomEditorTab(uri: vscode.Uri): Promise<void> {
 
 function isEditorFor(
 	editor: vscode.TextEditor | undefined,
-	document: vscode.TextDocument
+	document: RevealSource
 ): editor is vscode.TextEditor {
 	return editor !== undefined && editor.document.uri.toString() === document.uri.toString();
 }
 
 /** Reuses a visible text editor for the file, else opens one beside. */
 async function textEditorBeside(
-	document: vscode.TextDocument,
+	document: RevealSource,
 	mode: RevealMode,
 	viewColumn: vscode.ViewColumn | undefined
 ): Promise<vscode.TextEditor> {
@@ -236,14 +243,14 @@ async function textEditorBeside(
 	if (existing !== undefined) {
 		return existing;
 	}
-	return vscode.window.showTextDocument(document, {
+	return vscode.window.showTextDocument(document.uri, {
 		viewColumn: targetColumn(viewColumn),
 		preserveFocus: mode === 'beside',
 		preview: true,
 	});
 }
 
-function findVisibleEditor(document: vscode.TextDocument): vscode.TextEditor | undefined {
+function findVisibleEditor(document: RevealSource): vscode.TextEditor | undefined {
 	return vscode.window.visibleTextEditors.find(
 		(editor) => editor.document.uri.toString() === document.uri.toString()
 	);

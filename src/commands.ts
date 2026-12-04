@@ -13,7 +13,7 @@ import { exportDiffJson, exportDiffMarkdown } from './core/diff/diffExport';
 import type { DiffDocument } from './core/diff/diffModel';
 import { folderPairCounts, pairFolderEntries } from './core/diff/folderCompare';
 import type { FolderPair, FolderSideEntry } from './core/diff/folderCompare';
-import { EcucEditorProvider, VIEW_TYPE, gateReason } from './host/ecucEditorProvider';
+import { EcucCustomEditorProvider, VIEW_TYPE, gateReason } from './host/ecucCustomEditorProvider';
 import { buildNodeIndex } from './core/ecuc/nodeId';
 import type { NodeEntry } from './core/ecuc/nodeId';
 import { followReference, innermostNodeIdAt, revealRangeInTextEditor } from './host/navigation';
@@ -34,7 +34,7 @@ import { IndexService } from './host/indexService';
 
 export function registerCommands(
 	context: vscode.ExtensionContext,
-	provider: EcucEditorProvider,
+	provider: EcucCustomEditorProvider,
 	compare: CompareSelectionStore,
 	indexService: IndexService,
 	engine: CoreEngine
@@ -156,7 +156,7 @@ async function revealFollowTarget(
  * Source → editor. The cursor offset is mapped to the innermost node and
  * the custom editor is opened at it. Returns the node id, so the mapping is observable.
  */
-async function revealInEcucEditor(provider: EcucEditorProvider, uri?: vscode.Uri): Promise<string | undefined> {
+async function revealInEcucEditor(provider: EcucCustomEditorProvider, uri?: vscode.Uri): Promise<string | undefined> {
 	const editor = vscode.window.activeTextEditor;
 	const target = targetUri(uri);
 	if (!target) {
@@ -182,7 +182,7 @@ async function gatedDocumentAt(target: vscode.Uri): Promise<vscode.TextDocument 
 }
 
 async function revealNodeAtCursor(
-	provider: EcucEditorProvider,
+	provider: EcucCustomEditorProvider,
 	editor: vscode.TextEditor | undefined,
 	document: vscode.TextDocument,
 	target: vscode.Uri

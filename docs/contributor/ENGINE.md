@@ -29,7 +29,7 @@ validation consumes a read-only snapshot projection. There is no in-process inde
 5. After repeated failures the supervisor stops and reports an actionable error.
 
 The supervisor never writes a file. The engine answers data, plans and patches; the
-host applies one `WorkspaceEdit`, so undo, dirty state and save stay VS Code's.
+host applies one buffer change, so undo, dirty state and save stay the custom document's.
 
 ## Status and support
 
@@ -51,7 +51,7 @@ only maps those matches and draws Monaco's highlight marks.
 
 ## Source replay cost
 The supervisor no longer retains a full copy of every open document. It keeps the
-change count and re-reads `TextDocument.getText()` when the engine needs the text
+change count and re-reads the custom document's buffer when the engine needs the text
 (reopen, restart, full resync). On a representative large document (about 26 MiB),
 retained supervisor text dropped from about 16 MiB to about 4 MiB, and applying one
 edit dropped from about 0.23 ms to about 0.006 ms because the text is no longer

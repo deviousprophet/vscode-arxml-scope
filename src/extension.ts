@@ -3,7 +3,7 @@
 import * as vscode from 'vscode';
 import { registerCommands } from './commands';
 import { ConditionValueStore } from './host/conditionValues';
-import { EcucEditorProvider, VIEW_TYPE } from './host/ecucEditorProvider';
+import { EcucCustomEditorProvider, VIEW_TYPE } from './host/ecucCustomEditorProvider';
 import { CompareSelectionStore } from './host/compareSelection';
 import { IndexService } from './host/indexService';
 import { ValidationService } from './host/validationService';
@@ -66,7 +66,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 	// Condition values are per-workspace state, never a file beside the ARXML.
 	const bootLog = vscode.window.createOutputChannel('ARXML Scope Editor');
 	context.subscriptions.push(bootLog);
-	const ecucProvider = new EcucEditorProvider(
+	const ecucProvider = new EcucCustomEditorProvider(
 		new ConditionValueStore(context.workspaceState),
 		context.extensionUri,
 		indexService,
