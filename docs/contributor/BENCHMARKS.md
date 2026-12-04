@@ -38,7 +38,7 @@ synthetic module and references to the next module.
 ## Measured result
 
 Windows 11 (10.0.26300), Intel Core i5-12400F (6 cores / 12 threads), 16 GB RAM,
-Node 26.13.1, rustc 1.97.1, `cargo bench` (`bench` profile, optimized), 3 Dec 2026.
+Node 26.14.0, rustc 1.100.1, `cargo bench` (`bench` profile, optimized), 5 Dec 2026.
 
 | Metric | Case | Release target | Measured | Status |
 |---|---|---:|---:|---|
