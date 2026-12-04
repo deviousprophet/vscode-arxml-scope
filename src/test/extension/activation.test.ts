@@ -8,12 +8,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 
 import { scanEcucValues } from '../../core/ecuc/scanner';
-import {
-	documentSizeReason,
-	gateReason,
-	MAX_ECUC_DOCUMENT_BYTES,
-	VIEW_TYPE,
-} from '../../host/ecucEditorProvider';
+import { gateReason, VIEW_TYPE } from '../../host/ecucCustomEditorProvider';
 import { buildNodeIndex } from '../../core/ecuc/nodeId';
 import { fixtureText } from '../core/modelTestUtils';
 import { activeViewType, fixtureUri, repoRoot, sleep } from './testUtils';
@@ -46,22 +41,11 @@ suite('editor activation (AC2, AC3, AC9)', () => {
 		assert.ok(notArxml!.includes('.arxml'), notArxml!);
 	});
 
-	test('AC2: the gate enforces the 20 MiB host capacity limit at the exact byte boundary', () => {
-		assert.strictEqual(
-			documentSizeReason(MAX_ECUC_DOCUMENT_BYTES, 'huge.arxml'),
-			undefined,
-			'a source exactly at the limit is accepted'
-		);
-		assert.match(
-			documentSizeReason(MAX_ECUC_DOCUMENT_BYTES + 1, 'huge.arxml') ?? '',
-			/20 MiB/,
-			'one byte over the limit is refused'
-		);
-
-		const over = gateReason('x'.repeat(MAX_ECUC_DOCUMENT_BYTES + 1), 'huge.arxml');
-		assert.ok(over, 'the shared gate refuses an over-limit source');
-		assert.match(over!, /huge\.arxml/, over!);
-		assert.match(over!, /text editor/, over!);
+	test('AC2: size is never part of the refusal gate', () => {
+		// The open-time policy owns size and only ever warns. The shared gate keeps
+		// the path and content refusals that are still absolute.
+		const ecuc = fixtureText('basic.arxml');
+		assert.strictEqual(gateReason(ecuc, 'huge.arxml'), undefined, 'an ECUC file is accepted whatever its size');
 	});
 
 	test('AC2: a non-ECUC arxml never renders an empty view and falls back to the text editor', async () => {
@@ -74,35 +58,32 @@ suite('editor activation (AC2, AC3, AC9)', () => {
 		assert.strictEqual(vscode.window.activeTextEditor!.document.uri.toString(), uri.toString());
 	});
 
-	test('AC3: a normally opened arxml still uses the text editor', async () => {
+	test('AC3: a normally opened arxml uses the default custom editor', async () => {
 		const uri = fixtureUri('basic.arxml');
 		// `vscode.open` is the normal open path — the one an Explorer click or
 		// `File: Open File` takes — so it runs editor resolution, which is exactly what
-		// `priority` controls. `showTextDocument` would force the text editor and could
-		// not fail even with a `default` priority, so it would prove nothing here.
+		// `priority` controls.
 		await vscode.commands.executeCommand('vscode.open', uri);
 		await sleep(600);
 
 		const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
-		assert.ok(input instanceof vscode.TabInputText, 'the plain text editor must be used');
-		assert.strictEqual(activeViewType(), undefined, 'the custom editor must not claim the file');
-		assert.ok(vscode.window.activeTextEditor, 'the text editor must be active');
-		assert.strictEqual(vscode.window.activeTextEditor!.document.uri.toString(), uri.toString());
+		assert.ok(input instanceof vscode.TabInputCustom, 'the custom editor is the default');
+		assert.strictEqual(input.viewType, VIEW_TYPE);
+		assert.strictEqual(activeViewType(), VIEW_TYPE);
 	});
 
-	test('AC3: the manifest never claims .arxml by default', () => {
+	test('AC3: the manifest claims .arxml by default and activates its editor', () => {
 		const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
 		const entry = manifest.contributes.customEditors.find(
 			(candidate: { viewType: string }) => candidate.viewType === VIEW_TYPE
 		);
 		assert.ok(entry, 'the editor is contributed');
 		assert.deepStrictEqual(entry.selector, [{ filenamePattern: '*.arxml' }]);
-		assert.strictEqual(entry.priority, 'option', 'a default priority would take over .arxml');
-		assert.deepStrictEqual(manifest.activationEvents, [], 'no activation event claims .arxml');
+		assert.strictEqual(entry.priority, 'default', 'the custom editor is the default for .arxml');
 		assert.strictEqual(
 			manifest.contributes.configuration.properties['workbench.editorAssociations'],
 			undefined,
-			'no default editor association is set'
+			'no separate editor association is set'
 		);
 	});
 
@@ -127,12 +108,6 @@ suite('editor activation (AC2, AC3, AC9)', () => {
 		const parameter = model.modules[0].containers[0].parameters[0];
 		await vscode.commands.executeCommand('vscode-arxml-scope.revealInSource', uri, index.idOf(parameter));
 		await sleep(200);
-
-		const editor = await vscode.window.showTextDocument(document);
-		const at = document.positionAt(parameter.valueRange!.start + 1);
-		editor.selection = new vscode.Selection(at, at);
-		await vscode.commands.executeCommand('vscode-arxml-scope.revealInEcucEditor', uri);
-		await sleep(500);
 
 		assert.deepStrictEqual(snapshot(dir), before, 'nothing was created, modified or deleted');
 		assert.strictEqual(fs.existsSync(path.join(dir, '.artext_cache')), false);

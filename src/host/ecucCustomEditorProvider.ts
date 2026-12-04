@@ -1,15 +1,14 @@
 /**
- * The ECUC custom text editor.
+ * The ECUC custom editor.
  *
- * `resolveCustomTextEditor` runs once per panel. Order matters: the gate completes
- * before any HTML is set, so a refused file never flashes an empty tree.
- *
- * `CustomTextEditorProvider` has no `openCustomDocument`, no
- * `onDidChangeCustomDocument` and no save/revert hooks — undo, redo, dirty state and
- * save belong to the real `TextDocument`. The one write this provider performs goes
- * through `WorkspaceEdit` onto that document, so it participates in that history
+ * The editor owns its text: `openCustomDocument` reads and decodes the file with
+ * `workspace.fs`, `resolveCustomEditor` renders one panel, and every accepted
+ * page edit is applied to the `EcucDocument` buffer before the engine and rows
+ * are told about it. Save, revert, backup and dirty state are the custom
+ * document's own hooks, so no sibling `TextDocument` is involved at any size.
  */
 import { randomBytes } from 'crypto';
+import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { isArxmlPath, isEcucValues } from '../core/ecuc/detect';
@@ -22,14 +21,24 @@ import { ConditionValueStore, parseConditionEntries } from './conditionValues';
 import { buildRows, RowBuildOptions } from '../core/ecuc/renderRows';
 import { buildNodeIndex } from '../core/ecuc/nodeId';
 import type { NodeEntry } from '../core/ecuc/nodeId';
-import { applyEdit, buildEdit, buildFieldEdit, type EditPlan } from './ecucEdit';
+import { buildEdit, buildFieldEdit, resolveEdit, type EditPlan } from './ecucEdit';
 import {
-	applyStructureEdit,
 	duplicateNameRefusal,
 	planDelete,
 	planDuplicate,
+	planStructureEdit,
 } from './ecucStructureEdit';
 import type { StructureEditRecord } from './ecucStructureEdit';
+import {
+	EcucDocument,
+	TEXT_DOCUMENT_SYNC_LIMIT_BYTES,
+	decodeEcucBytes,
+	detectEcucEncoding,
+	writeEcucBackup,
+	type EcucTextEdit,
+} from './ecucDocument';
+import type { DetectedEncoding } from '../core/text/encoding';
+import { LineIndex } from '../core/text/offsets';
 import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineQuarantine, EngineRowOptions, EngineRowPatch } from './engine/coreEngine';
 import { isParameterValuePatch } from './engine/coreEngine';
 import { followReference, nodeIdForRange, revealRangeInTextEditor } from './navigation';
@@ -59,6 +68,8 @@ export interface DefinitionSource {
 		sourceFile?: string
 	): Promise<ElementResolution>;
 	referencesForAsync?(target: IndexElement): Promise<IndexReference[]>;
+	/** Tracks an explicitly opened ECUC buffer, bypassing the discovery size cap. */
+	registerOpenDocument?(uri: vscode.Uri, text: () => string): vscode.Disposable;
 }
 
 /** How long a panel may take to start its script before the host warns. */
@@ -70,6 +81,14 @@ const FLUSH_TIMEOUT_MS = 2_000;
 
 /** The field a `type: 'edit'` message targets; absent means the parameter `<VALUE>`. */
 type EditField = 'value' | 'shortName' | 'definitionRef';
+
+/** One accepted change, stamped with the document version it produced. */
+interface EditGroup {
+	forward: readonly EcucTextEdit[];
+	backward: readonly EcucTextEdit[];
+	version: number;
+	undoneVersion?: number;
+}
 
 /** The host outcome for one optimistic edit. */
 interface EditOutcome {
@@ -83,14 +102,14 @@ const EDIT_FIELDS: readonly EditField[] = ['value', 'shortName', 'definitionRef'
 
 /** The per-panel state one page message may read or update. */
 interface EditorSession {
-	document: vscode.TextDocument;
+	document: EcucDocument;
 	panel: vscode.WebviewPanel;
 	key: string;
 	boot: BootPhases;
 	bootStart: number;
 	model(): ReturnType<typeof scanEcucValues>;
 	push(): void;
-	/** Re-scans the text document and pushes the full row store. */
+	/** Re-scans the buffer and pushes the full row store. */
 	rescan(): void;
 	/** The engine document handle, once it is open; absent until then or without an engine. */
 	engineDocId?: number;
@@ -109,11 +128,12 @@ interface EditorSession {
 	/** Pending save-flush handshakes, keyed by request id. */
 	flushes: Map<number, () => void>;
 	flushSequence: number;
+	/** Re-registers the watcher and index entry after Save As moves the identity. */
+	rebind(): void;
 }
 
-/** A reference chosen in the Quick Pick plus the document it was opened from. */
+/** A reference chosen in the Quick Pick; the target opens on demand. */
 interface PickedReference {
-	document: vscode.TextDocument;
 	reference: IndexReference;
 }
 
@@ -123,31 +143,6 @@ type ReferenceLookup = (target: IndexElement) => Promise<IndexReference[]>;
 type NavigationMessage = Extract<EditorWebviewToProvider, { type: 'reveal' | 'follow' | 'references' }>;
 
 /**
- * Largest ECUC source, in bytes, that the host scans and renders.
- *
- * Measured on the 25.9 MiB fixture pair. `npm run benchmark ecucLargeFile`
- * peaks at about 492 MiB RSS in plain Node; the opt-in extension-host probe
- * starts around 260 MiB and peaks at 540 MiB, a 280 MiB growth for two scans,
- * two row builds and one diff (73,884 rows per side). Two 20 MiB sides project
- * to about 476 MiB, under the 512 MiB host budget and matching the 20 MiB
- * documents the edit and merge benchmarks already target. The text editor
- * remains the fallback above the limit.
- *
- * Deliberately not a setting: the ceiling protects the host process itself.
- */
-const MAX_ECUC_DOCUMENT_MIB = 20;
-export const MAX_ECUC_DOCUMENT_BYTES = MAX_ECUC_DOCUMENT_MIB * 1024 * 1024;
-
-/** Why a source of `bytes` bytes is too large, or `undefined` when it fits. */
-export function documentSizeReason(bytes: number, name: string): string | undefined {
-	if (bytes <= MAX_ECUC_DOCUMENT_BYTES) {
-		return undefined;
-	}
-	const sizeMiB = (bytes / (1024 * 1024)).toFixed(1);
-	return `"${name}" is ${sizeMiB} MiB; the ECUC Values editor and diff support up to ${MAX_ECUC_DOCUMENT_MIB} MiB. Open it in the text editor instead.`;
-}
-
-/**
  * Why a document cannot be rendered, or `undefined` when it can.
  * Shared by the provider and the open command so both refuse for the same reason.
  */
@@ -155,10 +150,6 @@ export function gateReason(text: string, filePath: string): string | undefined {
 	const name = path.basename(filePath);
 	if (!isArxmlPath(filePath)) {
 		return `"${name}" is not an .arxml file, so the ECUC Values editor cannot show it.`;
-	}
-	const tooLarge = documentSizeReason(Buffer.byteLength(text, 'utf8'), name);
-	if (tooLarge) {
-		return tooLarge;
 	}
 	if (!isEcucValues(text, filePath)) {
 		return `"${name}" contains no ECUC values, so the ECUC Values editor cannot show it.`;
@@ -196,10 +187,20 @@ function monacoSettings(): MonacoSettings {
 	};
 }
 
-export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
+
+export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<EcucDocument> {
+	private readonly changeEmitter = new vscode.EventEmitter<
+		vscode.CustomDocumentEditEvent<EcucDocument>
+	>();
+	/** VS Code's dirty/close prompts listen here; the page keeps its own draft history. */
+	readonly onDidChangeCustomDocument = this.changeEmitter.event;
 	/** Open panels by document, so `selectNode` can reach a panel that already exists. */
 	private readonly panels = new Map<string, vscode.WebviewPanel>();
-	/** Selections requested before their panel existed, consumed by `resolveCustomTextEditor`. */
+	/** The live session for each panel, for save/revert hooks that only get the document. */
+	private readonly sessions = new Map<string, EditorSession>();
+	/** Coalesces file-watcher events while one external check is still reading disk. */
+	private readonly externalChecks = new Map<string, Promise<void>>();
+	/** Selections requested before their panel existed, consumed by `resolveCustomEditor`. */
 	private readonly pending = new Map<string, string>();
 	/**
 	 * The node each open panel is currently focused on. The re-scan payload carries it,
@@ -243,18 +244,21 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		this.log = log ?? (() => undefined);
 	}
 
+	/** A bundled page asset URI, with a plain fallback for unit-test stubs. */
+	private asset(webview: vscode.Webview, name: string): string {
+		return typeof webview.asWebviewUri === 'function'
+			? webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', name)).toString()
+			: `https://webview.test/${name}`;
+	}
+
 	/** The editor page's static shell plus its bundled script/style URIs. */
 	private html(webview: vscode.Webview): string {
 		const cspSource = webview.cspSource || 'https://webview.test';
-		const asset = (name: string): string =>
-			typeof webview.asWebviewUri === 'function'
-				? webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', name)).toString()
-				: `https://webview.test/${name}`;
 		return editorShell({
 			cspSource,
-			scriptUri: asset('editorViewer.js'),
-			styleUri: asset('editorViewer.css'),
-			workerUri: asset('monaco.worker.js'),
+			scriptUri: this.asset(webview, 'editorViewer.js'),
+			styleUri: this.asset(webview, 'editorViewer.css'),
+			workerUri: this.asset(webview, 'monaco.worker.js'),
 			nonce: randomBytes(16).toString('base64'),
 		});
 	}
@@ -283,15 +287,123 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		});
 	}
 
-	public resolveCustomTextEditor(
-		document: vscode.TextDocument,
+	public async openCustomDocument(
+		uri: vscode.Uri,
+		context: vscode.CustomDocumentOpenContext,
+		token: vscode.CancellationToken
+	): Promise<EcucDocument> {
+		return EcucDocument.open(uri, context.backupId, token);
+	}
+
+	public async saveCustomDocument(document: EcucDocument, token: vscode.CancellationToken): Promise<void> {
+		await this.saveCustomDocumentAs(document, document.uri, token);
+	}
+
+	public async saveCustomDocumentAs(
+		document: EcucDocument,
+		destination: vscode.Uri,
+		token: vscode.CancellationToken
+	): Promise<void> {
+		if (token.isCancellationRequested) {
+			return;
+		}
+		const session = this.sessions.get(document.uri.toString());
+		await this.flushSession(session);
+		if (!(await writeDocumentBytes(document, destination))) {
+			return;
+		}
+		if (session === undefined) {
+			document.moveTo(destination);
+			return;
+		}
+		await this.moveDocumentIdentity(document, session, destination);
+		this.postDirty(session);
+	}
+
+	/** Moves the tab, watcher, index registration and subsequent saves to `destination`. */
+	private async moveDocumentIdentity(
+		document: EcucDocument,
+		session: EditorSession,
+		destination: vscode.Uri
+	): Promise<void> {
+		document.moveTo(destination);
+		const oldKey = session.key;
+		const newKey = destination.toString();
+		if (oldKey === newKey) {
+			return;
+		}
+		const selection = this.selections.get(oldKey);
+		const pending = this.pending.get(oldKey);
+		const external = this.externalChecks.get(oldKey);
+		this.sessions.delete(oldKey);
+		this.panels.delete(oldKey);
+		this.selections.delete(oldKey);
+		this.pending.delete(oldKey);
+		this.externalChecks.delete(oldKey);
+		session.key = newKey;
+		this.sessions.set(newKey, session);
+		this.panels.set(newKey, session.panel);
+		moveEntry(this.selections, oldKey, newKey, selection);
+		moveEntry(this.pending, oldKey, newKey, pending);
+		moveEntry(this.externalChecks, oldKey, newKey, external);
+		session.rebind();
+		await this.reloadEngineDocument(session);
+		this.updateTitle(session);
+	}
+
+	public async revertCustomDocument(document: EcucDocument, token: vscode.CancellationToken): Promise<void> {
+		if (token.isCancellationRequested) {
+			return;
+		}
+		const disk = await readDiskDocument(document.uri);
+		if (disk === undefined) {
+			return;
+		}
+		document.restore(disk.text, disk.encoding, disk.sizeBytes);
+		const session = this.sessions.get(document.uri.toString());
+		if (session !== undefined) {
+			await this.finishRevert(session);
+		}
+	}
+
+	private async flushSession(session: EditorSession | undefined): Promise<void> {
+		if (session !== undefined) {
+			await this.flushBeforeSave(session);
+		}
+	}
+
+	private async finishRevert(session: EditorSession): Promise<void> {
+		await this.reloadEngineDocument(session);
+		if (session.engineDocId === undefined) {
+			session.rescan();
+		}
+		this.postDirty(session);
+	}
+
+	public async backupCustomDocument(
+		document: EcucDocument,
+		context: vscode.CustomDocumentBackupContext,
+		token: vscode.CancellationToken
+	): Promise<vscode.CustomDocumentBackup> {
+		await writeEcucBackup(document, context.destination, token);
+		return {
+			id: context.destination.toString(),
+			delete: () => {
+				void vscode.workspace.fs.delete(context.destination).then(undefined, () => undefined);
+			},
+		};
+	}
+
+	public resolveCustomEditor(
+		document: EcucDocument,
 		panel: vscode.WebviewPanel,
 		_token: vscode.CancellationToken
 	): void {
 		const key = document.uri.toString();
 		this.panels.set(key, panel);
 
-		const reason = gateReason(document.getText(), document.uri.fsPath);
+		const text = document.text;
+		const reason = gateReason(text, document.uri.fsPath);
 		if (reason) {
 			// Explain, then hand the file back to the text editor. Nothing is rendered:
 			// `webview.html` is never set, so there is no empty shell to flash.
@@ -301,11 +413,17 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			return;
 		}
 
+		this.startEditor(document, panel);
+	}
+
+	/** Start the normal editor path for an accepted document. */
+	private startEditor(document: EcucDocument, panel: vscode.WebviewPanel): void {
+		const key = document.uri.toString();
 		const disposables: vscode.Disposable[] = [];
 		this.resumeSelection(key);
 		const bootStart = Date.now();
 		const bootName = path.basename(document.uri.fsPath);
-		let model = scanEcucValues(document.getText());
+		let model = scanEcucValues(document.text);
 		this.log(`[boot] ${bootName} scan ${Date.now() - bootStart}ms`);
 
 		panel.webview.options = {
@@ -319,15 +437,15 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		let bootSession: EditorSession | undefined;
 		const boot = this.createBoot(document, panel, () => bootSession);
 
-		// The single refresh path: any change to this document — an undo, an external
-		// edit, or the sibling child's write — re-scans and pushes row data, so no range
-		// on screen can outlive the text it points at. The same push serves a settings
+		// The single refresh path: an accepted buffer change — an edit, undo/redo, a
+		// structural action or a replace — re-scans and pushes row data, so no range on
+		// screen can outlive the text it points at. The same push serves a settings
 		// change, which re-renders the model that is already scanned.
 		// The engine answers edits without touching the TypeScript model, so the model
 		// goes stale until something needs it. `push` and `model()` re-scan first.
 		const state = { stale: false };
 		const rescanModel = (): void => {
-			model = scanEcucValues(document.getText());
+			model = scanEcucValues(document.text);
 			state.stale = false;
 		};
 		const push = (): void => {
@@ -346,7 +464,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 						header: documentHeader(model),
 						settings: monacoSettings(),
 						revision,
-						dirty: document.isDirty
+						dirty: document.dirty
 					},
 				});
 			};
@@ -396,48 +514,29 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			rescan: () => {
 				rescanModel();
 				push();
-			}
+			},
+			rebind: () => undefined
 		};
 
 		bootSession = session;
+		this.sessions.set(key, session);
+		this.log(`[document] ${document.contentId}`);
+		const bindings: vscode.Disposable[] = [];
+		const bind = (): void => {
+			for (const disposable of bindings.splice(0)) {
+				disposable.dispose();
+			}
+			bindings.push(document.onDidDispose(() => this.forget(session.key)));
+			const trackedIndex = this.definitionSource?.registerOpenDocument?.(document.uri, () => document.text);
+			if (trackedIndex !== undefined) {
+				bindings.push(trackedIndex);
+			}
+			bindings.push(this.watchDocument(document, session));
+		};
+		bind();
+		session.rebind = bind;
+		disposables.push(new vscode.Disposable(() => bindings.splice(0).forEach((disposable) => disposable.dispose())));
 		this.updateTitle(session);
-
-		disposables.push(
-			vscode.workspace.onDidChangeTextDocument((event) => {
-				if (event.document.uri.toString() !== key) {
-					return;
-				}
-				if (session.engineDocId !== undefined && event.contentChanges.length > 0) {
-					void this.applyEngineChange(session, event.contentChanges);
-					return;
-				}
-				session.rescan();
-			})
-		);
-
-		disposables.push(
-			vscode.workspace.onDidSaveTextDocument((saved) => {
-				if (saved.uri.toString() !== key) {
-					return;
-				}
-				this.postDirty(session);
-			})
-		);
-
-		disposables.push(
-			vscode.workspace.onWillSaveTextDocument((event) => {
-				if (event.document.uri.toString() !== key) {
-					return;
-				}
-				event.waitUntil(
-					this.flushBeforeSave(session).then(() => {
-						if (session.indexStable) {
-							this.noteStableSave?.(session.document.uri);
-						}
-					})
-				);
-			})
-		);
 
 		disposables.push(
 			vscode.window.onDidChangeActiveColorTheme(() => {
@@ -496,6 +595,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	/** Releases everything this provider keeps for a document. */
 	private forget(key: string): void {
 		this.panels.delete(key);
+		this.sessions.delete(key);
 		this.selections.delete(key);
 		this.pending.delete(key);
 	}
@@ -513,7 +613,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		this.updateTitle(session);
 		void session.panel.webview.postMessage({
 			type: 'dirty',
-			dirty: session.document.isDirty,
+			dirty: session.document.dirty,
 			revision: session.document.version
 		});
 	}
@@ -529,6 +629,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	/** Ask the page for its final pending values, then let the queued writes finish. */
 	private async flushBeforeSave(session: EditorSession): Promise<void> {
 		if (!session.ready) {
+			await session.editChain;
 			return;
 		}
 		const requestId = (session.flushSequence += 1);
@@ -563,13 +664,107 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		}
 	}
 
-	/** Save the real TextDocument after the page's accepted edits have drained. */
+	/** Saves the buffer after the page's accepted edits have drained. */
 	private async saveDocument(session: EditorSession): Promise<void> {
-		await session.editChain;
-		if (session.document.isDirty) {
-			await session.document.save();
+		await this.saveCustomDocument(session.document, new vscode.CancellationTokenSource().token);
+	}
+
+	/** Watches the backing file while the panel is open. */
+	private watchDocument(document: EcucDocument, session: EditorSession): vscode.Disposable {
+		const check = (): void => {
+			void this.handleExternalChange(document, session);
+		};
+		if (document.uri.scheme !== 'file') {
+			return new vscode.Disposable(() => undefined);
+		}
+		if (vscode.workspace.getWorkspaceFolder(document.uri) !== undefined) {
+			const watcher = vscode.workspace.createFileSystemWatcher(
+				new vscode.RelativePattern(
+					vscode.Uri.file(path.dirname(document.uri.fsPath)),
+					path.basename(document.uri.fsPath)
+				)
+			);
+			return vscode.Disposable.from(watcher, watcher.onDidChange(check), watcher.onDidCreate(check));
+		}
+		// A file opened outside every workspace folder is not covered by VS Code's
+		// workspace watcher; poll it with Node instead.
+		const listener = (current: fs.Stats, previous: fs.Stats): void => {
+			if (current.mtimeMs !== previous.mtimeMs || current.size !== previous.size) {
+				check();
+			}
+		};
+		fs.watchFile(document.uri.fsPath, { interval: 500 }, listener);
+		return new vscode.Disposable(() => fs.unwatchFile(document.uri.fsPath, listener));
+	}
+
+	/**
+	 * A write from outside the editor. A clean buffer adopts the new bytes; a dirty one
+	 * asks before discarding the local draft. Our own save can trigger the watcher too,
+	 * so equal text is ignored.
+	 */
+	private async handleExternalChange(document: EcucDocument, session: EditorSession): Promise<void> {
+		const key = document.uri.toString();
+		const previous = this.externalChecks.get(key) ?? Promise.resolve();
+		// Every watcher event gets its own check, in order, so a second write while a
+		// prompt is open is not dropped and the latest disk state wins.
+		const next = previous
+			.catch(() => undefined)
+			.then(() => this.checkExternalChange(document, session))
+			.catch(() => undefined);
+		this.externalChecks.set(key, next);
+		try {
+			await next;
+		} finally {
+			if (this.externalChecks.get(key) === next) {
+				this.externalChecks.delete(key);
+			}
+		}
+	}
+
+	private async checkExternalChange(document: EcucDocument, session: EditorSession): Promise<void> {
+		const disk = await readDiskDocument(document.uri);
+		if (disk === undefined || disk.text === document.text) {
+			return;
+		}
+		if (!document.dirty) {
+			await this.adoptExternalText(document, session, disk);
+			return;
+		}
+		await this.resolveExternalConflict(document, session);
+	}
+
+	private async adoptExternalText(
+		document: EcucDocument,
+		session: EditorSession,
+		disk: { text: string; encoding: DetectedEncoding; sizeBytes: number }
+	): Promise<void> {
+		document.restore(disk.text, disk.encoding, disk.sizeBytes);
+		await this.reloadEngineDocument(session);
+		if (session.engineDocId === undefined) {
+			session.rescan();
 		}
 		this.postDirty(session);
+	}
+
+	private async resolveExternalConflict(document: EcucDocument, session: EditorSession): Promise<void> {
+		const name = path.basename(document.uri.fsPath);
+		const choice = await vscode.window.showWarningMessage(
+			`"${name}" changed on disk. Reloading discards your unsaved changes.`,
+			{ modal: true },
+			'Reload from Disk',
+			'Keep My Changes'
+		);
+		if (choice !== 'Reload from Disk') {
+			return;
+		}
+		// VS Code owns the dirty flag and the undo stack, so ask it to revert the editor
+		// rather than silently replacing the buffer underneath it.
+		const version = document.version;
+		session.panel.reveal(session.panel.viewColumn);
+		await vscode.commands.executeCommand('workbench.action.files.revert');
+		if (document.version === version) {
+			await this.revertCustomDocument(document, new vscode.CancellationTokenSource().token);
+		}
 	}
 
 	/** Consumes a pending selection for a panel that just opened, or restores the last one. */
@@ -669,7 +864,9 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			return true;
 		}
 		if (message.type === 'replace') {
-			void this.handleReplace(message, session);
+			session.editChain = session.editChain
+				.then(() => this.handleReplace(message, session))
+				.catch(() => undefined);
 			return true;
 		}
 		return false;
@@ -776,28 +973,26 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		});
 	}
 
-	/** Applies every plan in one WorkspaceEdit; ranges are UTF-16 into the current text. */
+	/** Applies every plan to the buffer as one change; ranges are UTF-16 offsets. */
 	private async applyReplacePlans(
 		session: EditorSession,
 		result: ReplaceResult
 	): Promise<{ ok: true } | { ok: false; reason: string }> {
-		const edit = new vscode.WorkspaceEdit();
-		const plans = [...result.plans].sort((left, right) => right.record.range.start - left.record.range.start);
-		for (const plan of plans) {
-			const range = new vscode.Range(
-				session.document.positionAt(plan.record.range.start),
-				session.document.positionAt(plan.record.range.end)
-			);
-			edit.replace(session.document.uri, range, plan.record.newText);
-		}
-		if (!(await vscode.workspace.applyEdit(edit))) {
-			return { ok: false, reason: 'VS Code refused the replace' };
+		const edits = result.plans.map((plan) => ({
+			start: plan.record.range.start,
+			end: plan.record.range.end,
+			text: plan.record.newText
+		}));
+		try {
+			await this.applyBufferEdits(session, edits);
+		} catch {
+			return { ok: false, reason: 'the replace spans moved before they could be applied' };
 		}
 		return { ok: true };
 	}
 
 	private createBoot(
-		document: vscode.TextDocument,
+		document: EcucDocument,
 		panel: vscode.WebviewPanel,
 		session: () => EditorSession | undefined
 	): BootPhases {
@@ -812,7 +1007,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	}
 
 	private warnBoot(
-		document: vscode.TextDocument,
+		document: EcucDocument,
 		panel: vscode.WebviewPanel,
 		phase: 'script' | 'ready',
 		getSession: () => EditorSession | undefined
@@ -828,7 +1023,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 
 	private handleBootChoice(
 		choice: string | undefined,
-		document: vscode.TextDocument,
+		document: EcucDocument,
 		panel: vscode.WebviewPanel,
 		getSession: () => EditorSession | undefined
 	): void {
@@ -840,7 +1035,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	}
 
 	private reloadBoot(
-		document: vscode.TextDocument,
+		document: EcucDocument,
 		panel: vscode.WebviewPanel,
 		getSession: () => EditorSession | undefined
 	): void {
@@ -963,14 +1158,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		}
 		session.editChain = session.editChain
 			.then(async () => {
-				const outcome = await this.editField(
-					session.document,
-					session.panel,
-					nodeId,
-					field,
-					message.value,
-					session
-				);
+				const outcome = await this.editField(session, nodeId, field, message.value);
 				await session.panel.webview.postMessage(editResultMessage(session, editId, outcome));
 				this.postDirty(session);
 			})
@@ -987,9 +1175,13 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		session: EditorSession
 	): void {
 		if (message.type === 'delete') {
-			void this.deleteRow(session.document, session.panel, nodeId);
+			session.editChain = session.editChain
+				.then(() => this.deleteRow(session, nodeId))
+				.catch(() => undefined);
 		} else if (message.type === 'duplicate') {
-			void this.duplicateRow(session.document, session.panel, nodeId);
+			session.editChain = session.editChain
+				.then(() => this.duplicateRow(session, nodeId))
+				.catch(() => undefined);
 		} else if (message.type === 'select') {
 			// A click in the tree is view state the host must know too: the re-scan
 			// payload carries the selection, so without this a document change would
@@ -1029,7 +1221,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	 * beside the tree rather than beside whatever happens to be "active".
 	 */
 	private async revealNode(
-		document: vscode.TextDocument,
+		document: EcucDocument,
 		entry: NodeEntry,
 		panel: vscode.WebviewPanel
 	): Promise<void> {
@@ -1037,7 +1229,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	}
 
 	private async followReference(
-		document: vscode.TextDocument,
+		document: EcucDocument,
 		model: ReturnType<typeof scanEcucValues>,
 		entry: NodeEntry,
 		panel: vscode.WebviewPanel
@@ -1057,7 +1249,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 
 	/** The workspace resolution for one target, when the host supplies an index. */
 	private async resolveWorkspaceTarget(
-		document: vscode.TextDocument,
+		document: EcucDocument,
 		raw: string,
 		targetDest: string | undefined
 	): Promise<ElementResolution | undefined> {
@@ -1067,7 +1259,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 
 	/** True when the workspace resolution owns the outcome, including a refusal notice. */
 	private async followInWorkspace(
-		document: vscode.TextDocument,
+		document: EcucDocument,
 		model: ReturnType<typeof scanEcucValues>,
 		raw: string,
 		workspace: ElementResolution | undefined,
@@ -1095,15 +1287,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		if (resolution.copies.length <= 1) {
 			return resolution.element;
 		}
-		const items: Array<vscode.QuickPickItem & { copy: IndexElement }> = [];
-		for (const copy of resolution.copies) {
-			const uri = vscode.Uri.parse(copy.file);
-			const copyDocument = await vscode.workspace.openTextDocument(uri);
-			items.push({
-				label: `${path.basename(uri.fsPath)}:${copyDocument.positionAt(copy.range.start).line + 1}`,
-				copy,
-			});
-		}
+		const items = await workspaceTargetItems(resolution.copies);
 		const picked = await vscode.window.showQuickPick(items, {
 			placeHolder: `Copies of "${raw}"`,
 		});
@@ -1112,7 +1296,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 
 	/** True when the target was selected in this panel or opened in another editor. */
 	private async revealWorkspaceTarget(
-		document: vscode.TextDocument,
+		document: EcucDocument,
 		model: ReturnType<typeof scanEcucValues>,
 		target: IndexElement,
 		panel: vscode.WebviewPanel
@@ -1133,7 +1317,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 
 	/** The pre-index behaviour: resolve the reference inside this model. */
 	private async followSameFile(
-		document: vscode.TextDocument,
+		document: EcucDocument,
 		model: ReturnType<typeof scanEcucValues>,
 		reference: ReferenceNode,
 		panel: vscode.WebviewPanel
@@ -1159,26 +1343,60 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	}
 
 	/**
-	 * Opens a resolved target. An ECUC-Values target opens in this custom editor
-	 * at the row; any other ARXML target opens in the text editor at its range.
+	 * Opens a resolved target. An ECUC-Values target opens in this custom editor at
+	 * the row; any other ARXML target opens in the text editor at its range.
 	 */
 	private async openElement(element: IndexElement, panel: vscode.WebviewPanel): Promise<void> {
-		const uri = vscode.Uri.parse(element.file);
-		const targetDocument = await vscode.workspace.openTextDocument(uri);
-		if (isEcucValues(targetDocument.getText(), uri.fsPath)) {
-			const targetModel = scanEcucValues(targetDocument.getText());
-			const targetId = nodeIdForRange(buildNodeIndex(targetModel), element.range);
-			if (targetId !== undefined) {
-				await this.selectNode(uri, targetId);
-				return;
-			}
+		await this.revealRangeInTarget(vscode.Uri.parse(element.file), element.range, panel);
+	}
+
+	/**
+	 * Reveals an offset range from outside the editor (e.g. the diff panel). ECUC
+	 * targets open in the custom editor at the node; other targets use the text editor.
+	 */
+	public async revealRange(uri: vscode.Uri, range: { start: number; end: number }): Promise<void> {
+		await this.revealRangeInTarget(uri, range);
+	}
+
+	/**
+	 * Handles a reveal from the text-editor helpers: select the node when the custom
+	 * editor is already open, or when the target is too large for a TextDocument.
+	 */
+	public async revealOpenOrLarge(uri: vscode.Uri, range: { start: number; end: number }): Promise<boolean> {
+		const disk = await readDiskDocument(uri);
+		if (disk === undefined || disk.sizeBytes <= TEXT_DOCUMENT_SYNC_LIMIT_BYTES) {
+			return false;
 		}
-		await revealRangeInTextEditor(targetDocument, element.range, { viewColumn: panel.viewColumn });
+		if (!isEcucValues(disk.text, uri.fsPath)) {
+			return false;
+		}
+		await this.revealRange(uri, range);
+		return true;
+	}
+
+	/**
+	 * Reveals an offset range without requiring a `TextDocument`. ECUC bytes are read
+	 * with `workspace.fs`, so a target above the 50 MB text-document limit still opens
+	 * in the custom editor at its node.
+	 */
+	private async revealRangeInTarget(
+		uri: vscode.Uri,
+		range: { start: number; end: number },
+		panel?: vscode.WebviewPanel
+	): Promise<void> {
+		const text = await readTextIfReadable(uri);
+		const targetId = text === undefined ? undefined : ecucNodeId(text, uri, range);
+		if (targetId !== undefined) {
+			await this.selectNode(uri, targetId);
+			return;
+		}
+		const targetDocument = await vscode.workspace.openTextDocument(uri);
+		await revealRangeInTextEditor(targetDocument, range, { viewColumn: panel?.viewColumn });
 	}
 
 	/** Lists every indexed reference that resolves to the selected module/container. */
 	private async findReferences(
-		document: vscode.TextDocument,
+		document: EcucDocument,
 		entry: NodeEntry | undefined,
 		panel: vscode.WebviewPanel
 	): Promise<void> {
@@ -1196,7 +1414,11 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		if (picked === undefined) {
 			return;
 		}
-		await revealRangeInTextEditor(picked.document, picked.reference.range, { viewColumn: panel.viewColumn });
+		await this.revealRangeInTarget(
+			vscode.Uri.parse(picked.reference.file),
+			picked.reference.range,
+			panel
+		);
 	}
 
 	/** The entry when it can carry references; otherwise the Details notice was posted. */
@@ -1227,11 +1449,10 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			await this.postStructureNotice(panel, `No references found for "${label}".`);
 			return undefined;
 		}
-		const documents = new Map<string, vscode.TextDocument>();
+		const texts = new Map<string, string>();
 		const items: Array<vscode.QuickPickItem & { reference: IndexReference }> = [];
 		for (const reference of references) {
-			const targetDocument = await referenceDocument(documents, reference.file);
-			items.push(referenceItem(targetDocument, reference));
+			items.push(referenceItem(reference, await textForLabel(texts, reference.file)));
 		}
 		const picked = await vscode.window.showQuickPick(items, {
 			placeHolder: `References to "${label}"`,
@@ -1241,40 +1462,34 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		if (picked === undefined) {
 			return undefined;
 		}
-		return pickedReference(documents, picked);
+		return { reference: picked.reference };
 	}
 
 	/**
 	 * Delete one container/parameter after a modal confirmation. The plan is built
 	 * against the current bytes; a refusal never writes and reports in Details.
 	 */
-	private async deleteRow(
-		document: vscode.TextDocument,
-		panel: vscode.WebviewPanel,
-		nodeId: string
-	): Promise<void> {
-		const text = document.getText();
+	private async deleteRow(session: EditorSession, nodeId: string): Promise<void> {
+		const text = session.document.text;
 		const plan = planDelete(scanEcucValues(text), text, nodeId);
 		if (!plan.ok) {
-			await this.postStructureNotice(panel, plan.reason);
+			await this.postStructureNotice(session.panel, plan.reason);
 			return;
 		}
 		if (!(await confirmDelete(plan))) {
 			return;
 		}
-		await this.applyStructure(document, plan.record, panel);
+		await this.applyStructure(session, plan.record);
 	}
 
 	/** Applies a structural record and reports a refusal in Details. */
-	private async applyStructure(
-		document: vscode.TextDocument,
-		record: StructureEditRecord,
-		panel: vscode.WebviewPanel
-	): Promise<void> {
-		const applied = await applyStructureEdit(document, record);
-		if (!applied.ok) {
-			await this.postStructureNotice(panel, applied.reason);
+	private async applyStructure(session: EditorSession, record: StructureEditRecord): Promise<void> {
+		const plan = planStructureEdit(session.document.text, record);
+		if (!plan.ok) {
+			await this.postStructureNotice(session.panel, plan.reason);
+			return;
 		}
+		await this.applyBufferEdits(session, [plan.edit]);
 	}
 
 	/**
@@ -1282,27 +1497,23 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	 * asks for a unique short name first; a parameter keeps its DEFINITION-REF, which
 	 * is the AUTOSAR multi-instance shape.
 	 */
-	private async duplicateRow(
-		document: vscode.TextDocument,
-		panel: vscode.WebviewPanel,
-		nodeId: string
-	): Promise<void> {
-		const initialText = document.getText();
+	private async duplicateRow(session: EditorSession, nodeId: string): Promise<void> {
+		const initialText = session.document.text;
 		const initial = planDuplicate(scanEcucValues(initialText), initialText, nodeId);
 		if (!initial.ok) {
-			await this.postStructureNotice(panel, initial.reason);
+			await this.postStructureNotice(session.panel, initial.reason);
 			return;
 		}
-		const name = await this.duplicateNameFor(document, nodeId, initial.record.duplicateName);
+		const name = await this.duplicateNameFor(session.document, nodeId, initial.record.duplicateName);
 		if (name === null) {
 			return;
 		}
-		await this.confirmDuplicate(document, panel, nodeId, name);
+		await this.confirmDuplicate(session, nodeId, name);
 	}
 
 	/** The chosen duplicate name, `undefined` for a parameter, or `null` when cancelled. */
 	private async duplicateNameFor(
-		document: vscode.TextDocument,
+		document: EcucDocument,
 		nodeId: string,
 		suggested: string | undefined
 	): Promise<string | null | undefined> {
@@ -1312,28 +1523,27 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		const chosen = await vscode.window.showInputBox({
 			prompt: 'New short name for the duplicate',
 			value: suggested,
-			validateInput: (value) => duplicateNameRefusal(scanEcucValues(document.getText()), nodeId, value),
+			validateInput: (value) => duplicateNameRefusal(scanEcucValues(document.text), nodeId, value),
 		});
 		return chosen === undefined ? null : chosen.trim();
 	}
 
 	/** Re-plans against the current bytes, confirms the modal, then writes. */
 	private async confirmDuplicate(
-		document: vscode.TextDocument,
-		panel: vscode.WebviewPanel,
+		session: EditorSession,
 		nodeId: string,
 		name: string | undefined
 	): Promise<void> {
-		const text = document.getText();
+		const text = session.document.text;
 		const plan = planDuplicate(scanEcucValues(text), text, nodeId, name);
 		if (!plan.ok) {
-			await this.postStructureNotice(panel, plan.reason);
+			await this.postStructureNotice(session.panel, plan.reason);
 			return;
 		}
 		if (!(await confirmDuplicateWrite(plan.label, name))) {
 			return;
 		}
-		await this.applyStructure(document, plan.record, panel);
+		await this.applyStructure(session, plan.record);
 	}
 
 	private async postStructureNotice(panel: vscode.WebviewPanel, message: string): Promise<void> {
@@ -1346,33 +1556,29 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 	}
 
 	/**
-	 * The write path: validate against a fresh scan, refuse
-	 * with a `notice` and no mutation, or apply exactly one `WorkspaceEdit`. A refusal
-	 * carries `inline: true`: the details panel shows it beside the field, and the page
-	 * keeps it out of the toolbar notice unless that panel is hidden.
+	 * The write path: validate against a fresh scan, refuse with a `notice` and no
+	 * mutation, or apply exactly one edit to the buffer. A refusal carries
+	 * `inline: true`: the details panel shows it beside the field, and the page keeps
+	 * it out of the toolbar notice unless that panel is hidden.
 	 *
 	 * A container rename changes the path-based id the panel is selected by, so the
-	 * predicted id is stored **before** the write: the `onDidChangeTextDocument` push that
-	 * follows then already carries the surviving id. A refusal restores the previous
-	 * selection entry, so a refused edit cannot move the selection on its own.
+	 * predicted id is stored **before** the write: the row push that follows then
+	 * already carries the surviving id. A refusal restores the previous selection
+	 * entry, so a refused edit cannot move the selection on its own.
 	 *
-	 * The refresh after a successful write is the existing `onDidChangeTextDocument`
-	 * subscription — it re-scans and pushes the tree. Pushing here as well would be a
-	 * second update path for one change, which `rescan.test.ts` counts against the
-	 * platform's own events.
+	 * The refresh after a successful write is `afterBufferChange`: one engine patch or
+	 * one full re-scan, never both for a single change.
 	 */
 	private async editField(
-		document: vscode.TextDocument,
-		panel: vscode.WebviewPanel,
+		session: EditorSession,
 		nodeId: string,
 		field: EditField,
-		value: string,
-		session?: EditorSession
+		value: string
 	): Promise<EditOutcome> {
 		if (this.canUseEngine(session)) {
 			return this.editFieldThroughEngine(session, session.engineDocId, nodeId, field, value);
 		}
-		return this.editFieldLegacy(document, panel, nodeId, field, value);
+		return this.editFieldLegacy(session, nodeId, field, value);
 	}
 
 	private canUseEngine(
@@ -1381,37 +1587,37 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		return session !== undefined && session.engineDocId !== undefined && this.engine !== undefined;
 	}
 
-	/** The TypeScript write path: plan against a fresh scan, then one `WorkspaceEdit`. */
+	/** The TypeScript write path: plan against a fresh scan, then apply to the buffer. */
 	private async editFieldLegacy(
-		document: vscode.TextDocument,
-		panel: vscode.WebviewPanel,
+		session: EditorSession,
 		nodeId: string,
 		field: EditField,
 		value: string
 	): Promise<EditOutcome> {
-		const key = document.uri.toString();
-		const text = document.getText();
-		const model = scanEcucValues(text);
-		const plan = planFieldEdit(model, text, nodeId, field, value);
+		const text = session.document.text;
+		const plan = planFieldEdit(scanEcucValues(text), text, nodeId, field, value);
 		if (!plan.ok) {
-			await postInlineNotice(panel, plan.reason);
+			await postInlineNotice(session.panel, plan.reason);
 			return { ok: false, reason: plan.reason };
 		}
-		const previous = this.selections.get(key);
-		this.rememberPredictedId(key, nodeId, plan.nextNodeId);
-		const applied = await applyEdit(document, plan.record);
-		if (!applied.ok) {
-			this.restoreSelection(key, previous);
-			await postInlineNotice(panel, applied.reason);
-			return { ok: false, reason: applied.reason };
+		const resolved = resolveEdit(text, plan.record);
+		if (!resolved.ok) {
+			return this.refusePlannedEdit(session, resolved.reason);
 		}
-		return { ok: true, nextNodeId: changedNodeId(nodeId, plan.nextNodeId) };
+		return this.applyRange(
+			session,
+			nodeId,
+			resolved.range,
+			plan.record.oldText,
+			resolved.newText,
+			plan.nextNodeId
+		);
 	}
 
 	/**
 	 * The engine plans against the retained model, so the host neither re-scans to find
 	 * the region nor re-scans to apply it: the plan carries the span and the bytes it
-	 * expects, which the host verifies before writing one `WorkspaceEdit`.
+	 * expects, which the host verifies before applying to the buffer.
 	 */
 	private async editFieldThroughEngine(
 		session: EditorSession,
@@ -1447,7 +1653,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		}
 	}
 
-	/** Verifies the planned bytes and writes them as one `WorkspaceEdit`. */
+	/** Verifies the planned bytes and applies them to the buffer in one change. */
 	private async applyPlannedEdit(
 		session: EditorSession,
 		nodeId: string,
@@ -1457,22 +1663,37 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		if (record === undefined) {
 			return { ok: false, reason: 'the edit was refused' };
 		}
-		const range = new vscode.Range(
-			session.document.positionAt(record.range.start),
-			session.document.positionAt(record.range.end)
+		return this.applyRange(
+			session,
+			nodeId,
+			record.range,
+			record.oldText,
+			record.newText,
+			plan.nextNodeId
 		);
-		if (session.document.getText(range) !== record.oldText) {
+	}
+
+	/** One verified span into the buffer, with the selection rolled back on failure. */
+	private async applyRange(
+		session: EditorSession,
+		nodeId: string,
+		range: { start: number; end: number },
+		oldText: string,
+		newText: string,
+		nextNodeId: string | undefined
+	): Promise<EditOutcome> {
+		if (session.document.slice(range.start, range.end) !== oldText) {
 			return this.refusePlannedEdit(session, 'the file changed since the value was read; try again');
 		}
 		const previous = this.selections.get(session.key);
-		this.rememberPredictedId(session.key, nodeId, plan.nextNodeId);
-		const edit = new vscode.WorkspaceEdit();
-		edit.replace(session.document.uri, range, record.newText);
-		if (!(await vscode.workspace.applyEdit(edit))) {
+		this.rememberPredictedId(session.key, nodeId, nextNodeId);
+		try {
+			await this.applyBufferEdits(session, [{ start: range.start, end: range.end, text: newText }]);
+		} catch {
 			this.restoreSelection(session.key, previous);
-			return this.refusePlannedEdit(session, 'VS Code refused the edit');
+			return this.refusePlannedEdit(session, 'the edit span moved before it could be applied');
 		}
-		return { ok: true, nextNodeId: changedNodeId(nodeId, plan.nextNodeId) };
+		return { ok: true, nextNodeId: changedNodeId(nodeId, nextNodeId) };
 	}
 
 	private async refusePlannedEdit(session: EditorSession, reason: string): Promise<EditOutcome> {
@@ -1487,7 +1708,7 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		version: number,
 		options: EngineRowOptions
 	): Promise<void> {
-		const docId = await engine.openDocument(session.document.uri.toString(), () => session.document.getText(), options);
+		const docId = await engine.openDocument(session.document.uri.toString(), () => session.document.text, options);
 		// The text moved while the engine was parsing: its baseline is stale, so the
 		// TypeScript path stays in charge for this panel.
 		if (session.document.version !== version) {
@@ -1585,10 +1806,55 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 		await this.announceReopened(session);
 	}
 
-	/** One text change through the engine: a one-row patch, or the full re-scan fallback. */
-	private async applyEngineChange(
+	/**
+	 * Applies one accepted edit to the buffer and publishes it as a VS Code edit
+	 * event, so the platform's undo stack (and the native dirty dot) see the change.
+	 */
+	private async applyBufferEdits(
 		session: EditorSession,
-		changes: readonly vscode.TextDocumentContentChangeEvent[]
+		edits: readonly EcucTextEdit[]
+	): Promise<void> {
+		const backward = session.document.applyEdits(edits);
+		if (backward.length === 0) {
+			return;
+		}
+		const group: EditGroup = { forward: edits, backward, version: session.document.version };
+		this.changeEmitter.fire({
+			document: session.document,
+			undo: () => this.undoGroup(session, group),
+			redo: () => this.redoGroup(session, group)
+		});
+		await this.afterBufferChange(session, edits);
+	}
+
+	/** VS Code's undo callback: refuse a group from before a restore/reload. */
+	private undoGroup(session: EditorSession, group: EditGroup): Promise<void> {
+		if (session.document.version !== group.version) {
+			return Promise.resolve();
+		}
+		session.document.applyEdits(group.backward);
+		group.undoneVersion = session.document.version;
+		return this.afterBufferChange(session, group.backward);
+	}
+
+	/** VS Code's redo callback: only the immediately undone group is valid. */
+	private redoGroup(session: EditorSession, group: EditGroup): Promise<void> {
+		if (session.document.version !== group.undoneVersion) {
+			return Promise.resolve();
+		}
+		session.document.applyEdits(group.forward);
+		group.version = session.document.version;
+		group.undoneVersion = undefined;
+		return this.afterBufferChange(session, group.forward);
+	}
+
+	/**
+	 * One accepted buffer change: the engine or full re-scan, then the dirty flag.
+	 * The edit event is fired by the caller; undo/redo callbacks must not fire again.
+	 */
+	private async afterBufferChange(
+		session: EditorSession,
+		changes: readonly EcucTextEdit[]
 	): Promise<void> {
 		const patch = await this.patchFor(session, changes);
 		session.indexStable = isParameterValuePatch(patch);
@@ -1601,17 +1867,16 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			type: 'documentPatch',
 			patch,
 			revision: session.document.version,
-			dirty: session.document.isDirty
+			dirty: session.document.dirty
 		});
-		// An undo, a revert or another panel's write arrives here as well, so the
-		// `•` has to follow this change even though no `editResult` follows it.
+		// An undo or revert arrives here too, so the `•` follows this change.
 		this.updateTitle(session);
 	}
 
-	/** The engine's row patch for one text change, or `undefined` when it cannot answer. */
+	/** The engine's row patch for one buffer change, or `undefined` when it cannot answer. */
 	private async patchFor(
 		session: EditorSession,
-		changes: readonly vscode.TextDocumentContentChangeEvent[]
+		changes: readonly EcucTextEdit[]
 	): Promise<EngineRowPatch | undefined> {
 		const engine = this.engine;
 		const docId = session.engineDocId;
@@ -1619,18 +1884,25 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			return undefined;
 		}
 		try {
-			return await engine.updateDocument(
-				docId,
-				changes.map((change) => ({
-					start: session.document.offsetAt(change.range.start),
-					end: session.document.offsetAt(change.range.end),
-					text: change.text
-				}))
-			);
+			return await engine.updateDocument(docId, changes);
 		} catch {
 			this.noteEngineQuarantine(session);
 			return undefined;
 		}
+	}
+
+	/** Closes and re-opens the engine document after a revert replaced the buffer. */
+	private async reloadEngineDocument(session: EditorSession): Promise<void> {
+		const engine = this.engine;
+		if (engine === undefined) {
+			return;
+		}
+		if (session.engineDocId !== undefined) {
+			await engine.closeDocument(session.engineDocId);
+			session.engineDocId = undefined;
+		}
+		session.quarantined = false;
+		await this.openEngineDocument(session);
 	}
 
 	/** Stores the post-write id a rename predicts, so the panel stays on the node. */
@@ -1647,6 +1919,52 @@ export class EcucEditorProvider implements vscode.CustomTextEditorProvider {
 			this.selections.set(key, previous);
 		}
 	}
+}
+
+function moveEntry<K, V>(map: Map<K, V>, oldKey: K, newKey: K, value: V | undefined): void {
+	if (value !== undefined) {
+		map.set(newKey, value);
+	}
+}
+
+async function readTextIfReadable(uri: vscode.Uri): Promise<string | undefined> {
+	const disk = await readDiskDocument(uri);
+	return disk?.text;
+}
+
+function ecucNodeId(text: string, uri: vscode.Uri, range: { start: number; end: number }): string | undefined {
+	if (!isEcucValues(text, uri.fsPath)) {
+		return undefined;
+	}
+	return nodeIdForRange(buildNodeIndex(scanEcucValues(text)), range);
+}
+
+async function readDiskDocument(
+	uri: vscode.Uri
+): Promise<{ text: string; encoding: DetectedEncoding; sizeBytes: number } | undefined> {
+	try {
+		const bytes = await vscode.workspace.fs.readFile(uri);
+		const encoding = detectEcucEncoding(bytes);
+		return { text: decodeEcucBytes(bytes, encoding), encoding, sizeBytes: bytes.length };
+	} catch {
+		return undefined;
+	}
+}
+
+async function writeDocumentBytes(document: EcucDocument, destination: vscode.Uri): Promise<boolean> {
+	const bytes = document.encode();
+	if (bytes === undefined) {
+		void vscode.window.showWarningMessage(
+			`Cannot encode "${path.basename(document.uri.fsPath)}" as ${document.encoding.label}.`
+		);
+		return false;
+	}
+	const version = document.version;
+	await vscode.workspace.fs.writeFile(destination, bytes);
+	if (document.version === version) {
+		document.markSaved(bytes.length);
+	}
+	return true;
 }
 
 function describeError(error: unknown): string {
@@ -1758,7 +2076,7 @@ function isReferenceTarget(entry: NodeEntry | undefined): entry is NodeEntry & {
 }
 
 /** The index element shape a row contributes to `referencesFor`. */
-function indexedTarget(document: vscode.TextDocument, entry: NodeEntry & { path: string }): IndexElement {
+function indexedTarget(document: { uri: vscode.Uri }, entry: NodeEntry & { path: string }): IndexElement {
 	return {
 		kind: entry.kind === 'module' ? 'module' : 'container',
 		path: entry.path,
@@ -1767,44 +2085,55 @@ function indexedTarget(document: vscode.TextDocument, entry: NodeEntry & { path:
 	};
 }
 
-/** The already-opened document for a URI, or a fresh open cached for the next reference. */
-async function referenceDocument(
-	documents: Map<string, vscode.TextDocument>,
-	file: string
-): Promise<vscode.TextDocument> {
-	const known = documents.get(file);
+async function workspaceTargetItems(
+	copies: readonly IndexElement[]
+): Promise<Array<vscode.QuickPickItem & { copy: IndexElement }>> {
+	const items: Array<vscode.QuickPickItem & { copy: IndexElement }> = [];
+	const texts = new Map<string, string>();
+	for (const copy of copies) {
+		items.push({
+			label: copyLabel(copy.file, copy.range.start, await textForLabel(texts, copy.file)),
+			copy,
+		});
+	}
+	return items;
+}
+
+function copyLabel(file: string, offset: number, text: string | undefined): string {
+	const name = path.basename(vscode.Uri.parse(file).fsPath);
+	if (text === undefined) {
+		return `${name} (large file)`;
+	}
+	return `${name}:${new LineIndex(text).positionAt(offset).line + 1}`;
+}
+
+/** The target text for a reference line label; a read failure still lists the file. */
+async function textForLabel(texts: Map<string, string>, file: string): Promise<string | undefined> {
+	const known = texts.get(file);
 	if (known !== undefined) {
 		return known;
 	}
-	const opened = await vscode.workspace.openTextDocument(vscode.Uri.parse(file));
-	documents.set(file, opened);
-	return opened;
+	try {
+		const bytes = await vscode.workspace.fs.readFile(vscode.Uri.parse(file));
+		const text = decodeEcucBytes(bytes);
+		texts.set(file, text);
+		return text;
+	} catch {
+		return undefined;
+	}
 }
 
 /** One quick-pick item for a cross-file reference. */
 function referenceItem(
-	targetDocument: vscode.TextDocument,
-	reference: IndexReference
+	reference: IndexReference,
+	text: string | undefined
 ): vscode.QuickPickItem & { reference: IndexReference } {
-	const line = targetDocument.positionAt(reference.range.start).line + 1;
 	return {
-		label: `${path.basename(targetDocument.uri.fsPath)}:${line}`,
+		label: copyLabel(reference.file, reference.range.start, text),
 		description: reference.definitionRef ?? reference.targetRawPath ?? '',
 		detail: reference.sourcePath,
 		reference,
 	};
-}
-
-/** The picked item plus its already-opened document. */
-function pickedReference(
-	documents: Map<string, vscode.TextDocument>,
-	picked: vscode.QuickPickItem & { reference: IndexReference }
-): PickedReference | undefined {
-	const targetDocument = documents.get(picked.reference.file);
-	if (targetDocument === undefined) {
-		return undefined;
-	}
-	return { document: targetDocument, reference: picked.reference };
 }
 
 /** A follow refusal in the user's terms; never exposes an internal enum. */

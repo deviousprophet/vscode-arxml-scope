@@ -8,7 +8,8 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
-import { EcucEditorProvider, DefinitionSource } from '../../host/ecucEditorProvider';
+import { EcucCustomEditorProvider, type DefinitionSource } from '../../host/ecucCustomEditorProvider';
+import { openEditor } from './customEditorHarness';
 import { sleep } from './testUtils';
 
 interface PushedDocument {
@@ -63,15 +64,14 @@ suite('provider definitions (extension)', () => {
 				return { dispose: () => undefined };
 			},
 		};
-		const provider = new EcucEditorProvider(undefined, undefined, source);
+		const provider = new EcucCustomEditorProvider(undefined, undefined, source);
 		const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-scope-def-')), 'values.arxml');
 		fs.writeFileSync(
 			file,
 			`<AUTOSAR><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS><ECUC-MODULE-CONFIGURATION-VALUES><SHORT-NAME>M</SHORT-NAME><CONTAINERS><ECUC-CONTAINER-VALUE><SHORT-NAME>C</SHORT-NAME><PARAMETER-VALUES><ECUC-NUMERICAL-PARAM-VALUE><DEFINITION-REF DEST="ECUC-INTEGER-PARAM-DEF">/P/M/C/TimeoutSeconds</DEFINITION-REF><VALUE>42</VALUE></ECUC-NUMERICAL-PARAM-VALUE></PARAMETER-VALUES></ECUC-CONTAINER-VALUE></CONTAINERS></ECUC-MODULE-CONFIGURATION-VALUES></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>`
 		);
-		const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
 		const stub = stubPanel();
-		provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
+		await openEditor(provider, vscode.Uri.file(file), stub.panel);
 		stub.send({ type: 'ready' });
 		await sleep(50);
 

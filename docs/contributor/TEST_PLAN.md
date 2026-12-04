@@ -112,7 +112,7 @@ invalid, undo, CRLF, raw `>`, attribute `>`, stale region, engine fast path.
 | ID | Case | Expected |
 |---|---|---|
 | EDIT-01 | same value edited twice in a row | second edit plans against shifted ranges and succeeds |
-| EDIT-02 | edit at the very start/end of the file | offsets clamp, one WorkspaceEdit, no corruption |
+| EDIT-02 | edit at the very start/end of the file | offsets clamp, one buffer change, no corruption |
 | EDIT-03 | value containing `&`, `<`, `>`, quotes | written escaped once; row shows decoded text |
 | EDIT-04 | value changed by an external editor between plan and write | refused, no partial write |
 | EDIT-05 | engine fast path vs the host's TypeScript panel path for the same edit | identical bytes and identical row; there is no core fallback |
@@ -219,7 +219,7 @@ rebuild race, reverse map invalidation, replay after an engine restart.
 | INDEX-03 | same file saved twice within the debounce | one reindex |
 | INDEX-04 | index disabled then enabled mid-build | no stale generation served |
 | INDEX-05 | reference map after 50 edits to one target file | equals a fresh build |
-| INDEX-06 | file larger than `maxFileSizeMB` | skipped and reported, not partially indexed |
+| INDEX-06 | file larger than `maxFileSizeMB` | background discovery skips and reports it; an explicitly opened editor buffer indexes |
 
 ## VALID — validation
 
@@ -338,18 +338,17 @@ Covered: scan/rows/diff/index/validation/rename/edit-latency.
 | PERF-04 | benchmark on a missing engine | reports `skipped`, exit 0 |
 | PERF-05 | 26 MiB pair: `diffBenchmark` | engine and host numbers recorded; engine stays within 2x the host builder |
 | PERF-06 | 26 MiB copy: `diff.patch` | payload under 1% of the document; latency recorded (411 ms today, gate 50 ms) |
-| PERF-07 | 20 MiB capacity boundary | exactly `MAX_ECUC_DOCUMENT_BYTES` accepted, one byte over refused with the text-editor fallback (`activation` gate test) |
 | PERF-08 | 25.9 MiB per side: `ecucLargeFile` | records `rssMiB`/`heapUsedMiB`; today 492 MiB RSS and 73,884 rows per side in plain Node |
-| PERF-09 | extension-host capacity probe | opt-in `ARXML_SCOPE_CAPACITY=1 ... --fgrep CAPACITY-MEASURE`; about 260 MiB baseline → 540 MiB RSS (280 MiB growth) for the 25.9 MiB pair |
+| PERF-09 | real provider and engine open at 20/50 MiB, plus synthetic 100/200 MiB | opt-in `ARXML_SCOPE_CAPACITY=1 ARXML_SCOPE_CAPACITY_MIB=<n> ... --fgrep CAPACITY-MEASURE`; prints rows, first paint, row-settle time, one edit round trip, host RSS and engine memory |
 
-The host capacity cap is 20 MiB of source per document (`MAX_ECUC_DOCUMENT_BYTES`).
-`npm run benchmark ecucLargeFile` measures a 25.9 MiB-per-side pair at 492 MiB RSS
-in plain Node (56 MiB baseline) after two scans, two row builds and one diff. The
-opt-in extension-host probe starts around 260 MiB and peaks at 540 MiB for the same
-pair, a 280 MiB growth. At 20 MiB per side that growth projects to about 476 MiB,
-under the 512 MiB host budget and matching the 20 MiB documents the edit and merge
-benchmarks already target. Above the cap the ECUC editor and diff refuse with a
-warning; the file stays in the text editor.
+The ECUC editor has no size warning or cap; the diff keeps its own per-side
+`diffDecisionFor` warning and always accepts `Open Anyway`.
+`npm run benchmark ecucLargeFile` still measures the 25.9 MiB-per-side core path
+at 492 MiB RSS in plain Node (56 MiB baseline). The opt-in extension-host
+`CAPACITY-MEASURE` probe measures the real provider with the real engine at the
+configured size; record its line in `docs/contributor/BENCHMARKS.md`. Indexing
+keeps `arxmlScope.index.maxFileSizeMB` and validation keeps its own settings;
+neither is affected by the open warning.
 
 ## X — cross-cutting
 
@@ -398,7 +397,7 @@ warning; the file stays in the text editor.
 13. Ancestor synthesis has no end-to-end panel regression: `synthesizeInto` is a closure
     inside `DiffPanel.open`. MERGE-06 builds the wrap and insertion by hand, so the
     sibling-anchor bug would not have been caught there; the fix is covered by review only.
-14. A copy's one-`WorkspaceEdit`/undo path and MERGE-15's engine patch are not exercised in
+14. A copy's one-buffer-change/undo path and MERGE-15's engine patch are not exercised in
     `vscode-test` (no webview message bridge); the planner and page cover the span and the
     message shape.
 15. The fuzz corpus (gap 4), `cancel` (ENG-01) and ENG-07 have no follow-up task: the

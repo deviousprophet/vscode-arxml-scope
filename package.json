@@ -33,11 +33,6 @@
         "category": "ARXML Scope"
       },
       {
-        "command": "vscode-arxml-scope.revealInEcucEditor",
-        "title": "Reveal in ECUC Editor",
-        "category": "ARXML Scope"
-      },
-      {
         "command": "vscode-arxml-scope.selectAsFirst",
         "title": "Select as First File to Compare",
         "category": "ARXML Scope"
@@ -92,7 +87,7 @@
             "filenamePattern": "*.arxml"
           }
         ],
-        "priority": "option"
+        "priority": "default"
       }
     ],
     "submenus": [
@@ -120,32 +115,27 @@
         {
           "command": "vscode-arxml-scope.openEcucEditor",
           "when": "resourceExtname == .arxml",
-          "group": "navigation"
-        },
-        {
-          "command": "vscode-arxml-scope.revealInEcucEditor",
-          "when": "resourceExtname == .arxml && activeCustomEditorId != 'vscode-arxml-scope.ecucEditor' && editorTextFocus",
-          "group": "navigation"
+          "group": "1_open@1"
         },
         {
           "command": "vscode-arxml-scope.selectAsFirst",
           "when": "resourceExtname == .arxml && !listMultiSelection && explorerViewletFocus",
-          "group": "navigation"
+          "group": "2_compare@1"
         },
         {
           "command": "vscode-arxml-scope.compareToStaged",
           "when": "resourceExtname == .arxml && !listMultiSelection && explorerViewletFocus && arxmlScope.hasCompareSelection",
-          "group": "navigation"
+          "group": "2_compare@1"
         },
         {
           "command": "vscode-arxml-scope.compareSelected",
           "when": "resourceExtname == .arxml && listDoubleSelection && explorerViewletFocus",
-          "group": "navigation"
+          "group": "2_compare@1"
         },
         {
           "command": "vscode-arxml-scope.compareWithRevision",
           "when": "resourceExtname == .arxml && !listMultiSelection",
-          "group": "navigation"
+          "group": "2_compare@1"
         }
       ]
     },

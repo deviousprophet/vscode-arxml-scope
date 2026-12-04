@@ -10,7 +10,6 @@ import * as vscode from 'vscode';
 
 import { scanEcucValues } from '../../core/ecuc/scanner';
 import {
-	applyStructureEdit,
 	defaultDuplicateName,
 	duplicateNameRefusal,
 	lineSpan,
@@ -21,6 +20,7 @@ import {
 import { buildNodeIndex } from '../../core/ecuc/nodeId';
 import type { NodeEntry } from '../../core/ecuc/nodeId';
 import { fixtureText } from '../core/modelTestUtils';
+import { openDocument, type EditorDocument } from './customEditorHarness';
 
 const FIXTURE = 'editor/render.arxml';
 
@@ -52,13 +52,11 @@ function idFor(kind: 'module' | 'container' | 'parameter' | 'reference', label: 
 	return entry.id;
 }
 
-async function copyDocument(text: string): Promise<vscode.TextDocument> {
+async function copyDocument(text: string): Promise<EditorDocument> {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-structure-'));
 	const file = path.join(dir, 'copy.arxml');
 	fs.writeFileSync(file, text, 'utf8');
-	const document = await vscode.workspace.openTextDocument(file);
-	await vscode.window.showTextDocument(document, { preview: true });
-	return document;
+	return openDocument(vscode.Uri.file(file));
 }
 
 suite('structural row actions', () => {
@@ -136,13 +134,13 @@ suite('structural row actions', () => {
 		const plan = planDelete(model, original, idFor('parameter', 'IniValue'));
 		assert.ok(plan.ok);
 		const document = await copyDocument(original);
-		const applied = await applyStructureEdit(document, plan.record);
+		const applied = document.applyPlan(plan.record);
 		assert.ok(applied.ok, applied.ok ? '' : applied.reason);
 		assert.ok(!document.getText().includes('IniValue</DEFINITION-REF>'), 'the element is gone');
 		assert.ok(document.getText().includes('Title</DEFINITION-REF>'), 'the next sibling is untouched');
 
-		await vscode.commands.executeCommand('undo');
-		assert.strictEqual(document.getText(), original, 'one undo restores the exact bytes');
+		document.undoPlan(applied.inverse);
+		assert.strictEqual(document.getText(), original, 'one inverse restores the exact bytes');
 	});
 
 	test('apply duplicates a container with the chosen name and its subtree', async () => {
@@ -151,7 +149,7 @@ suite('structural row actions', () => {
 		const plan = planDuplicate(model, original, idFor('container', 'ContB'), 'ContB_Copy');
 		assert.ok(plan.ok);
 		const document = await copyDocument(original);
-		const applied = await applyStructureEdit(document, plan.record);
+		const applied = document.applyPlan(plan.record);
 		assert.ok(applied.ok, applied.ok ? '' : applied.reason);
 		const text = document.getText();
 		assert.strictEqual((text.match(/>ContB_Copy<\/SHORT-NAME>/g) ?? []).length, 1);
@@ -167,7 +165,7 @@ suite('structural row actions', () => {
 		const plan = planDelete(model, original, idFor('parameter', 'IniValue'));
 		assert.ok(plan.ok);
 		const document = await copyDocument(original.replace('<VALUE>63</VALUE>', '<VALUE>64</VALUE>'));
-		const moved = await applyStructureEdit(document, plan.record);
+		const moved = document.applyPlan(plan.record);
 		assert.strictEqual(moved.ok, false, 'the plan cannot delete bytes the user did not see');
 		assert.ok(document.getText().includes('<VALUE>64</VALUE>'), 'the document is unchanged');
 	});
@@ -216,7 +214,7 @@ suite('plan coverage: STRUCT', () => {
 		const plan = planDelete(model, original, refOnly);
 		assert.ok(plan.ok);
 		const document = await copyDocument(original);
-		const applied = await applyStructureEdit(document, plan.record);
+		const applied = document.applyPlan(plan.record);
 		assert.ok(applied.ok, applied.ok ? '' : applied.reason);
 		assert.ok(!/\n\s*\n\s*<ECUC-CONTAINER-VALUE><SHORT-NAME>Tail/.test(document.getText()), 'no blank line remains');
 	});
@@ -238,7 +236,7 @@ suite('plan coverage: STRUCT', () => {
 		const plan = planDuplicate(model, original, buildNodeIndex(model).idOf(model.modules[0].containers[0])!, 'Line_Copy');
 		assert.ok(plan.ok, plan.ok ? '' : plan.reason);
 		const document = await copyDocument(original);
-		const applied = await applyStructureEdit(document, plan.record);
+		const applied = document.applyPlan(plan.record);
 		assert.ok(applied.ok, applied.ok ? '' : applied.reason);
 		const text = document.getText();
 		const copyAt = text.indexOf('>Line_Copy</SHORT-NAME>');

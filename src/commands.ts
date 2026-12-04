@@ -8,15 +8,16 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { scanEcucValues } from './core/ecuc/scanner';
+import { DEFAULT_ENCODING, decodeEcucBytes, detectEcucEncoding } from './host/ecucDocument';
 import { ReferenceNode } from './core/ecuc/model';
 import { exportDiffJson, exportDiffMarkdown } from './core/diff/diffExport';
 import type { DiffDocument } from './core/diff/diffModel';
 import { folderPairCounts, pairFolderEntries } from './core/diff/folderCompare';
 import type { FolderPair, FolderSideEntry } from './core/diff/folderCompare';
-import { EcucEditorProvider, VIEW_TYPE, gateReason } from './host/ecucEditorProvider';
+import { VIEW_TYPE, gateReason } from './host/ecucCustomEditorProvider';
 import { buildNodeIndex } from './core/ecuc/nodeId';
 import type { NodeEntry } from './core/ecuc/nodeId';
-import { followReference, innermostNodeIdAt, revealRangeInTextEditor } from './host/navigation';
+import { followReference, revealRangeInTextEditor } from './host/navigation';
 import { CompareSelectionStore, fileName, firstFileProblem } from './host/compareSelection';
 import { DiffPanel } from './host/diffPanel';
 import type { CoreEngine } from './host/engine/coreEngine';
@@ -34,7 +35,6 @@ import { IndexService } from './host/indexService';
 
 export function registerCommands(
 	context: vscode.ExtensionContext,
-	provider: EcucEditorProvider,
 	compare: CompareSelectionStore,
 	indexService: IndexService,
 	engine: CoreEngine
@@ -45,9 +45,6 @@ export function registerCommands(
 		vscode.commands.registerCommand('vscode-arxml-scope.cycleCrossFileRules', () => cycleCrossFileRules()),
 		vscode.commands.registerCommand('vscode-arxml-scope.revealInSource', (uri?: vscode.Uri, nodeId?: string, follow?: boolean) =>
 			revealInSource(uri, nodeId, follow)
-		),
-		vscode.commands.registerCommand('vscode-arxml-scope.revealInEcucEditor', (uri?: vscode.Uri) =>
-			revealInEcucEditor(provider, uri)
 		),
 		vscode.commands.registerCommand('vscode-arxml-scope.selectAsFirst', (uri?: vscode.Uri) =>
 			selectAsFirst(compare, uri)
@@ -75,16 +72,11 @@ async function cycleCrossFileRules(): Promise<void> {
 	await config.update('crossFileRules', next, vscode.ConfigurationTarget.Workspace);
 }
 
-/** Explicit activation (parent D14): gated, then opened with the custom editor. */async function openEcucEditor(uri?: vscode.Uri): Promise<void> {
+/** Explicit activation: the custom editor owns the gate, warning and document. */
+async function openEcucEditor(uri?: vscode.Uri): Promise<void> {
 	const target = uri ?? vscode.window.activeTextEditor?.document.uri;
 	if (!target) {
 		void vscode.window.showInformationMessage('Open an .arxml file first.');
-		return;
-	}
-	const document = await vscode.workspace.openTextDocument(target);
-	const reason = gateReason(document.getText(), target.fsPath);
-	if (reason) {
-		await refuseToTextEditor(document, reason);
 		return;
 	}
 	await vscode.commands.executeCommand('vscode.openWith', target, VIEW_TYPE);
@@ -94,11 +86,6 @@ async function cycleCrossFileRules(): Promise<void> {
  * A gated file still opens, in the text editor. The warning states the reason
  * and the outcome, so the command never leaves the user with nothing on screen.
  */
-async function refuseToTextEditor(document: vscode.TextDocument, reason: string): Promise<void> {
-	void vscode.window.showWarningMessage(`${reason} Opened in the text editor instead.`);
-	await vscode.window.showTextDocument(document, { preview: true });
-}
-
 /**
  * Editor → source. `follow` resolves a reference's
  * target instead of revealing the reference itself; it is the webview's `follow`
@@ -152,59 +139,6 @@ async function revealFollowTarget(
 	return revealRangeInTextEditor(document, result.range);
 }
 
-/**
- * Source → editor. The cursor offset is mapped to the innermost node and
- * the custom editor is opened at it. Returns the node id, so the mapping is observable.
- */
-async function revealInEcucEditor(provider: EcucEditorProvider, uri?: vscode.Uri): Promise<string | undefined> {
-	const editor = vscode.window.activeTextEditor;
-	const target = targetUri(uri);
-	if (!target) {
-		void vscode.window.showInformationMessage('Place the cursor in an .arxml file first.');
-		return undefined;
-	}
-	const document = await gatedDocumentAt(target);
-	if (document === undefined) {
-		return undefined;
-	}
-	return revealNodeAtCursor(provider, editor, document, target);
-}
-
-/** The opened document, or `undefined` with the gate's warning already shown. */
-async function gatedDocumentAt(target: vscode.Uri): Promise<vscode.TextDocument | undefined> {
-	const document = await vscode.workspace.openTextDocument(target);
-	const reason = gateReason(document.getText(), target.fsPath);
-	if (reason === undefined) {
-		return document;
-	}
-	await refuseToTextEditor(document, reason);
-	return undefined;
-}
-
-async function revealNodeAtCursor(
-	provider: EcucEditorProvider,
-	editor: vscode.TextEditor | undefined,
-	document: vscode.TextDocument,
-	target: vscode.Uri
-): Promise<string | undefined> {
-	const offset = cursorOffset(editor, document, target);
-	const nodeId = innermostNodeIdAt(buildNodeIndex(scanEcucValues(document.getText())), offset);
-	if (!nodeId) {
-		void vscode.window.showInformationMessage('No ECUC node at the cursor.');
-		return undefined;
-	}
-	await provider.selectNode(target, nodeId);
-	return nodeId;
-}
-
-/** The active editor's cursor when it shows `target`, otherwise the document start. */
-function cursorOffset(editor: vscode.TextEditor | undefined, document: vscode.TextDocument, target: vscode.Uri): number {
-	if (editor === undefined || editor.document.uri.toString() !== target.toString()) {
-		return 0;
-	}
-	return document.offsetAt(editor.selection.active);
-}
-
 /** Validates and stashes the clicked file as the left side of the next compare. */
 async function selectAsFirst(compare: CompareSelectionStore, uri?: vscode.Uri): Promise<void> {
 	const target = targetUri(uri);
@@ -212,17 +146,18 @@ async function selectAsFirst(compare: CompareSelectionStore, uri?: vscode.Uri): 
 		void vscode.window.showInformationMessage('Select an .arxml file first.');
 		return;
 	}
-	const document = await openForCompare(target);
-	if (document === undefined) {
+	const text = await readForCompare(target);
+	if (text === undefined) {
 		return;
 	}
-	stashFirstFile(compare, target, document);
+	stashFirstFile(compare, target, text);
 }
 
-/** Opens the file for comparison, or warns with the read error. */
-async function openForCompare(target: vscode.Uri): Promise<vscode.TextDocument | undefined> {
+/** Reads a file for the first-file gate without creating a TextDocument. */
+async function readForCompare(target: vscode.Uri): Promise<string | undefined> {
 	try {
-		return await vscode.workspace.openTextDocument(target);
+		const bytes = await vscode.workspace.fs.readFile(target);
+		return decodeEcucBytes(bytes, detectEcucEncoding(bytes) ?? DEFAULT_ENCODING);
 	} catch (error) {
 		void vscode.window.showWarningMessage(
 			`Cannot read "${fileName(target)}" for comparison: ${errorMessage(error)}`
@@ -235,12 +170,8 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-function stashFirstFile(
-	compare: CompareSelectionStore,
-	target: vscode.Uri,
-	document: vscode.TextDocument
-): void {
-	const reason = gateReason(document.getText(), target.fsPath);
+function stashFirstFile(compare: CompareSelectionStore, target: vscode.Uri, text: string): void {
+	const reason = gateReason(text, target.fsPath);
 	if (reason) {
 		void vscode.window.showWarningMessage(reason);
 		return;

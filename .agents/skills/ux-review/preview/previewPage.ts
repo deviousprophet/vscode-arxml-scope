@@ -18,7 +18,7 @@ import type { PreviewStateFields } from './previewStateFields';
 
 interface PreviewPayload extends PreviewStateFields {
 	state: string;
-	page: 'diff' | 'editor';
+	page: 'diff' | 'editor' | 'notice';
 	message: unknown;
 	/** Rows the state pretends a merge copy left unsaved. */
 	copied?: { diff: CopyDirtyRows; editor: string[] };
@@ -291,26 +291,15 @@ async function applySelect(): Promise<void> {
 
 function publishAudit(): void {
 	const audit = previewAudit(
-		{
-			name: payload.state,
-			page: payload.page,
-			merge: payload.merge,
-			swap: payload.swap,
-			wide: payload.wide,
-			pan: payload.pan,
-			select: payload.select,
-			sash: payload.sash,
-			foldLabel: payload.foldLabel,
-			collapseAll: payload.collapseAll,
-			detailsEdit: payload.detailsEdit,
-			detailsSave: payload.detailsSave,
-			detailsUndo: payload.detailsUndo,
-			detailsRedo: payload.detailsRedo,
-			detailsRename: payload.detailsRename,
-			deleteEdit: payload.deleteEdit
-		},
-		swapBefore
-	);
+				{
+					name: payload.state,
+					page: payload.page,
+					width: window.innerWidth,
+					height: window.innerHeight
+				},
+				document,
+				payload
+			);
 	const node = document.createElement('script');
 	node.type = 'application/json';
 	node.id = 'preview-audit';
@@ -1320,7 +1309,10 @@ function revealLine(line: number): void {
 	editor.revealLineInCenter(Math.min(line, count));
 }
 
-function pageRoot(page: 'diff' | 'editor'): string {
+function pageRoot(page: 'diff' | 'editor' | 'notice'): string {
+	if (page === 'notice') {
+		return '#large-file-heading';
+	}
 	return page === 'diff' ? '.monaco-diff-editor' : '#tree .monaco-editor';
 }
 
@@ -1729,6 +1721,12 @@ async function probeSashAfterSwap(): Promise<void> {
 async function run(): Promise<void> {
 	window.postMessage(payload.message, '*');
 	await until(() => document.querySelector(pageRoot(payload.page)) !== null);
+	if (payload.page === 'notice') {
+		await until(() => (document.getElementById('large-file-name')?.textContent ?? '').length > 0);
+		document.body.dataset.previewReady = 'true';
+		publishAudit();
+		return;
+	}
 	if (payload.page === 'diff') {
 		await waitForDiffRender();
 	}

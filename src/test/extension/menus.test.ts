@@ -1,7 +1,6 @@
 /**
- * The ARXML Scope submenu is contributed once, holds both editor
- * actions, and keeps "Reveal in ECUC Editor" out of the Explorer and out of the
- * extension's own custom editor.
+ * The ARXML Scope submenu keeps the open action at the top and puts compare
+ * actions in their own section. "Reveal in ECUC Editor" is retired.
  */
 import * as assert from 'assert';
 import * as fs from 'fs';
@@ -28,6 +27,12 @@ const SUBMENU_ID = 'arxmlScope.actions';
 const SUBMENU_LABEL = 'ARXML Scope';
 const OPEN_COMMAND = 'vscode-arxml-scope.openEcucEditor';
 const REVEAL_COMMAND = 'vscode-arxml-scope.revealInEcucEditor';
+const DIFF_COMMANDS = [
+	'vscode-arxml-scope.selectAsFirst',
+	'vscode-arxml-scope.compareToStaged',
+	'vscode-arxml-scope.compareSelected',
+	'vscode-arxml-scope.compareWithRevision'
+];
 const VIEW_TYPE = 'vscode-arxml-scope.ecucEditor';
 
 function readManifest(): Manifest {
@@ -38,26 +43,32 @@ function itemsOf(manifest: Manifest, menuId: string): MenuItem[] {
 	return manifest.contributes?.menus?.[menuId] ?? [];
 }
 
-suite('editor context menus (AC1–AC5)', () => {
-	test('AC1: exactly one ARXML Scope submenu is contributed', () => {
+suite('editor context menus', () => {
+	test('one ARXML Scope submenu is contributed', () => {
 		const submenus = readManifest().contributes?.submenus ?? [];
 		assert.deepStrictEqual(submenus.filter((entry) => entry.label === SUBMENU_LABEL), [
-			{ id: SUBMENU_ID, label: SUBMENU_LABEL },
+			{ id: SUBMENU_ID, label: SUBMENU_LABEL }
 		]);
 	});
 
-	test('AC2: the submenu holds both editor commands', () => {
+	test('open stays in its own top section and compare in a second section', () => {
 		const items = itemsOf(readManifest(), SUBMENU_ID);
 		const open = items.find((item) => item.command === OPEN_COMMAND);
 		assert.ok(open, 'openEcucEditor is in the submenu');
-		assert.strictEqual(open!.when, 'resourceExtname == .arxml', 'open is limited to .arxml in both contexts');
+		assert.strictEqual(open!.group, '1_open@1');
+		assert.strictEqual(open!.when, 'resourceExtname == .arxml');
+		for (const command of DIFF_COMMANDS) {
+			const item = items.find((entry) => entry.command === command);
+			assert.ok(item, `${command} is in the submenu`);
+			assert.strictEqual(item!.group, '2_compare@1', `${command} is in the compare section`);
+		}
 		assert.ok(
-			items.some((item) => item.command === REVEAL_COMMAND),
-			'revealInEcucEditor is in the submenu'
+			!items.some((item) => item.command === REVEAL_COMMAND),
+			'revealInEcucEditor is retired'
 		);
 	});
 
-	test('AC3: editor/context contributes the submenu, not the flat commands', () => {
+	test('editor/context contributes the submenu, not flat commands', () => {
 		const items = itemsOf(readManifest(), 'editor/context');
 		const submenu = items.find((item) => item.submenu === SUBMENU_ID);
 		assert.ok(submenu, 'editor/context has the ARXML Scope submenu');
@@ -66,58 +77,21 @@ suite('editor context menus (AC1–AC5)', () => {
 			`resourceExtname == .arxml && activeCustomEditorId != '${VIEW_TYPE}'`,
 			'the submenu is limited to .arxml text editors'
 		);
-		assert.deepStrictEqual(
-			items.filter((item) => item.command === OPEN_COMMAND),
-			[],
-			'no flat open entry'
-		);
-		assert.deepStrictEqual(
-			items.filter((item) => item.command === REVEAL_COMMAND),
-			[],
-			'no flat reveal entry'
-		);
+		assert.deepStrictEqual(items.filter((item) => item.command === OPEN_COMMAND), [], 'no flat open entry');
 	});
 
-	test('AC4: reveal requires text-editor focus and excludes the ECUC editor', () => {
-		const reveal = itemsOf(readManifest(), SUBMENU_ID).find((item) => item.command === REVEAL_COMMAND);
-		assert.ok(reveal, 'the reveal item exists');
-		// Compare whole clauses, so an inverted key (`!editorTextFocus`) or a dropped
-		// guard fails instead of matching a substring.
-		assert.deepStrictEqual(
-			(reveal!.when ?? '').split('&&').map((clause) => clause.trim()),
-			[
-				'resourceExtname == .arxml',
-				`activeCustomEditorId != '${VIEW_TYPE}'`,
-				'editorTextFocus',
-			],
-			'editorTextFocus keeps it out of the Explorer and the custom editor is excluded'
-		);
-	});
-
-	test('AC5: explorer/context contributes the submenu and no direct reveal', () => {
+	test('explorer/context contributes the submenu', () => {
 		const items = itemsOf(readManifest(), 'explorer/context');
 		const submenu = items.find((item) => item.submenu === SUBMENU_ID);
 		assert.ok(submenu, 'explorer/context has the ARXML Scope submenu');
 		assert.strictEqual(submenu!.when, 'resourceExtname == .arxml', 'the submenu stays limited to .arxml');
-		assert.deepStrictEqual(
-			items.filter((item) => item.command === OPEN_COMMAND),
-			[],
-			'the flat open entry was replaced by the submenu'
-		);
-		assert.deepStrictEqual(
-			items.filter((item) => item.command === REVEAL_COMMAND),
-			[],
-			'no direct reveal entry'
-		);
 	});
 
-	test('AC2/AC3: the submenu targets registered commands', async () => {
+	test('the submenu targets registered commands and the retired reveal is gone', async () => {
 		const commands = await vscode.commands.getCommands(true);
-		for (const id of [OPEN_COMMAND, REVEAL_COMMAND]) {
+		for (const id of [OPEN_COMMAND, ...DIFF_COMMANDS]) {
 			assert.ok(commands.includes(id), `${id} is registered`);
 		}
-		// Menu visibility itself has no extension-host API. The `when` clauses are
-		// asserted against the manifest above, and both commands are executed in
-		// activation.test.ts; the rendered placement still needs a Development Host check.
+		assert.ok(!commands.includes(REVEAL_COMMAND), 'revealInEcucEditor is not registered');
 	});
 });

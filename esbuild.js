@@ -161,11 +161,11 @@ async function main() {
 		],
 	});
 
-	// Editor and diff webview pages: one ESM build with splitting so Monaco and
-	// the shared components live in common chunks instead of being copied into
-	// both page bundles. Each page stays an independent webview; the shared
-	// chunks are just files on disk. CSS is emitted as dist/<page>.css beside
-	// the entry and loaded through asWebviewUri.
+	// Editor, diff and large-file notice pages: one ESM build with splitting so
+	// Monaco and the shared components live in common chunks instead of being
+	// copied into both page bundles. Each page stays an independent webview; the
+	// shared chunks are just files on disk. CSS is emitted as dist/<page>.css
+	// beside the entry and loaded through asWebviewUri.
 	const ctxPages = await esbuild.context({
 		entryPoints: [
 			{ in: 'src/webview/editorMonaco.ts', out: 'editorViewer' },

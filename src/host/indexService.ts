@@ -22,7 +22,7 @@ import type {
 } from '../core/index/indexModel';
 import type { ElementResolution, IndexSubscription } from '../core/index/workspaceView';
 import { EngineWorkspace, type WorkspaceEngine } from './engine/engineWorkspace';
-import type { DefinitionSource } from './ecucEditorProvider';
+import type { DefinitionSource } from './ecucCustomEditorProvider';
 
 const DEBOUNCE_MS = 250;
 /** How long a save may claim its index projection is unchanged; the watcher fire is ~250 ms. */
@@ -184,6 +184,8 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	private readonly indexedFiles = new Map<string, IndexedFile>();
 	private readonly listeners = new Set<() => void>();
 	private readonly skipped = new Map<string, IndexSkipReason>();
+	/** Explicitly opened ECUC buffers; they win over disk and bypass the size cap. */
+	private readonly openDocuments = new Map<string, () => string>();
 	private readonly disposables: vscode.Disposable[] = [];
 	private readonly pending = new Map<string, ReturnType<typeof setTimeout>>();
 	private readonly guard = new RebuildGuard();
@@ -344,6 +346,25 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		return this.rebuildPromise;
 	}
 
+	/**
+	 * Tracks an explicitly opened ECUC buffer. While tracked, the buffer's text is
+	 * indexed even above `arxmlScope.index.maxFileSizeMB`; closing it returns the file
+	 * to the background discovery rules.
+	 */
+	registerOpenDocument(uri: vscode.Uri, text: () => string): vscode.Disposable {
+		const key = uri.toString();
+		this.openDocuments.set(key, text);
+		// Index immediately so cross-file features are usable as soon as the editor opens.
+		void this.reindexFile(uri).catch(() => undefined);
+		return new vscode.Disposable(() => {
+			if (this.openDocuments.get(key) !== text) {
+				return;
+			}
+			this.openDocuments.delete(key);
+			void this.reindexFile(uri).catch(() => undefined);
+		});
+	}
+
 	/** Reindexes exactly one file; used by the watcher and the rebuild drain. */
 	async reindexFile(uri: vscode.Uri, publish = true): Promise<void> {
 		const settings = indexSettings();
@@ -372,6 +393,13 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 
 	/** Reads one indexed file's text; an open document wins over the saved copy. */
 	private async readText(uri: vscode.Uri, maxBytes: number): Promise<string> {
+		const tracked = this.openDocuments.get(uri.toString());
+		if (tracked !== undefined) {
+			// An explicitly opened ECUC editor is not a background discovery hit: its
+			// buffer is indexed regardless of `maxFileSizeMB`.
+			await fs.stat(uri.fsPath);
+			return tracked();
+		}
 		const open = vscode.workspace.textDocuments.find((document) => document.uri.toString() === uri.toString());
 		if (open !== undefined) {
 			// A deleted file must not be resurrected from a lingering editor buffer.
@@ -581,7 +609,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		const texts: Array<{ uri: string; text: string }> = [];
 		for (const uri of uris) {
 			try {
-				texts.push({ uri: uri.toString(), text: await readSourceText(uri, maxBytes) });
+				texts.push({ uri: uri.toString(), text: await this.readText(uri, maxBytes) });
 			} catch (error) {
 				skipped.set(uri.toString(), skipReasonOf(error));
 			}

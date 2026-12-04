@@ -83,7 +83,7 @@ function bestId(entry: NodeEntry | undefined): string | undefined {
 	return entry === undefined ? undefined : entry.id;
 }
 
-export type FollowResult = { ok: true; range: Range } | { ok: false; reason: string };
+type FollowResult = { ok: true; range: Range } | { ok: false; reason: string };
 
 /**
  * The node a follow result points at: an exact range match first, then the
@@ -145,7 +145,7 @@ export function followReference(model: EcucDocumentModel, reference: ReferenceNo
  * opens it beside and moves focus there; `replace` is the old behaviour — swap this
  * tab for the text editor.
  */
-export type RevealMode = 'beside' | 'focus' | 'replace';
+type RevealMode = 'beside' | 'focus' | 'replace';
 
 /** The configured reveal mode. Read per reveal, so a change applies without a reload. */
 export function revealMode(): RevealMode {
@@ -155,7 +155,7 @@ export function revealMode(): RevealMode {
 	return configured === 'focus' || configured === 'replace' ? configured : 'beside';
 }
 
-export interface RevealOptions {
+interface RevealOptions {
 	/** The custom editor's own column, so the source opens beside *it*, not beside "active". */
 	viewColumn?: vscode.ViewColumn;
 	/** Overrides the setting; the tests use it to exercise every mode. */
@@ -167,6 +167,26 @@ function besideColumn(column: vscode.ViewColumn): vscode.ViewColumn {
 	return column > 0 ? ((column + 1) as vscode.ViewColumn) : vscode.ViewColumn.Beside;
 }
 
+/** A document the reveal helpers can read without requiring VS Code's text model. */
+type RevealSource = { uri: vscode.Uri; text: string } | { uri: vscode.Uri; getText(): string };
+
+type EcucRevealHandler = (uri: vscode.Uri, range: Range) => Promise<boolean>;
+
+let ecucRevealHandler: EcucRevealHandler | undefined;
+
+/** Lets the custom editor claim reveals it can show without a TextDocument. */
+export function setEcucRevealHandler(handler: EcucRevealHandler | undefined): void {
+	ecucRevealHandler = handler;
+}
+
+function sourceText(document: RevealSource): string {
+	return 'text' in document ? document.text : document.getText();
+}
+
+async function claimedByEcuc(uri: vscode.Uri, range: Range): Promise<boolean> {
+	return ecucRevealHandler === undefined ? false : ecucRevealHandler(uri, range);
+}
+
 /**
  * Shows `range` in the text editor for `document` without destroying the custom
  * editor's tab. Reuses a text editor already showing the file, so
@@ -174,11 +194,14 @@ function besideColumn(column: vscode.ViewColumn): vscode.ViewColumn {
  * (or beside the active group) as a preview with focus preserved.
  */
 export async function revealRangeInTextEditor(
-	document: vscode.TextDocument,
+	document: RevealSource,
 	range: Range,
 	options: RevealOptions = {}
 ): Promise<vscode.Range> {
-	const selection = toVscodeRange(new LineIndex(document.getText()), range);
+	const selection = toVscodeRange(new LineIndex(sourceText(document)), range);
+	if (await claimedByEcuc(document.uri, range)) {
+		return selection;
+	}
 	const mode = options.mode ?? revealMode();
 
 	if (mode === 'replace') {
@@ -192,7 +215,7 @@ export async function revealRangeInTextEditor(
 
 /** The old behaviour, kept for anyone who wants the tab swapped. */
 async function replaceWithTextEditor(
-	document: vscode.TextDocument,
+	document: RevealSource,
 	selection: vscode.Range
 ): Promise<vscode.Range> {
 	await vscode.commands.executeCommand('vscode.openWith', document.uri, 'default', { selection });
@@ -221,14 +244,14 @@ async function closeCustomEditorTab(uri: vscode.Uri): Promise<void> {
 
 function isEditorFor(
 	editor: vscode.TextEditor | undefined,
-	document: vscode.TextDocument
+	document: RevealSource
 ): editor is vscode.TextEditor {
 	return editor !== undefined && editor.document.uri.toString() === document.uri.toString();
 }
 
 /** Reuses a visible text editor for the file, else opens one beside. */
 async function textEditorBeside(
-	document: vscode.TextDocument,
+	document: RevealSource,
 	mode: RevealMode,
 	viewColumn: vscode.ViewColumn | undefined
 ): Promise<vscode.TextEditor> {
@@ -236,14 +259,18 @@ async function textEditorBeside(
 	if (existing !== undefined) {
 		return existing;
 	}
-	return vscode.window.showTextDocument(document, {
+	// Large ECUC targets are claimed by the custom editor before this point; a small
+	// source peek still opens as a text editor even though `.arxml` now defaults to
+	// the custom editor.
+	const textDocument = await vscode.workspace.openTextDocument(document.uri);
+	return vscode.window.showTextDocument(textDocument, {
 		viewColumn: targetColumn(viewColumn),
 		preserveFocus: mode === 'beside',
 		preview: true,
 	});
 }
 
-function findVisibleEditor(document: vscode.TextDocument): vscode.TextEditor | undefined {
+function findVisibleEditor(document: RevealSource): vscode.TextEditor | undefined {
 	return vscode.window.visibleTextEditors.find(
 		(editor) => editor.document.uri.toString() === document.uri.toString()
 	);

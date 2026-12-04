@@ -41,7 +41,7 @@ export interface MonacoSettings {
 }
 
 /** The row document the page installs: initial load and every re-scan. */
-export interface EditorDocumentPayload {
+interface EditorDocumentPayload {
 	rows: EcucRow[];
 	selectedId?: string;
 	header?: EditorDocumentHeader;

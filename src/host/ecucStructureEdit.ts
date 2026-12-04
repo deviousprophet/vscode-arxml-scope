@@ -6,16 +6,13 @@
  * writes exactly one `WorkspaceEdit`. Nothing is reformatted, so undo is the
  * platform's own single step.
  */
-import * as vscode from 'vscode';
 import { ContainerNode, EcucDocumentModel, ModuleNode, ParameterNode, Range, lastShortName } from '../core/ecuc/model';
 import { scanEcucValues } from '../core/ecuc/scanner';
 import { validateShortName } from '../core/ecuc/validate';
-import { LineIndex } from '../core/text/offsets';
 import { EcucNode, buildNodeIndex } from '../core/ecuc/nodeId';
-import { ApplyResult } from './ecucEdit';
 import { touchesCdata } from './editRange';
 
-export type StructureAction = 'delete' | 'duplicate';
+type StructureAction = 'delete' | 'duplicate';
 
 /** One action's bytes: the element the plan saw, plus the chosen duplicate name. */
 export interface StructureEditRecord {
@@ -27,7 +24,7 @@ export interface StructureEditRecord {
 	duplicateName?: string;
 }
 
-export interface StructurePlanOk {
+interface StructurePlanOk {
 	ok: true;
 	record: StructureEditRecord;
 	/** The node's short name or parameter name, for confirmation text. */
@@ -36,7 +33,7 @@ export interface StructurePlanOk {
 	descendants: number;
 }
 
-export type StructurePlan = StructurePlanOk | { ok: false; reason: string };
+type StructurePlan = StructurePlanOk | { ok: false; reason: string };
 
 type ParentNode = ModuleNode | ContainerNode;
 type StructureNode = ContainerNode | ParameterNode;
@@ -400,36 +397,40 @@ function duplicateNameFor(
 	return name ?? defaultDuplicateName(node.shortName, siblingNames(model, node));
 }
 
+/** One replacement the provider can apply to its own text buffer. */
+interface StructureEdit {
+	start: number;
+	end: number;
+	text: string;
+}
+
+type StructureEditPlan = { ok: true; edit: StructureEdit } | { ok: false; reason: string };
+
 /**
- * Applies one structural record as exactly one `WorkspaceEdit`, after re-scanning and
+ * Plans one structural record against the current text, after re-scanning and
  * checking the bytes the plan saw. A moved node or a now-taken duplicate name is a
  * refusal, never a write against text the user did not see.
  */
-export async function applyStructureEdit(
-	document: vscode.TextDocument,
-	record: StructureEditRecord
-): Promise<ApplyResult> {
-	const text = document.getText();
+export function planStructureEdit(text: string, record: StructureEditRecord): StructureEditPlan {
 	const model = scanEcucValues(text);
 	const node = structureNodeFor(model, record.nodeId);
 	if (!node) {
 		return { ok: false, reason: 'the node is no longer a container or parameter' };
 	}
 	if (record.action === 'delete') {
-		return applyStructureDelete(document, text, node, record);
+		return planStructureDelete(text, node, record);
 	}
 	if (record.action === 'duplicate') {
-		return applyStructureDuplicate(document, text, model, node, record);
+		return planStructureDuplicate(text, model, node, record);
 	}
 	return { ok: false, reason: 'the structural action is not recognised' };
 }
 
-async function applyStructureDelete(
-	document: vscode.TextDocument,
+function planStructureDelete(
 	text: string,
 	node: StructureNode,
 	record: StructureEditRecord
-): Promise<ApplyResult> {
+): StructureEditPlan {
 	if (!validRange(text, node.range)) {
 		return { ok: false, reason: 'the node no longer has a removable source range' };
 	}
@@ -440,16 +441,15 @@ async function applyStructureDelete(
 	if (text.slice(span.start, span.end) !== record.oldText) {
 		return { ok: false, reason: 'the file changed since the row was read; try again' };
 	}
-	return writeReplacement(document, span, '');
+	return { ok: true, edit: { start: span.start, end: span.end, text: '' } };
 }
 
-async function applyStructureDuplicate(
-	document: vscode.TextDocument,
+function planStructureDuplicate(
 	text: string,
 	model: EcucDocumentModel,
 	node: StructureNode,
 	record: StructureEditRecord
-): Promise<ApplyResult> {
+): StructureEditPlan {
 	const refusal = duplicateSourceRefusal(model, text, node, record);
 	if (refusal !== undefined) {
 		return { ok: false, reason: refusal };
@@ -458,7 +458,7 @@ async function applyStructureDuplicate(
 	if (insertion === undefined) {
 		return { ok: false, reason: 'the node no longer has the text a duplicate needs' };
 	}
-	return writeReplacement(document, { start: node.range.end, end: node.range.end }, insertion);
+	return { ok: true, edit: { start: node.range.end, end: node.range.end, text: insertion } };
 }
 
 function duplicateSourceRefusal(
@@ -488,20 +488,4 @@ function duplicateRecordRefusal(
 		return undefined;
 	}
 	return duplicateNameRefusal(model, record.nodeId, record.duplicateName ?? '');
-}
-
-async function writeReplacement(document: vscode.TextDocument, range: Range, newText: string): Promise<ApplyResult> {
-	const lineIndex = new LineIndex(document.getText());
-	const start = lineIndex.positionAt(range.start);
-	const end = lineIndex.positionAt(range.end);
-	const edit = new vscode.WorkspaceEdit();
-	edit.replace(
-		document.uri,
-		new vscode.Range(start.line, start.character, end.line, end.character),
-		newText
-	);
-	if (!(await vscode.workspace.applyEdit(edit))) {
-		return { ok: false, reason: 'VS Code refused the edit' };
-	}
-	return { ok: true };
 }

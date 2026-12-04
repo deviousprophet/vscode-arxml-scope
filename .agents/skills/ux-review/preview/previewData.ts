@@ -626,7 +626,7 @@ function inject(shell: string, payload: unknown): string {
 	return shell
 		.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, '')
 		.replace('</head>', `${THEME}</head>`)
-		.replace('<script nonce=', `${bootstrap}<script nonce=`);
+		.replace(/<script\b/, `${bootstrap}<script`);
 }
 
 /** The full shell for one state: production markup, payload and asset URLs. */

@@ -16,8 +16,11 @@ Use any of:
 - Use **Open With…** and pick **ECUC Values Editor**.
 
 The file must have an `.arxml` extension and contain an `ECUC-MODULE-CONFIGURATION-VALUES` element.
-Otherwise the extension explains why and hands the file back to the text editor. The custom editor's
-manifest priority is `option`, so it never claims an `.arxml` file by default.
+Otherwise the extension explains why and hands the file back to the text editor. The custom editor is
+the default `.arxml` editor; the text editor remains available through **Open With…**.
+
+There is no size warning or size cap: every file opens in the custom editor. Use **Open With… →
+Text Editor** if you want the raw text instead.
 
 The page can be reloaded (for example after a webview crash) and asks the host for the current rows and
 condition values again. It does not rely on the first HTML payload carrying model data.
@@ -74,7 +77,7 @@ sticky scope headers.
 | `Alt+Z` | Toggle word wrap. |
 | `Ctrl+S` | Save to disk; also flushes an edit still in the short idle window. |
 | `Ctrl+F` / `Ctrl+H` | Find, or find and replace. |
-| `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` | Undo/redo; editor-originated edits update instantly, changes from elsewhere use the document history. |
+| `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` | Undo/redo; each accepted edit is one step in the editor's document history. |
 
 ### Search and replace
 
@@ -132,6 +135,8 @@ Nothing is written beside your files, and the extension host keeps no second ind
 - `arxmlScope.index.enabled` turns the index off; `arxmlScope.index.maxFileSizeMB` (default 50) skips
   files that are too large to read comfortably, and `arxmlScope.index.exclude` drops generated or
   duplicate trees before discovery. Skipped and excluded files are reported in the status bar tooltip.
+  A file explicitly opened in the ECUC editor is indexed regardless of `maxFileSizeMB`; closing it
+  returns the file to the background skip rule.
 - Indexed files may be UTF-8 (with or without a BOM), UTF-16LE/BE with a BOM, or declare UTF-8,
   ISO-8859-1, windows-1252 or US-ASCII. An unsupported encoding is skipped and reported instead of
   being decoded as incorrect text.
@@ -174,8 +179,8 @@ The same index backs the normal text editor, without opening the custom editor:
 - **Hover** shows the target path and kind, or the definition type, range, multiplicity and
   description.
 - Diagnostics from the validation rules appear in the Problems panel and as text-editor markers.
-- Outline, links and hover read files up to `arxmlScope.index.maxFileSizeMB`; a larger file still opens
-  normally, but these text features stay off for it.
+- Outline, links and hover read the workspace index. A file above `arxmlScope.index.maxFileSizeMB`
+  still opens normally, and opening it in the ECUC editor adds its buffer to the index.
 
 The text editor uses the document's current text, so unsaved edits participate. The custom editor's
 **Find references** button lists the same reverse references in a Quick Pick.
@@ -195,12 +200,17 @@ collapsed sections and visibility persist across a webview reload.
 The Document surface supports direct value and container-short-name typing; definition-ref and
 structural edits stay in Details or the row context menu. Details is another view of the same
 in-memory draft: typing there updates the Monaco value and vice versa. The editor is optimistic:
-the typed text appears immediately and a valid edit is written to the open `TextDocument` after a
-short idle pause, so the tab's normal dirty dot is the only unsaved-changes indicator. Edits carry
-an id and document revision; the host serializes its `WorkspaceEdit`s and acknowledges each one.
-A refused or locally invalid value stays visible with a red marker, never applies to the
-`TextDocument`, and blocks saving. `Ctrl+S` flushes any edit still in the idle window, waits for
-validation, and saves the document to disk.
+the typed text appears immediately and a valid edit is applied to the editor's custom-document
+buffer after a short idle pause, so the tab's normal dirty dot is the only unsaved-changes
+indicator. Edits carry an id and document revision; the host serializes its buffer edits and
+acknowledges each one. A refused or locally invalid value stays visible with a red marker,
+never applies to the buffer, and blocks saving. `Ctrl+S` flushes any edit still in the idle
+window, waits for validation, and writes the buffer to disk.
+
+The editor watches the file on disk while the panel is open (files opened from a workspace folder).
+A change while the buffer is clean is adopted and re-rendered; a change while it is dirty asks before
+discarding the draft, with **Reload from Disk** or **Keep My Changes**. Reloading re-reads the bytes
+and clears the undo history.
 
 Only values and short names accept typing. Elsewhere the editor is read-only: a blocked keystroke
 shows `Read-only text — edit only values and short names` and leaves the cursor where it was.
@@ -242,12 +252,11 @@ never marked.
 - Direct typing is local-first: the value stays visible while the host write is in flight, and a
   host re-scan cannot overwrite a newer local field.
 
-Each accepted edit is exactly one `WorkspaceEdit` on the real text document, so it is one undo step.
-Undo and redo of edits made in this editor update the visible value immediately while the document
-catches up; one `Ctrl+Z` still equals one document edit. Changes made outside the editor (external
-files, diff copies, other panels) use the document history and may show the host result after a
-short pause. Saving waits for any queued undo/redo to reach the document first. Invalid local text is
-undone and redone locally before it ever reaches the document.
+Each accepted edit is exactly one change in the custom document's buffer, so it is one undo step
+in the editor's history.
+Undo and redo update the visible value immediately while the engine rows catch up; one `Ctrl+Z`
+still equals one buffer change. Saving waits for any queued undo/redo to reach the buffer first.
+Invalid local text is undone and redone locally before it ever reaches the buffer.
 
 The editor validates the value against the Rust engine's retained model, which also returns the exact
 span to replace, so the host does not re-scan to find or to apply the region. After the write the engine
@@ -255,8 +264,8 @@ answers the document change with a one-row patch: the page replaces that row in 
 keeps the new bytes. A structural change (a rename, delete or duplicate) still re-scans and re-pushes
 the row store, because it moves rows rather than one value.
 
-The engine's copy of the text is a cache of the real document: every change it applies comes from
-`onDidChangeTextDocument`, and if the document moves while the engine is opening it, the panel stays on
+The engine's copy of the text is a cache of the custom document's buffer: every change it applies
+comes from the host's accepted buffer edits, and if the buffer moves while the engine is opening it, the panel stays on
 the TypeScript path for that session instead of risking a desynchronised edit.
 
 ### Structural edits
@@ -300,7 +309,6 @@ The **Conditions** tab edits the workspace values used to evaluate each node's o
 | **Jump to target** (Details, reference only) | Follows a reference across files; a same-file target selects the row, an ECUC-Values target opens that file at its row, and any other ARXML target opens the text editor at its range. |
 | **Find references** (Details, module/container) | Lists every indexed reference that resolves to the selected element; choosing one reveals it in the text editor. |
 | **ARXML Scope: Reveal in ARXML Source** | Command Palette entry for the same reveal path. |
-| **ARXML Scope: Reveal in ECUC Editor** | From the active text editor, maps the cursor offset to the innermost ECUC node and opens/selects it in the ECUC editor. |
 
 Reveal in source uses the panel's own column, so the source opens beside the ECUC editor rather than
 beside whatever tab happens to be active. The `arxmlScope.ecuc.editor.revealMode` setting controls what
@@ -318,7 +326,7 @@ lookup is also cross-file and updates an open panel when a definition file chang
 | `arxmlScope.ecuc.editor.sortExcept` | array of `DEFINITION-REF` tails | the 15-entry legacy list | Rows whose definition tail matches keep declaration order even under `sort: all`. |
 | `arxmlScope.ecuc.editor.revealMode` | `beside` / `focus` / `replace` | `beside` | `beside` opens the source next to the editor and keeps focus in the editor; `focus` also moves focus to the source; `replace` closes the ECUC editor's tab after showing the text editor, so one tab remains. |
 | `arxmlScope.index.enabled` | boolean | `true` | Build the engine's workspace index used for definition details and the status bar. |
-| `arxmlScope.index.maxFileSizeMB` | number ≥ 1 | `50` | Largest `.arxml` file the index reads. Larger files are skipped; the tooltip names the reason and the threshold (`over arxmlScope.index.maxFileSizeMB = 1 MB`). Unreadable files and files with an unsupported encoding are reported with their own reason. |
+| `arxmlScope.index.maxFileSizeMB` | number ≥ 1 | `50` | Largest `.arxml` file background discovery reads. A file explicitly opened in the ECUC editor is indexed regardless. Larger skipped files are reported; the tooltip names the reason and the threshold (`over arxmlScope.index.maxFileSizeMB = 1 MB`). Unreadable files and files with an unsupported encoding are reported with their own reason. |
 | `arxmlScope.index.exclude` | array of workspace-relative globs | `[]` | Files never indexed, validated or used by navigation or text-editor features. Example: `**/_fwd/**`, `**/_out/**`, `**/_gen/**`. |
 | `arxmlScope.validation.enabled` | boolean | `true` | Publish ECUC validation diagnostics to the Problems panel and the text editor. |
 | `arxmlScope.validation.severities` | per-rule `error` / `warning` / `information` / `off` | see defaults | Choose the severity of each rule, or turn one off. |
@@ -336,39 +344,6 @@ collection is recomputed after every index change.
 - Only AUTOSAR ECUC-Values files are supported by the editor. Other `.arxml` files stay in the text
   editor, but they still contribute packages, elements and definitions to the workspace index and get
   definition symbols, links, hover and references.
-- The editor scans and renders ECUC-Values files up to **20 MiB**. A larger file is refused with a
-  warning and stays in the text editor. The limit keeps the extension host below its 512 MiB memory
-  budget: a 25.9 MiB-per-side pair peaked at about 540 MiB, so 20 MiB per side projects to about
-  476 MiB. Raise it only with a new measurement; it is not a setting.
-- The index is in memory only and is rebuilt on activation. There is no persisted cache.
-- Validation checks ECUC-Values instances against indexed definitions. A definition file is used as
-  data; its own schema is not validated.
-- Definition resolution refuses an ambiguous suffix. Vendor-specific variant merging is not performed;
-  copies of one identity resolve to the referencing file's copy or to every copy for navigation. When
-  several definition bodies share one path, Details shows `N definitions found` and does not pick one.
-- Validation is a full workspace pass after the debounce; a very large workspace can still take a
-  moment before the Problems panel updates. The diagnostic caps keep the panel bounded.
-- The index reads saved bytes from disk, not open editor buffers, so an unsaved edit in a
-  module-definition file is picked up only after it is saved. It also uses Node file-system paths, so
-  virtual workspaces are not indexed.
-- The index decodes UTF-8. An ARXML file that declares UTF-16 or a legacy encoding may be skipped or
-  indexed incorrectly.
-- A file matching `arxmlScope.index.exclude` stays editable as text but gets no outline, definition,
-  references, links, hover or diagnostics from the extension.
-- A save updates only that file's element and reference contribution. A value or reference edit updates
-  that file's reverse-reference map in place, so **Find References** answers immediately. A structural
-  edit (a module/container added, removed or renamed, or a changed `DEFINITION-REF`) invalidates the
-  reverse map, and the next **Find References** rebuilds it; a very large workspace can pause briefly on
-  that first query.
-- The Document is not a free text buffer: only parameter values and container short names are typed
-  directly, while definition refs and structural changes use Details or the row context menu. Other
-  text is restored if edited.
-- CDATA-backed values are displayed but cannot be edited.
-- Conditions are evaluated for display only; the extension does not rewrite or remove disabled nodes.
-- The page follows the editor theme for colours and fonts. Search uses fixed highlight tiers because
-  theme find-match colours may be transparent; high contrast/forced-colours uses outlines instead of
-  fills.
-- Large files stay virtualized, but browser layout and paint cost is not eliminated; very large files
-  still take longer to scroll and fold.
-- Line numbers follow display lines, not XML source lines, so a folded line's number is skipped
-  rather than mapped to an XML line.
+- The editor imposes no size cap or open-time warning. It is a custom document, not a
+  synchronized extension-host text document, so it does not inherit VS Code's 50 MB ceiling. A very
+  large file can be slow to render; the measured cost is in `docs/contributor/BENCHMARKS.md`.

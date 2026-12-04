@@ -75,3 +75,38 @@ engine answers a `status` request with `memoryBytes`, so the number is available
 on Linux, Windows and macOS; the host falls back to `/proc` on Linux when the
 request is unavailable. The field is a process metric, not the retained index
 number above.
+
+## ECUC editor open cost
+
+Measured with the opt-in probe in `src/test/extension/capacityMeasure.test.ts`,
+which calls the real `EcucEditorProvider` with the real Rust engine (scan, row
+build, engine open, engine rows) and prints one `CAPACITY-MEASURE` line. Host RSS
+includes the generated fixture text.
+
+| Case | Rows | First paint | Rows settled | Host RSS peak | Engine memory |
+|---|---|---|---|---|---|
+| 4.3 MiB, real `TextDocument`, + one edit | 12,314 | 123 ms | 846 ms | 258.8 → 441.4 MiB | 56.6 MiB |
+| 99.9 MiB, synthetic document | 283,222 | 2.3 s | 6.4 s | 579.2 → 1190.2 MiB | not reported |
+| 202.2 MiB, synthetic document | 572,601 | 3.6 s | 12.5 s | 888.2 → 1979.9 MiB | not reported |
+
+The edit round trip at 4.3 MiB was 90 ms. A synthetic document means only VS Code's
+own document synchronization is skipped: the provider, TypeScript scan, row build
+and engine are the real ones.
+
+Desktop VS Code refuses to synchronize extension-host text documents above 50 MB
+with `Files above 50MB cannot be synchronized with extensions`. The probes below were
+taken before the custom-document migration, when the provider still used a text
+document; the editor no longer does, so that platform ceiling no longer applies.
+The 100/200 MiB rows remain synthetic because they were measured that way. The default
+policy warns at 20 MiB and hard-warns at 50 MiB.
+
+Run it with:
+
+```
+npm run engine:build
+$env:ARXML_SCOPE_CAPACITY='1'; $env:ARXML_SCOPE_CAPACITY_MIB='100'
+npx vscode-test --fgrep "CAPACITY-MEASURE" --timeout 900000
+```
+
+Use `ARXML_SCOPE_CAPACITY_MIB=200` for the hard tier. The earlier 25.9 MiB
+per-side pair numbers are in `docs/contributor/TEST_PLAN.md` (PERF-08).

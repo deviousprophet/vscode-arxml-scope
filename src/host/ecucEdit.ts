@@ -11,11 +11,9 @@
  * real `TextDocument`, undo, redo, dirty state and save are VS Code's own (§2.4, §2.7).
  * One record becomes exactly one `WorkspaceEdit`.
  */
-import * as vscode from 'vscode';
 import { ContainerNode, EcucDocumentModel, ParameterNode, Range, lastShortName } from '../core/ecuc/model';
 import { scanEcucValues } from '../core/ecuc/scanner';
 import { ValidationResult, validateDefinitionRef, validateShortName, validateValue } from '../core/ecuc/validate';
-import { LineIndex } from '../core/text/offsets';
 import { EcucNode, buildNodeIndex } from '../core/ecuc/nodeId';
 import { nodeIdForRange } from './navigation';
 import { touchesCdata } from './editRange';
@@ -26,10 +24,10 @@ import { touchesCdata } from './editRange';
  * `<SHORT-NAME>` / `<DEFINITION-REF>` element, written as inner text so the element's own
  * tags and attributes survive byte-for-byte.
  */
-export type EditRegion = 'value' | 'element' | 'shortName' | 'definitionRef';
+type EditRegion = 'value' | 'element' | 'shortName' | 'definitionRef';
 
 /** The two fields the details panel edits on a container. */
-export type EditableField = 'shortName' | 'definitionRef';
+type EditableField = 'shortName' | 'definitionRef';
 
 /** The exact strings that occupied and will occupy the region. */
 export interface EcucEditRecord {
@@ -39,8 +37,8 @@ export interface EcucEditRecord {
 	newText: string;
 }
 
-export type EditRefusal = { ok: false; reason: string };
-export interface EditPlanOk {
+type EditRefusal = { ok: false; reason: string };
+interface EditPlanOk {
 	ok: true;
 	record: EcucEditRecord;
 	/** The id of the edited node after the write; differs for a rename. */
@@ -422,16 +420,16 @@ function predictNodeId(text: string, range: Range, newText: string): string | un
 	return nodeIdForRange(index, { start: range.start, end: range.start + newText.length });
 }
 
+/** The verified region one record would replace, or why it can no longer be written. */
+type ResolvedEdit =
+	| { ok: true; range: Range; newText: string }
+	| EditRefusal;
+
 /**
- * Applies `record` as exactly one `WorkspaceEdit`, after recomputing the region from a
- * fresh scan. Nothing else is written, so the document is never
- * reformatted and no derived file exists to write.
+ * Resolves `record` against a fresh scan. Nothing is written, so a caller can apply
+ * the span to its own buffer without reformatting the document.
  */
-export async function applyEdit(
-	document: vscode.TextDocument,
-	record: EcucEditRecord
-): Promise<ApplyResult> {
-	const text = document.getText();
+export function resolveEdit(text: string, record: EcucEditRecord): ResolvedEdit {
 	const node = nodeFor(scanEcucValues(text), record.nodeId);
 	if (!node) {
 		return { ok: false, reason: 'the node is no longer in the file' };
@@ -445,30 +443,5 @@ export async function applyEdit(
 		// replace text the user never saw.
 		return { ok: false, reason: 'the file changed since the value was read; try again' };
 	}
-	return writeEdit(document, text, described.range, record.newText);
-}
-
-/** Applies one replacement through a `WorkspaceEdit`, in document positions. */
-async function writeEdit(
-	document: vscode.TextDocument,
-	text: string,
-	range: Range,
-	newText: string
-): Promise<ApplyResult> {
-	const edit = new vscode.WorkspaceEdit();
-	edit.replace(document.uri, rangeIn(new LineIndex(text), range), newText);
-	return applyWorkspaceEdit(edit);
-}
-
-function rangeIn(lineIndex: LineIndex, range: Range): vscode.Range {
-	const start = lineIndex.positionAt(range.start);
-	const end = lineIndex.positionAt(range.end);
-	return new vscode.Range(start.line, start.character, end.line, end.character);
-}
-
-async function applyWorkspaceEdit(edit: vscode.WorkspaceEdit): Promise<ApplyResult> {
-	if (!(await vscode.workspace.applyEdit(edit))) {
-		return { ok: false, reason: 'VS Code refused the edit' };
-	}
-	return { ok: true };
+	return { ok: true, range: described.range, newText: record.newText };
 }

@@ -28,6 +28,15 @@ export const copyDirty = {
 	/** Fires with the document URI whose copied-dirty rows changed. */
 	onDidChange: changed.event,
 
+	/** Clears one document's copied rows, e.g. after a host-buffer save. */
+	clear(uri: vscode.Uri): boolean {
+		const cleared = store.clear(uri.toString());
+		if (cleared) {
+			changed.fire(uri.toString());
+		}
+		return cleared;
+	},
+
 	/**
 	 * Registers the document listeners once. A change that overlaps a copied
 	 * span (an undo, or typing over the copied text) drops the marker; a save

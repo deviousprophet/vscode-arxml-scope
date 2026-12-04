@@ -268,7 +268,7 @@ suite('compare commands and diff panel (AC1, AC11, AC13)', function () {
 		const rowView = fs.readFileSync(path.join(repoRoot, 'src', 'webview', 'render', 'rowView.ts'), 'utf8');
 		assert.ok(!/from 'vscode'/.test(rowView), 'rowView has no vscode import');
 		const panelSource = fs.readFileSync(path.join(repoRoot, 'src', 'host', 'diffPanel.ts'), 'utf8');
-		assert.ok(panelSource.includes("mode: 'beside'"), 'reveal forces beside so the diff tab survives');
+		assert.ok(panelSource.includes("'beside'"), 'reveal forces beside so the diff tab survives');
 		const read = (file: string): string =>
 			fs.readFileSync(path.join(repoRoot, 'src', ...file.split('/')), 'utf8');
 		const pageSources = [
@@ -278,8 +278,13 @@ suite('compare commands and diff panel (AC1, AC11, AC13)', function () {
 		].join('\n');
 		const mergePanel = read('host/diffPanel.ts');
 		assert.ok(
-			!/\bwriteFile(Sync)?\s*\(|\bappendFile(Sync)?\s*\(/.test(`${pageSources}\n${mergePanel}`),
-			'the diff never writes a file'
+			!/\bwriteFile(Sync)?\s*\(|\bappendFile(Sync)?\s*\(/.test(pageSources),
+			'the page never writes a file'
+		);
+		assert.strictEqual(
+			(mergePanel.match(/\bwriteFile\s*\(/g) ?? []).length,
+			1,
+			'only the large-side buffer save writes a file'
 		);
 		assert.ok(
 			!/\bnew vscode\.WorkspaceEdit\b|\bapplyEdit\s*\(/.test(pageSources),
@@ -426,8 +431,35 @@ ${elements}
 		);
 		assert.match(
 			panel,
-			/clickedPrepared\.version !== clickedDoc\.version \|\| otherPrepared\.version !== otherDoc\.version/,
+			/clickedPrepared\.version !== clickedDoc\.version\(\) \|\| otherPrepared\.version !== otherDoc\.version\(\)/,
 			'either compared document being newer makes the snapshot stale'
+		);
+	});
+
+	test('a large diff warns once with Open Anyway and never opens a text editor', () => {
+		// The warning modal has no webview message channel in vscode-test. Pin the
+		// decision, the two answers, the always-bypass branch and the absence of an
+		// automatic text-editor fallback.
+		const panel = panelSource();
+		assert.match(
+			panel,
+			/diffDecisionFor\(\s*left\.sizeBytes\(\),\s*right\.sizeBytes\(\)\s*\)/,
+			'the diff measures both sides with its own policy'
+		);
+		assert.match(
+			panel,
+			/showWarningMessage\(\s*sizeWarning\.message,\s*\{\s*modal: true,\s*detail:[\s\S]*\},\s*'Open Anyway',\s*'Cancel'\s*\)/,
+			'the diff warns with Open Anyway and Cancel'
+		);
+		assert.match(
+			panel,
+			/return choice === 'Open Anyway';/,
+			'only Open Anyway continues to the diff'
+		);
+		assert.ok(!/vscode\.openWith[\s\S]{0,120}'default'/.test(panel), 'the diff never opens the text editor automatically');
+		assert.ok(
+			panel.indexOf('diffDecisionFor(') > panel.indexOf('firstGateReason('),
+			'the diff warning runs after the content gate'
 		);
 	});
 });

@@ -8,8 +8,9 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
 import type { ConditionEntry } from '../../core/ecuc/conditionEntry';
-import { EcucEditorProvider } from '../../host/ecucEditorProvider';
+import { EcucCustomEditorProvider } from '../../host/ecucCustomEditorProvider';
 import { ConditionValueStore } from '../../host/conditionValues';
+import { openEditor } from './customEditorHarness';
 import { fixtureUri } from '../extension/testUtils';
 
 const FIXTURE = 'editor/render.arxml';
@@ -64,14 +65,11 @@ suite('conditions provider wiring (design §5)', () => {
 	}
 
 	test('a conditions message re-pushes one panel and never reloads another', async () => {
-		const provider = new EcucEditorProvider();
-		const firstDocument = await vscode.workspace.openTextDocument(fixtureUri(FIXTURE));
-		const secondDocument = await vscode.workspace.openTextDocument(fixtureUri('editor/render.arxml'));
-		const token = new vscode.CancellationTokenSource().token;
+		const provider = new EcucCustomEditorProvider();
 		const first = stubPanel();
 		const second = stubPanel();
-		provider.resolveCustomTextEditor(firstDocument, first.panel, token);
-		provider.resolveCustomTextEditor(secondDocument, second.panel, token);
+		await openEditor(provider, fixtureUri(FIXTURE), first.panel);
+		await openEditor(provider, fixtureUri(FIXTURE), second.panel);
 		try {
 			const secondHtml = second.panel.webview.html;
 			first.send({ type: 'conditions', entries: [{ name: 'CANIPCORETYPE_SC', value: '1' }] });
@@ -92,10 +90,9 @@ suite('conditions provider wiring (design §5)', () => {
 	});
 
 	test('a disabling condition re-pushes rows with disabled flags and clears them', async () => {
-		const provider = new EcucEditorProvider();
-		const document = await vscode.workspace.openTextDocument(fixtureUri('editor/syscond.arxml'));
+		const provider = new EcucCustomEditorProvider();
 		const stub = stubPanel();
-		provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
+		await openEditor(provider, fixtureUri('editor/syscond.arxml'), stub.panel);
 		try {
 			stub.send({ type: 'conditions', entries: [{ name: 'CANIPCORETYPE_SC', value: '1' }] });
 			const disabled = stub.messages.filter((message) => message.type === 'document').at(-1);
@@ -117,10 +114,9 @@ suite('conditions provider wiring (design §5)', () => {
 			load: (): ConditionEntry[] => [{ name: 'A_SC', value: '1' }],
 			save: (): Thenable<void> => Promise.resolve(),
 		} as unknown as ConditionValueStore;
-		const provider = new EcucEditorProvider(store);
-		const document = await vscode.workspace.openTextDocument(fixtureUri(FIXTURE));
+		const provider = new EcucCustomEditorProvider(store);
 		const stub = stubPanel();
-		provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
+		await openEditor(provider, fixtureUri(FIXTURE), stub.panel);
 		try {
 			stub.send({ type: 'conditions', entries: [{ name: 'A_SC', value: '2' }] });
 			stub.send({ type: 'ready' });
@@ -135,10 +131,9 @@ suite('conditions provider wiring (design §5)', () => {
 	});
 
 	test('the panel shell is static and uses the bundled assets', async () => {
-		const provider = new EcucEditorProvider();
-		const document = await vscode.workspace.openTextDocument(fixtureUri(FIXTURE));
+		const provider = new EcucCustomEditorProvider();
 		const stub = stubPanel();
-		provider.resolveCustomTextEditor(document, stub.panel, new vscode.CancellationTokenSource().token);
+		await openEditor(provider, fixtureUri(FIXTURE), stub.panel);
 		try {
 			const html = stub.panel.webview.html;
 			assert.ok(html.includes('default-src \'none\''), 'strict CSP');
