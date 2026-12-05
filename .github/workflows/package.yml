@@ -2,6 +2,7 @@ name: Package extension
 
 env:
   NODE_VERSION: '26'
+  RUST_TOOLCHAIN_VERSION: '1.100.1'
 
 on:
   workflow_call:
@@ -45,7 +46,7 @@ jobs:
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
           components: rustfmt, clippy
           cache-workspaces: rust
 
@@ -86,7 +87,7 @@ jobs:
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
-          toolchain: 1.97.1
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
           components: rustfmt, clippy
           cache-workspaces: rust
 
