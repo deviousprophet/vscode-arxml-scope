@@ -6,7 +6,7 @@ members = ["arxml-core", "arxml-engine", "arxml-cli"]
 version = "0.0.0"
 edition = "2021"
 license = "MIT"
-rust-version = "1.88"
+rust-version = "1.100.1"
 
 [workspace.dependencies]
 regex = "1"
