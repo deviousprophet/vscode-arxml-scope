@@ -11,6 +11,7 @@ import type { IndexElement } from '../../core/index/indexModel';
 import { createWorkspaceView } from '../../core/index/workspaceView';
 import type { EcucDiagnostic } from '../../core/validation/types';
 import { validateWorkspaceSlices } from '../../core/validation/validate';
+import type { ValidationBudget } from '../../core/validation/validate';
 import type { IndexService } from '../../host/indexService';
 import { ValidationService } from '../../host/validationService';
 import { createFakeIndexService, fakeFile, FakeIndexService } from '../support/fakeIndexService';
@@ -57,7 +58,7 @@ function duplicateWorkspace(file: string, paths: number): { uri: string; element
 }
 
 suite('validation lifecycle', () => {
-	test('a notification storm publishes once and reruns once, then hides the spinner', async () => {
+	test('VALID-05 a notification storm publishes once and reruns once, then hides the spinner', async () => {
 		const fake = createFakeIndexService();
 		const service = serviceFor(fake);
 		try {
@@ -78,7 +79,7 @@ suite('validation lifecycle', () => {
 		}
 	});
 
-	test('a superseded snapshot never overwrites the newer publication', async () => {
+	test('VALID-06 a superseded snapshot never overwrites the newer publication', async () => {
 		const fake = createFakeIndexService();
 		const service = serviceFor(fake);
 		try {
@@ -101,10 +102,10 @@ suite('validation lifecycle', () => {
 		}
 	});
 
-	test('the budget hook returns the diagnostics collected so far', () => {
+	test('VALID-07 the budget hook returns the diagnostics collected so far', () => {
 		const workspace = duplicateWorkspace('file:///hooked.arxml', 1500);
 		const view = createWorkspaceView([fakeFile(workspace.uri, workspace.elements)]);
-		const budget = { expired: () => false, partial: [] as EcucDiagnostic[] };
+		const budget: ValidationBudget = { expired: () => false, partial: [] as EcucDiagnostic[] };
 		const iterator = validateWorkspaceSlices(view, undefined, 'auto', budget);
 		const first = iterator.next();
 		assert.strictEqual(first.done, false, 'the first slice yields');
@@ -116,9 +117,10 @@ suite('validation lifecycle', () => {
 		}
 		assert.strictEqual(stopped.value, budget.partial, 'the early return is the partial accumulator');
 		assert.strictEqual(stopped.value.length, 1500);
+		assert.strictEqual(budget.stopped, true, 'the generator marks the early stop');
 	});
 
-	test('a pass over the time budget settles as incomplete and hides the spinner', async () => {
+	test('VALID-08 a pass over the time budget settles as incomplete and hides the spinner', async () => {
 		await setTimeBudget(1);
 		const fake = createFakeIndexService();
 		const service = serviceFor(fake);
@@ -137,7 +139,7 @@ suite('validation lifecycle', () => {
 		}
 	});
 
-	test('a rejected snapshot records the failure and hides the spinner', async () => {
+	test('VALID-09 a rejected snapshot records the failure and hides the spinner', async () => {
 		const fake = createFakeIndexService();
 		const service = serviceFor(fake);
 		try {
@@ -154,7 +156,7 @@ suite('validation lifecycle', () => {
 		}
 	});
 
-	test('an empty workspace publishes cleanly and does not busy-loop', async () => {
+	test('VALID-10 an empty workspace publishes cleanly and does not busy-loop', async () => {
 		const fake = createFakeIndexService();
 		const service = serviceFor(fake);
 		try {
@@ -173,7 +175,7 @@ suite('validation lifecycle', () => {
 		}
 	});
 
-	test('a busy engine queue is reported on the last pass', async () => {
+	test('VALID-11 a busy engine queue is reported on the last pass', async () => {
 		const fake = createFakeIndexService();
 		fake.synced = false;
 		const service = serviceFor(fake);
@@ -189,7 +191,7 @@ suite('validation lifecycle', () => {
 		}
 	});
 
-	test('the Show Validation Status report carries state, counts and the last outcome', async () => {
+	test('VALID-12 the Show Validation Status report carries state, counts and the last outcome', async () => {
 		const fake = createFakeIndexService();
 		const service = serviceFor(fake);
 		try {

@@ -48,12 +48,22 @@ export function validateWorkspace(
 export interface ValidationBudget {
 	expired(): boolean;
 	partial: EcucDiagnostic[];
+	/** Set when the pass returned at a stage boundary instead of finishing. */
+	stopped?: boolean;
 }
 
 /**
  * The same rule pass, yielding after bounded batches so the host can keep the
  * extension host responsive. The generator's return value is the complete list.
  */
+/** Marks the budget as stopped and returns the diagnostics collected so far. */
+function stopPass(budget: ValidationBudget | undefined, out: EcucDiagnostic[]): EcucDiagnostic[] {
+	if (budget !== undefined) {
+		budget.stopped = true;
+	}
+	return out;
+}
+
 export function* validateWorkspaceSlices(
 	index: WorkspaceView,
 	severities: SeveritySettings = DEFAULT_SEVERITIES,
@@ -88,7 +98,7 @@ export function* validateWorkspaceSlices(
 	];
 	for (const stage of stages) {
 		if (budget?.expired()) {
-			return context.out;
+			return stopPass(budget, context.out);
 		}
 		yield* stage();
 	}

@@ -314,7 +314,7 @@
         "arxmlScope.validation.timeBudgetMs": {
           "type": "number",
           "default": 60000,
-          "minimum": 1000,
+          "minimum": 0,
           "description": "Wall-clock budget for one validation pass, in milliseconds. When the budget is spent the pass publishes the diagnostics it has and reports the rest as incomplete. Zero means unlimited; a large workspace may then take minutes."
         },
         "arxmlScope.validation.crossFileRules": {

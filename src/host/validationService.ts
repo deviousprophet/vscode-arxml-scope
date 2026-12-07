@@ -101,11 +101,11 @@ function problemStatus(count: number): string {
 
 /** The result line for a finished pass, or `undefined` when the status should hide. */
 function resultStatus(last: ValidationPass): string | undefined {
-	if (last.outcome === 'failed') {
-		return '$(error) ARXML Scope: validation failed';
-	}
 	if (last.diagnostics > 0) {
 		return problemStatus(last.diagnostics);
+	}
+	if (last.outcome === 'failed') {
+		return '$(error) ARXML Scope: validation failed';
 	}
 	if (last.outcome === 'incomplete') {
 		return '$(warning) ARXML Scope: validation incomplete';
@@ -240,12 +240,9 @@ interface ValidationPass {
 	error?: string;
 }
 
-interface PassResult {
+interface PassResult extends PassCounts {
 	diagnostics: EcucDiagnostic[];
 	incomplete: boolean;
-	files: number;
-	elements: number;
-	references: number;
 }
 
 /** The stable counts shared by every `PassResult` shape. */
@@ -262,14 +259,11 @@ export class ValidationService implements vscode.Disposable {
 	private readonly configuration: vscode.Disposable;
 	private timer?: ReturnType<typeof setTimeout>;
 	/** The one in-flight pass. The validating status is visible exactly while set. */
-	private running?: { startedAt: number; sliceCount: number };
+	private running = false;
 	/** A rerun was requested while a pass was running. */
 	private dirty = false;
-	/** Completed publishes; a stale pass cannot overwrite a newer one. */
-	private generation = 0;
 	private last?: ValidationPass;
 	private runsSinceActivation = 0;
-	private statusShown = false;
 	/** Line starts from the validation snapshot, so ranges never query the live index. */
 	private lineStarts = new Map<string, readonly number[] | undefined>();
 
@@ -286,7 +280,7 @@ export class ValidationService implements vscode.Disposable {
 
 	/** True while the validating spinner is legitimately up (a pass is running). */
 	get isRunning(): boolean {
-		return this.running !== undefined;
+		return this.running;
 	}
 
 	get lastPass(): ValidationPass | undefined {
@@ -297,7 +291,7 @@ export class ValidationService implements vscode.Disposable {
 		return this.status.text;
 	}
 
-	/** The published diagnostics for one file, for tests and the status command. */
+	/** The published diagnostics for one file; used by the lifecycle tests. */
 	diagnosticsFor(uri: string): readonly vscode.Diagnostic[] {
 		return this.collection.get(vscode.Uri.parse(uri)) ?? [];
 	}
@@ -305,7 +299,7 @@ export class ValidationService implements vscode.Disposable {
 	/** The `Show Validation Status` payload: state, counts, last outcome and error. */
 	statusReport(): string {
 		const lines = [
-			`state: ${this.running === undefined ? 'idle' : 'validating'}`,
+			`state: ${this.running ? 'validating' : 'idle'}`,
 			`runsSinceActivation: ${this.runsSinceActivation}`,
 		];
 		const last = this.last;
@@ -316,7 +310,7 @@ export class ValidationService implements vscode.Disposable {
 
 	private request(): void {
 		this.dirty = true;
-		if (this.running !== undefined) {
+		if (this.running) {
 			return;
 		}
 		this.schedule();
@@ -334,7 +328,7 @@ export class ValidationService implements vscode.Disposable {
 
 	/** One status lifetime per drain: a notification storm collapses to one pass + one rerun. */
 	private async loop(): Promise<void> {
-		this.running = { startedAt: Date.now(), sliceCount: 0 };
+		this.running = true;
 		this.showSpinner();
 		try {
 			do {
@@ -348,7 +342,7 @@ export class ValidationService implements vscode.Disposable {
 
 	private async pass(): Promise<void> {
 		const startedAt = Date.now();
-		this.markRunStart(startedAt);
+		this.runsSinceActivation++;
 		if (!validationEnabled()) {
 			this.collection.clear();
 			this.last = disabledPass();
@@ -357,19 +351,11 @@ export class ValidationService implements vscode.Disposable {
 		try {
 			const { synced, files } = await this.snapshot();
 			const result = await this.advanceSlices(files, startedAt, deadlineFor(startedAt));
-			this.publish(result.diagnostics, ++this.generation);
+			this.publish(result.diagnostics);
 			this.last = publishedPass(result, startedAt, synced);
 		} catch (error) {
 			// No result to publish: keep the previous diagnostics collection in place.
 			this.last = failedPass(startedAt, error);
-		}
-	}
-
-	private markRunStart(startedAt: number): void {
-		this.runsSinceActivation++;
-		if (this.running !== undefined) {
-			this.running.startedAt = startedAt;
-			this.running.sliceCount = 0;
 		}
 	}
 
@@ -381,7 +367,7 @@ export class ValidationService implements vscode.Disposable {
 
 	/** The only place that takes the validating status down. */
 	private settle(): void {
-		this.running = undefined;
+		this.running = false;
 		const last = this.last;
 		const text = last === undefined ? undefined : resultStatus(last);
 		if (last === undefined || text === undefined) {
@@ -392,28 +378,25 @@ export class ValidationService implements vscode.Disposable {
 	}
 
 	private showSpinner(): void {
-		this.statusShown = true;
 		this.status.text = '$(sync~spin) ARXML Scope: validating…';
 		this.status.tooltip = 'waiting for the engine index';
 		this.status.show();
 	}
 
 	private showResult(text: string, tooltip: string): void {
-		this.statusShown = true;
 		this.status.text = text;
 		this.status.tooltip = tooltip;
 		this.status.show();
 	}
 
 	private hideStatus(): void {
-		this.statusShown = false;
 		this.status.text = '';
 		this.status.tooltip = undefined;
 		this.status.hide();
 	}
 
 	private updateProgress(files: number, elements: number, elapsedMs: number): void {
-		if (this.statusShown && this.running !== undefined) {
+		if (this.running) {
 			this.status.tooltip = `${files} files · ${elements} elements · ${formatDuration(elapsedMs)}`;
 		}
 	}
@@ -447,7 +430,7 @@ export class ValidationService implements vscode.Disposable {
 		for (;;) {
 			const step = iterator.next();
 			if (step.done) {
-				return { diagnostics: step.value, incomplete: false, ...counts };
+				return { diagnostics: step.value, incomplete: budget.stopped === true, ...counts };
 			}
 			lastProgress = this.afterSlice(lastProgress, counts, startedAt);
 			await new Promise<void>((resolve) => setImmediate(resolve));
@@ -457,11 +440,8 @@ export class ValidationService implements vscode.Disposable {
 		}
 	}
 
-	/** Counts the slice and refreshes the progress tooltip at most every `PROGRESS_MS`. */
+	/** Refreshes the progress tooltip at most every `PROGRESS_MS`. */
 	private afterSlice(lastProgress: number, counts: PassCounts, startedAt: number): number {
-		if (this.running !== undefined) {
-			this.running.sliceCount++;
-		}
 		const now = Date.now();
 		if (now - lastProgress < PROGRESS_MS) {
 			return lastProgress;
@@ -470,10 +450,7 @@ export class ValidationService implements vscode.Disposable {
 		return now;
 	}
 
-	private publish(diagnostics: readonly EcucDiagnostic[], generation: number): void {
-		if (generation !== this.generation) {
-			return;
-		}
+	private publish(diagnostics: readonly EcucDiagnostic[]): void {
 		const batch = createBatch();
 		const caps = validationCaps();
 		for (const diagnostic of diagnostics) {
