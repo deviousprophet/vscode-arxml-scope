@@ -1,0 +1,7 @@
+{"file": ".trellis/tasks/12-07-workspace-validation-hang/prd.md", "reason": "requirements, hypotheses and acceptance criteria"}
+{"file": ".trellis/tasks/12-07-workspace-validation-hang/design.md", "reason": "runner state model, budget, observability"}
+{"file": ".trellis/tasks/12-07-workspace-validation-hang/implement.md", "reason": "ordered checklist and rollback"}
+{"file": ".trellis/tasks/12-07-workspace-validation-hang/research/validation-stuck-analysis.md", "reason": "verified code path and diagnosis plan"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "single owner per state, host lifecycle"}
+{"file": ".trellis/spec/frontend/testing.md", "reason": "assertion and test-harness rules"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "index/validation/engine layer boundaries"}
