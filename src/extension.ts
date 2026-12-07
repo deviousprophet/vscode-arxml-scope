@@ -52,6 +52,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 	indexService.start();
 	const validationService = new ValidationService(indexService);
 	context.subscriptions.push({ dispose: () => validationService.dispose() });
+	const validationLog = vscode.window.createOutputChannel('ARXML Scope Validation');
+	context.subscriptions.push(validationLog);
+	context.subscriptions.push(
+		vscode.commands.registerCommand('vscode-arxml-scope.showValidationStatus', () => {
+			const report = validationService.statusReport();
+			validationLog.appendLine(report);
+			validationLog.show(true);
+			return report;
+		})
+	);
 	registerTextFeatures(context, indexService);
 	// One registry follows document edits and saves so the diff page and the
 	// ECUC editor agree on which rows a merge copy left dirty.

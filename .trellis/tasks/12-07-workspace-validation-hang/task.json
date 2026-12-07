@@ -3,7 +3,7 @@
   "name": "workspace-validation-hang",
   "title": "Workspace validation: never leave 'validating...' stuck",
   "description": "The status bar spinner 'ARXML Scope: validating...' can stay visible indefinitely with no pass in flight. Causes: status hiding is token-gated so a superseded pass never clears it; every index notification cancels and restarts the whole workspace pass; no pass time budget, progress or observable outcome; validation races the engine workspace rebuild queue.",
-  "status": "planning",
+  "status": "in_progress",
   "dev_type": null,
   "scope": null,
   "package": null,

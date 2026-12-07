@@ -412,8 +412,11 @@ suite('plan index and validation rows (extension)', function () {
 		const valuesUri = await index.add('plan-validation-severity.arxml', valuesXml());
 		const validation = new ValidationService(index.service);
 		try {
+			// The activated extension can validate the same workspace with its own
+			// collection, so read the collection this service owns.
+			const published = (): readonly vscode.Diagnostic[] => validation.diagnosticsFor(valuesUri.toString());
 			const severity = (): vscode.DiagnosticSeverity | undefined =>
-				vscode.languages.getDiagnostics(valuesUri).find((item) => item.code === 'valueOutOfRange')?.severity;
+				published().find((item) => item.code === 'valueOutOfRange')?.severity;
 			await waitFor('the warning', () => severity() === vscode.DiagnosticSeverity.Warning);
 			const revision = index.service.revision;
 
@@ -425,10 +428,7 @@ suite('plan index and validation rows (extension)', function () {
 			await waitFor('the republished error', () => severity() === vscode.DiagnosticSeverity.Error);
 
 			assert.strictEqual(index.service.revision, revision, 'no reindex accompanied the change');
-			assert.strictEqual(
-				vscode.languages.getDiagnostics(valuesUri).filter((item) => item.code === 'valueOutOfRange').length,
-				1
-			);
+			assert.strictEqual(published().filter((item) => item.code === 'valueOutOfRange').length, 1);
 		} finally {
 			validation.dispose();
 			index.dispose();

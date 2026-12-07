@@ -41,15 +41,30 @@ export function validateWorkspace(
 }
 
 /**
+ * The caller's wall-clock budget hook. The rule pass stays pure: the host owns
+ * the clock, asks `expired()` between slices, and reads the live accumulator
+ * through `partial` when it stops the pass early.
+ */
+export interface ValidationBudget {
+	expired(): boolean;
+	partial: EcucDiagnostic[];
+}
+
+/**
  * The same rule pass, yielding after bounded batches so the host can keep the
  * extension host responsive. The generator's return value is the complete list.
  */
 export function* validateWorkspaceSlices(
 	index: WorkspaceView,
 	severities: SeveritySettings = DEFAULT_SEVERITIES,
-	crossFileRules: CrossFileMode = 'auto'
+	crossFileRules: CrossFileMode = 'auto',
+	budget?: ValidationBudget
 ): Generator<void, EcucDiagnostic[], void> {
 	const context: ValidationContext = { index, severities, out: [] };
+	if (budget !== undefined) {
+		budget.partial = context.out;
+	}
+	const stopped = (): boolean => budget !== undefined && budget.expired();
 	const { elements, references, definitions } = yield* flattenWorkspace(index);
 	const elementsByParent = new Map<string, IndexElement[]>();
 	const elementsByPath = new Map<string, IndexElement[]>();
@@ -58,15 +73,36 @@ export function* validateWorkspaceSlices(
 	indexReferences(references, referencesBySource);
 	const crossFile = includesCrossFileRules(crossFileRules, definitions.length);
 
+	if (stopped()) {
+		return context.out;
+	}
 	yield* reportBrokenReferences(context, references, crossFile);
+	if (stopped()) {
+		return context.out;
+	}
 	yield* reportDuplicatePaths(context, elementsByPath, elements, referencesBySource, crossFile);
+	if (stopped()) {
+		return context.out;
+	}
 	yield* reportValueProblems(context, elements);
+	if (stopped()) {
+		return context.out;
+	}
 	const multiplicityGroups = new Map<string, MultiplicityGroup>();
 	const multiplicityCounter = { count: 0 };
 	yield* groupMultiplicityElements(multiplicityGroups, elements, multiplicityCounter);
 	yield* groupMultiplicityReferences(multiplicityGroups, references, multiplicityCounter);
+	if (stopped()) {
+		return context.out;
+	}
 	yield* reportMultiplicityGroups(context, multiplicityGroups);
+	if (stopped()) {
+		return context.out;
+	}
 	yield* reportMissingDefinitions(context, elements, references);
+	if (stopped()) {
+		return context.out;
+	}
 	yield* reportMissingRequired(context, elements, definitions, elementsByParent, referencesBySource);
 	return context.out;
 }

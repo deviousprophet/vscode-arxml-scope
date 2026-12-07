@@ -324,9 +324,29 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		return this.engineWorkspace.definitionUsers(definitionPath);
 	}
 
-	/** Resolves after every queued engine workspace operation has run. */
-	async whenEngineIndexSynced(): Promise<void> {
-		await this.engineWorkspace.whenIdle();
+	/**
+	 * Resolves after every queued engine workspace operation has run. With a
+	 * `timeoutMs`, it resolves `false` once the bound is spent so callers can
+	 * proceed with whatever the engine has and report the queue as busy.
+	 */
+	async whenEngineIndexSynced(options?: { timeoutMs?: number }): Promise<boolean> {
+		const idle = this.engineWorkspace.whenIdle();
+		const timeoutMs = options?.timeoutMs;
+		if (timeoutMs === undefined) {
+			await idle;
+			return true;
+		}
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const timedOut = new Promise<boolean>((resolve) => {
+			timer = setTimeout(() => resolve(false), timeoutMs);
+		});
+		try {
+			return await Promise.race([idle.then(() => true), timedOut]);
+		} finally {
+			if (timer !== undefined) {
+				clearTimeout(timer);
+			}
+		}
 	}
 
 	/** Rebuilds every file. Concurrent calls share one build chain. */
