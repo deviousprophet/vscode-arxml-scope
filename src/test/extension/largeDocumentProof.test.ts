@@ -84,11 +84,38 @@ async function waitFor(what: string, predicate: () => boolean, timeoutMs = 120_0
 }
 
 function documentRows(messages: readonly unknown[]): Array<{ id: string; value?: string }> {
-	const last = [...messages]
-		.reverse()
-		.map((message) => message as { document?: { rows?: Array<{ id: string; value?: string }> } })
-		.find((message) => message.document?.rows !== undefined);
-	return last?.document?.rows ?? [];
+	type Row = { id: string; value?: string };
+	type Batch = { type?: string; revision?: number; seq?: number; last?: boolean; rows?: Row[] };
+	const batches = messages
+		.map((message) => message as Batch)
+		.filter((message) => message.type === 'documentRows' && typeof message.seq === 'number');
+	let lastAt = -1;
+	for (let index = batches.length - 1; index >= 0; index--) {
+		if (batches[index].last === true) {
+			lastAt = index;
+			break;
+		}
+	}
+	if (lastAt < 0) {
+		return [];
+	}
+	const revision = batches[lastAt].revision;
+	const bySeq = new Map<number, Row[]>();
+	for (let index = lastAt; index >= 0; index--) {
+		const batch = batches[index];
+		if (batch.revision !== revision || batch.seq === undefined) {
+			continue;
+		}
+		if (!bySeq.has(batch.seq)) {
+			bySeq.set(batch.seq, batch.rows ?? []);
+		}
+		if (batch.seq === 0) {
+			break;
+		}
+	}
+	return [...bySeq.entries()]
+		.sort(([left], [right]) => left - right)
+		.flatMap(([, rows]) => rows);
 }
 
 const register = process.env.ARXML_LARGE_DOC_PROOF === '1' ? suite : suite.skip;

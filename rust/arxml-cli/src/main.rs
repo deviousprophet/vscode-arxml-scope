@@ -10,7 +10,9 @@ use std::process::ExitCode;
 
 use arxml_core::copy::{plan_copy, plan_delete, CopyRange, CopySpec, MissingAncestor};
 use arxml_core::diff::{build_diff_document, DiffHeader, DiffOptions, DiffSide, FileLabel};
-use arxml_core::ecuc::{build_rows, scan_ecuc_values, Document, RowOptions, SourceText};
+use arxml_core::ecuc::{
+    build_rows, scan_ecuc_values, Document, PathSuffixIndex, RowOptions, SourceText,
+};
 use arxml_core::word::{diff_words, WordPair};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -123,7 +125,8 @@ fn rows_command(args: &[String]) -> ExitCode {
         options.sort_except = Some(sort_except.split(',').map(str::to_string).collect());
     }
     let model = scan_ecuc_values(text);
-    let rows = build_rows(&model, &options);
+    let suffix_index = PathSuffixIndex::build(&model.path_index);
+    let rows = build_rows(&model, &suffix_index, &options);
     match serde_json::to_string(&rows) {
         Ok(json) => {
             println!("{json}");

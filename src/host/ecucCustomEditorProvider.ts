@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { isArxmlPath, isEcucValues } from '../core/ecuc/detect';
-import { ReferenceNode, SortMode } from '../core/ecuc/model';
+import { EcucDocumentModel, ReferenceNode, SortMode } from '../core/ecuc/model';
 import { SORT_EXCEPTIONS } from '../core/ecuc/order';
 import { scanEcucValues } from '../core/ecuc/scanner';
 import type { ConditionEntry } from '../core/ecuc/conditionEntry';
@@ -45,7 +45,7 @@ import { followReference, nodeIdForRange, revealRangeInTextEditor } from './navi
 import { watchBootPhases, type BootPhases } from './bootWatchdog';
 import type { BootWatchdog } from './bootWatchdog';
 import { editorShell } from './webviewShell';
-import { editorMessageType, documentHeader } from '../webviewProtocol';
+import { editorMessageType, documentHeader, ROW_BATCH } from '../webviewProtocol';
 import type { EditorWebviewToProvider, MonacoSettings } from '../webviewProtocol';
 import type { ReplaceResult } from '../core/searchModel';
 import type { IndexElement, IndexReference } from '../core/index/indexModel';
@@ -287,6 +287,40 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		});
 	}
 
+	/**
+	 * Posts the row store in bounded batches, yielding to the event loop between
+	 * posts so the extension host stays responsive. A batch sequence is dropped
+	 * as soon as the document moves to another revision.
+	 */
+	private async postRowBatches(
+		panel: vscode.WebviewPanel,
+		document: EcucDocument,
+		revision: number,
+		rows: ReturnType<typeof buildRows>['rows']
+	): Promise<void> {
+		const started = Date.now();
+		const last = Math.max(0, Math.ceil(rows.length / ROW_BATCH) - 1);
+		for (let seq = 0; seq <= last; seq++) {
+			if (document.version !== revision) {
+				return;
+			}
+			const batch = rows.slice(seq * ROW_BATCH, (seq + 1) * ROW_BATCH);
+			await panel.webview.postMessage({
+				type: 'documentRows',
+				revision,
+				seq,
+				last: seq === last,
+				rows: batch
+			});
+			if (seq < last) {
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			}
+		}
+		this.log(
+			`[boot] ${path.basename(document.uri.fsPath)} rows ${Date.now() - started}ms batches ${last + 1}`
+		);
+	}
+
 	public async openCustomDocument(
 		uri: vscode.Uri,
 		context: vscode.CustomDocumentOpenContext,
@@ -423,15 +457,26 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		this.resumeSelection(key);
 		const bootStart = Date.now();
 		const bootName = path.basename(document.uri.fsPath);
-		let model = scanEcucValues(document.text);
-		this.log(`[boot] ${bootName} scan ${Date.now() - bootStart}ms`);
-
+		// Markup first: the shell paints immediately, then the first push scans
+		// after the page says it is ready. A large scan never blocks the panel.
 		panel.webview.options = {
 			enableScripts: true,
 			localResourceRoots: [this.extensionUri],
 		};
 		panel.webview.html = this.html(panel.webview);
 		this.log(`[boot] ${bootName} html ${Date.now() - bootStart}ms`);
+
+		let model: EcucDocumentModel | undefined;
+		const scanModel = (): EcucDocumentModel => {
+			if (model === undefined) {
+				const started = Date.now();
+				model = scanEcucValues(document.text);
+				this.log(
+					`[boot] ${bootName} scan ${Date.now() - started}ms index ${model.pathIndex.size}`
+				);
+			}
+			return model;
+		};
 
 		// Distinguish a script that never ran from an editor that is still mounting.
 		let bootSession: EditorSession | undefined;
@@ -453,13 +498,14 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 				rescanModel();
 			}
 			const revision = document.version;
+			const model = scanModel();
 			const current = this.selections.get(key);
 			const post = (rows: ReturnType<typeof buildRows>['rows']): void => {
-				// The page owns the row store; a re-scan replaces it without markup.
+				// Header first, then bounded row batches. The page owns the row
+				// store; a re-scan replaces it without markup.
 				void panel.webview.postMessage({
 					type: 'document',
 					document: {
-						rows,
 						selectedId: current,
 						header: documentHeader(model),
 						settings: monacoSettings(),
@@ -467,23 +513,30 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 						dirty: document.dirty
 					},
 				});
+				void this.postRowBatches(panel, document, revision, rows);
 			};
 			const active = bootSession;
-			const localRows = buildRows(model, this.rowOptions(key)).rows;
-			post(localRows);
 			const engineSession = this.activeEngineSession(active);
 			if (engineSession !== undefined) {
+				// The engine is the single row producer. The TypeScript build is
+				// only the fallback when the engine cannot answer.
 				void this.engineRows(engineSession)
 					.then((rows) => {
-						// A reply computed from an older engine document must not overwrite
-						// the newer local rows; the page only drops a lower revision.
 						if (document.version === revision) {
 							post(rows);
 						}
 					})
 					.catch((error) => {
-						this.log(`[engine] rows failed: ${error instanceof Error ? error.message : String(error)}`);
+						this.log(
+							`[engine] rows failed: ${error instanceof Error ? error.message : String(error)}; using TypeScript rows`
+						);
+						if (document.version === revision) {
+							post(buildRows(model, this.rowOptions(key)).rows);
+						}
 					});
+			} else {
+				this.log(`[boot] ${path.basename(document.uri.fsPath)} engine unavailable; using TypeScript rows`);
+				post(buildRows(model, this.rowOptions(key)).rows);
 			}
 			this.updateTitle(session);
 		};
@@ -508,7 +561,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 				if (state.stale) {
 					rescanModel();
 				}
-				return model;
+				return scanModel();
 			},
 			push,
 			rescan: () => {
@@ -1056,8 +1109,30 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		// host's current entries and the row document so a reload cannot show
 		// stale values or an empty tree.
 		void session.panel.webview.postMessage({ type: 'conditions', entries: this.conditionEntries });
+		this.postLargeFileNotice(session);
 		session.push();
 		this.postCopyDirty(session);
+	}
+
+	/**
+	 * Above `largeFileMB` the editor still opens; the page is told that rows
+	 * arrive in batches so an empty-looking tree is understood as progress.
+	 * The editor deliberately has no size gate.
+	 */
+	private postLargeFileNotice(session: EditorSession): void {
+		const limitMb = vscode.workspace
+			.getConfiguration('arxmlScope.ecuc.editor')
+			.get<number>('largeFileMB', 50);
+		const bytes = Buffer.byteLength(session.document.text, 'utf8');
+		if (bytes < limitMb * 1048576) {
+			return;
+		}
+		const sizeMb = (bytes / 1048576).toFixed(1);
+		void session.panel.webview.postMessage({
+			type: 'notice',
+			message: `${sizeMb} MB document: rows are built in batches, so the editor stays responsive while they arrive.`,
+			kind: 'info'
+		});
 	}
 
 	private handleConditions(

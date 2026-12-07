@@ -14,7 +14,7 @@ import { sleep } from './testUtils';
 
 interface PushedDocument {
 	type?: string;
-	document?: { rows?: Array<{ label?: string }> };
+	rows?: Array<{ label?: string }>;
 }
 
 interface StubPanel {
@@ -75,10 +75,10 @@ suite('provider definitions (extension)', () => {
 		stub.send({ type: 'ready' });
 		await sleep(50);
 
-		const first = stub.messages.filter((message) => message.type === 'document').pop();
-		assert.ok(first?.document?.rows, 'the initial push carries rows');
+		const first = stub.messages.filter((message) => message.type === 'documentRows').pop();
+		assert.ok(first?.rows, 'the initial push carries rows');
 		assert.ok(
-			first!.document!.rows!.some((row) => row.label === 'TimeoutSeconds'),
+			first!.rows!.some((row) => row.label === 'TimeoutSeconds'),
 			'the parameter row is present'
 		);
 

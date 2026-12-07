@@ -14,7 +14,7 @@ use crate::index::DefinitionInfo;
 
 use super::model::{
     last_short_name, resolve_path, Annotation, ContainerNode, EcucDocumentModel, ModuleNode,
-    ParameterNode, PathIndex, ReferenceNode, SortMode, Suffixes,
+    ParameterNode, PathIndex, PathSuffixIndex, ReferenceNode, SortMode, Suffixes,
 };
 use super::node_id::{build_node_index, NodeIndex};
 use super::order::{order_containers, order_members, order_modules, SORT_EXCEPTIONS};
@@ -123,6 +123,7 @@ struct BuildContext<'a> {
     sort: String,
     except: Vec<String>,
     path_index: &'a PathIndex,
+    suffix_index: &'a PathSuffixIndex,
     conditions: HashMap<String, ConditionValue>,
 }
 
@@ -146,7 +147,11 @@ const UNFORMATTED_TYPES: [&str; 6] = [
 ];
 
 /// Builds the row document from the model.
-pub fn build_rows(model: &EcucDocumentModel, options: &RowOptions) -> Vec<Row> {
+pub fn build_rows(
+    model: &EcucDocumentModel,
+    suffix_index: &PathSuffixIndex,
+    options: &RowOptions,
+) -> Vec<Row> {
     let mut ctx = BuildContext {
         index: build_node_index(model),
         sort: options.sort.clone().unwrap_or_else(|| "all".to_string()),
@@ -155,6 +160,7 @@ pub fn build_rows(model: &EcucDocumentModel, options: &RowOptions) -> Vec<Row> {
             .clone()
             .unwrap_or_else(|| SORT_EXCEPTIONS.iter().map(|s| s.to_string()).collect()),
         path_index: &model.path_index,
+        suffix_index,
         conditions: options.conditions.clone().unwrap_or_default(),
     };
     let mut rows = Vec::new();
@@ -396,7 +402,8 @@ fn reference_row(
         .target_raw_path
         .clone()
         .unwrap_or_else(|| value.clone());
-    let same_file = !raw.is_empty() && resolve_path(ctx.path_index, &raw).is_some();
+    let same_file =
+        !raw.is_empty() && resolve_path(ctx.path_index, ctx.suffix_index, &raw).is_some();
     let condition = own_condition(&reference.suffixes, ctx);
     let mut meta = Vec::new();
     let has_context = reference.instance && !reference.context_paths.is_empty();

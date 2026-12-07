@@ -87,3 +87,48 @@ generator in `src/test/benchmarks/` and the generated file out of git.
 materialisation (string building, haystack, meta parts). The acceptance target is < 2 s for the
 185k-row build with the reference-dense fixture on the dev machine, verified by the committed
 benchmark.
+
+## D1 implementation and measurements (2026-12-08)
+
+Fixture: `src/test/benchmarks/ecucReferenceDenseFixture.ts`, generated at runtime (never written to
+git). Defaults produce 2 modules, 73,000 containers, 103,000 parameters, 20,000 references that omit
+`/SyntheticPkg` (so they resolve through a suffix), 73,003 `pathIndex` keys, 196,002 rows and 970,024
+source lines.
+
+Benchmark: `npm run benchmark -- ecucReferenceDense`. It prints one JSON record and fails when the
+row build is not `< REFERENCE_DENSE_TARGET_MS` (2,000 ms), so the threshold encodes the acceptance
+target rather than the current number.
+
+| Stage | Before D1 (old `suffixMatches` scan) | After D1 (last-segment buckets) |
+|---|---|---|
+| `scanEcucValues` | not the reported hotspot | 663–674 ms |
+| `buildRows` | **45,486 ms** | **812–844 ms** |
+| rows built | 196,002 | 196,002 |
+
+The old build spent ~56× the acceptance budget; the indexed lookup is ~56× faster and 2.4× under
+the 2 s target. CPU profile shape is unchanged otherwise: the remaining time is row materialisation.
+
+Implementation: `src/core/ecuc/resolve.ts` (`buildPathLookup` / `PathLookup`, bucket by last
+segment, exact-then-longest-unique-suffix preserved) threaded once through `BuildContext` in
+`renderRows.ts`; `rust/arxml-core/src/ecuc/model.rs` (`PathSuffixIndex`) built in
+`Document::rescan` and used by `rows.rs::reference_row`. `src/test/core/resolve.test.ts` carries a
+brute-force oracle parity test; Rust unit tests cover exact, unique suffix, ambiguous duplicate
+short names and a missing last segment.
+
+## D2/D3/D4/D5 evidence (2026-12-08)
+
+- D2: `EcucEditorProvider.push()` now has one producer: engine rows when an engine session exists
+  (TypeScript `buildRows` only on the fallback path, with a logged fallback). `editing.test.ts`
+  asserts exactly one `document` delivery per push with a live engine session.
+- D3: the protocol splits `document` (header/settings/revision/dirty/selection, no rows) from
+  `documentRows` batches of `ROW_BATCH = 2,000`. The host yields to the event loop between batches
+  and drops the rest of a sequence when `document.version` moves. The page stores batches in
+  `src/webview/rowBatches.ts`; `src/test/webview/rowBatches.test.ts` covers out-of-order buffering,
+  stale revisions, duplicates and the empty sequence.
+- D4: `startEditor` sets `panel.webview.html` before any scan; the first scan runs lazily in
+  `handleReady`'s push. Boot logs now carry `html`, `scan … index`, and `rows … batches`.
+- D5: `arxmlScope.ecuc.editor.largeFileMB` (default 50, minimum 1) emits one informational notice
+  above the threshold; the editor still opens and rows still arrive in batches.
+
+Gates run: `check-types`, `lint` (includes `design:lint`), `test` (909 passing, 7 pending),
+`engine:smoke`, `rust:test`, `rust:fmt`, `rust:clippy`, `benchmark`.

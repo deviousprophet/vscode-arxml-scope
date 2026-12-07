@@ -71,9 +71,20 @@ suite('editor reveal (AC4, AC5)', () => {
 		const rows = buildRows(model, { sort: 'all', sortExcept: [] }).rows;
 		const message: EditorProviderToWebview = {
 			type: 'document',
-			document: { rows, selectedId: id },
+			document: { selectedId: id },
 		};
+		const rowsMessage: EditorProviderToWebview = {
+			type: 'documentRows',
+			revision: 1,
+			seq: 0,
+			last: true,
+			rows,
+		};
+		assert.ok(message.type === 'document');
 		assert.strictEqual(message.document.selectedId, id, 'exactly one selection is requested');
-		assert.ok(message.document.rows.some((row: EcucRow) => row.id === id), 'the selected row is in the data');
+		assert.ok(
+			rowsMessage.type === 'documentRows' && rowsMessage.rows.some((row: EcucRow) => row.id === id),
+			'the selected row is in the batch data'
+		);
 	});
 });

@@ -84,6 +84,7 @@ import {
 } from './components/sidebar/conditionsPanel/conditionsPanel';
 import { installConsoleErrors } from './render/pageError';
 import { postToHost, readPageState, resetVsCodeApi, writePageState } from './vscodeApi';
+import { RowBatchStore } from './rowBatches';
 
 let rows: EcucRow[] = [];
 let rowById = new Map<string, EcucRow>();
@@ -179,6 +180,17 @@ let resolvedRenames = new Map<string, string>();
 let localUndoActive = false;
 let editSequence = 0;
 let hostRevision = 0;
+/**
+ * Header, selection and the push's edit/history expectation. The rows
+ * themselves live in `rowBatches`, which understands revisions and gaps.
+ */
+interface PendingRows {
+	selectedId?: string;
+	header?: EditorDocumentHeader;
+	expected: 'edit' | 'history' | undefined;
+}
+let pendingRows: PendingRows | undefined;
+const rowBatches = new RowBatchStore();
 /** Row ids a merge copy wrote into this document and the user has not saved. */
 let copiedIds = new Set<string>();
 /** True once the host proves it speaks the revisioned edit protocol. */
@@ -3072,6 +3084,10 @@ function dispatchDocumentMessage(message: EditorProviderToWebview): boolean {
 		handleDocumentMessage(message);
 		return true;
 	}
+	if (message.type === 'documentRows') {
+		handleDocumentRowsMessage(message);
+		return true;
+	}
 	if (message.type === 'documentPatch') {
 		handleDocumentPatchMessage(message);
 		return true;
@@ -3218,10 +3234,32 @@ function handleDocumentMessage(message: EditorMessage<'document'>): void {
 	const expected = beginAuthoritativePush();
 	optimisticValues.clear();
 	applySettings(message.document.settings);
-	applyRows(message.document.rows, message.document.header, message.document.selectedId);
+	const revision = message.document.revision ?? hostRevision;
+	rowBatches.begin(revision);
+	pendingRows = {
+		selectedId: message.document.selectedId,
+		header: message.document.header,
+		expected
+	};
+	if (rows.length === 0) {
+		applyRows([], message.document.header, message.document.selectedId);
+	}
+}
+
+function handleDocumentRowsMessage(message: EditorMessage<'documentRows'>): void {
+	if (message.revision < hostRevision) {
+		return;
+	}
+	const complete = rowBatches.accept(message);
+	if (complete === undefined || pendingRows === undefined) {
+		return;
+	}
+	const pending = pendingRows;
+	pendingRows = undefined;
+	applyRows(complete, pending.header, pending.selectedId);
 	validateHistory(editorHistory.entries[editorHistory.cursor - 1]);
 	updateErrorState();
-	endAuthoritativePush(expected);
+	endAuthoritativePush(pending.expected);
 }
 
 function handleDocumentPatchMessage(message: EditorMessage<'documentPatch'>): void {

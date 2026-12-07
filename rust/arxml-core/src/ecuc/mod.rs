@@ -14,7 +14,7 @@ pub mod syscond;
 pub mod text;
 pub mod validate;
 
-pub use model::{EcucDocumentModel, Range, SortMode};
+pub use model::{EcucDocumentModel, PathSuffixIndex, Range, SortMode};
 pub use node_id::{build_node_index, NodeIndex};
 pub use projection::project as project_index;
 pub use rows::{build_rows, Row, RowOptions};
@@ -35,6 +35,7 @@ pub struct Document {
     text: SourceText,
     model: EcucDocumentModel,
     index: NodeIndex,
+    suffix_index: PathSuffixIndex,
     options: RowOptions,
     rows: Vec<Row>,
 }
@@ -50,6 +51,7 @@ impl Document {
             text: SourceText::new(text),
             model: EcucDocumentModel::default(),
             index: NodeIndex::default(),
+            suffix_index: PathSuffixIndex::default(),
             options,
             rows: Vec::new(),
         };
@@ -60,7 +62,8 @@ impl Document {
     fn rescan(&mut self) {
         self.model = scanner::scan_ecuc_values(self.text.as_str().to_string());
         self.index = build_node_index(&self.model);
-        self.rows = build_rows(&self.model, &self.options);
+        self.suffix_index = PathSuffixIndex::build(&self.model.path_index);
+        self.rows = build_rows(&self.model, &self.suffix_index, &self.options);
     }
 
     pub fn text_len(&self) -> usize {
@@ -107,7 +110,7 @@ impl Document {
     /// Sets the rows' options and rebuilds the cached row store.
     pub fn set_options(&mut self, options: RowOptions) {
         self.options = options;
-        self.rows = build_rows(&self.model, &self.options);
+        self.rows = build_rows(&self.model, &self.suffix_index, &self.options);
     }
 
     pub fn rows(&self) -> &[Row] {
@@ -224,7 +227,7 @@ impl Document {
         }
         let previous = std::mem::take(&mut self.rows);
         self.index = build_node_index(&self.model);
-        self.rows = build_rows(&self.model, &self.options);
+        self.rows = build_rows(&self.model, &self.suffix_index, &self.options);
         Some(diff_rows(&previous, &self.rows))
     }
 
@@ -1019,7 +1022,7 @@ mod tests {
 
     /// A rename must leave the rows byte-for-byte equal to a rebuild from the model.
     fn assert_matches_rebuild(document: &Document) {
-        let rebuilt = build_rows(&document.model, &document.options);
+        let rebuilt = build_rows(&document.model, &document.suffix_index, &document.options);
         assert_eq!(
             serde_json::to_value(document.rows()).unwrap(),
             serde_json::to_value(&rebuilt).unwrap(),

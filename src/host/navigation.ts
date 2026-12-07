@@ -17,7 +17,7 @@
  */
 import * as vscode from 'vscode';
 import { EcucDocumentModel, Range, ReferenceNode } from '../core/ecuc/model';
-import { resolvePath } from '../core/ecuc/resolve';
+import { pathLookupOf, resolvePath } from '../core/ecuc/resolve';
 import { LineIndex } from '../core/text/offsets';
 import { NodeEntry, NodeIndex } from '../core/ecuc/nodeId';
 
@@ -132,7 +132,7 @@ export function followReference(model: EcucDocumentModel, reference: ReferenceNo
 	if (raw === '') {
 		return { ok: false, reason: `"${reference.name}" has no target path.` };
 	}
-	const range = resolvePath(model.pathIndex, raw);
+	const range = resolvePath(pathLookupOf(model.pathIndex), raw);
 	if (!range) {
 		return { ok: false, reason: `No same-file target for "${raw}" (absent or ambiguous).` };
 	}

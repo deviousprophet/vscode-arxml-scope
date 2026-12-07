@@ -41,7 +41,10 @@ import { repoRoot, sleep } from './testUtils';
 
 interface StubMessage {
 	type?: string;
-	document?: { rows?: EcucRow[]; selectedId?: string; revision?: number; dirty?: boolean };
+	document?: { selectedId?: string; revision?: number; dirty?: boolean };
+	rows?: EcucRow[];
+	seq?: number;
+	last?: boolean;
 	patch?: { at: number; remove: number; rows: EcucRow[]; structural: boolean };
 	message?: string;
 	nodeId?: string;
@@ -207,7 +210,36 @@ function lastModel(stub: StubPanel): NonNullable<StubMessage['document']> {
 }
 
 function lastRows(stub: StubPanel): EcucRow[] {
-	return lastModel(stub).rows ?? [];
+	const revision = lastModel(stub).revision;
+	const batches = stub.messages.filter(
+		(message) =>
+			message.type === 'documentRows' &&
+			(revision === undefined || message.revision === revision) &&
+			typeof message.seq === 'number'
+	);
+	let lastAt = -1;
+	for (let index = batches.length - 1; index >= 0; index--) {
+		if (batches[index].last === true) {
+			lastAt = index;
+			break;
+		}
+	}
+	if (lastAt < 0) {
+		return [];
+	}
+	const bySeq = new Map<number, EcucRow[]>();
+	for (let index = lastAt; index >= 0; index--) {
+		const message = batches[index];
+		if (!bySeq.has(message.seq!)) {
+			bySeq.set(message.seq!, message.rows ?? []);
+		}
+		if (message.seq === 0) {
+			break;
+		}
+	}
+	return [...bySeq.entries()]
+		.sort(([left], [right]) => left - right)
+		.flatMap(([, rows]) => rows);
 }
 
 /** A fresh scan rendered exactly as the provider renders it, for the staleness check. */
@@ -841,11 +873,19 @@ suite('editor value editing (AC1–AC9)', () => {
 		assert.ok(!parameter.meta.some((part) => part.text.indexOf('(= 0x') === 0), 'hex is no longer Document meta');
 
 		const postedRows = buildRows(model, { sort: 'all', sortExcept: [] }).rows;
-		const message: EditorProviderToWebview = {
+		const document: EditorProviderToWebview = {
 			type: 'document',
-			document: { rows: postedRows, header: documentHeader(model) },
+			document: { header: documentHeader(model) },
 		};
-		assert.ok(message.document.rows.length > 0, 'the host posts a row document, not HTML');
+		const rowsMessage: EditorProviderToWebview = {
+			type: 'documentRows',
+			revision: 1,
+			seq: 0,
+			last: true,
+			rows: postedRows,
+		};
+		assert.ok(document.type === 'document' && document.document.header !== undefined);
+		assert.ok(rowsMessage.type === 'documentRows' && rowsMessage.rows.length > 0, 'the host posts rows after the header');
 	});
 
 	test('§2.2: the region is recomputed from a fresh scan, never replayed from an offset', () => {
@@ -1578,8 +1618,18 @@ suite('plan coverage: EDIT through the engine', () => {
 
 			await enginePanel.send({ type: 'ready' });
 			await legacyPanel.send({ type: 'ready' });
+			await waitFor('the engine starting rows', () => lastRows(enginePanel).length > 0);
+			assert.strictEqual(
+				enginePanel.messages.filter((message) => message.type === 'document').length,
+				1,
+				'one row delivery per push with a live engine session'
+			);
 			const before = lastRows(enginePanel);
-			assert.deepStrictEqual(before, expectedRows(copies.engineDocument.getText()), 'the starting rows');
+			assert.deepStrictEqual(
+				JSON.parse(JSON.stringify(before)),
+				JSON.parse(JSON.stringify(expectedRows(copies.engineDocument.getText()))),
+				'the starting rows'
+			);
 
 			const nodeId = parameterId(copies.engineDocument.getText(), 'Count');
 			await enginePanel.send({ type: 'edit', nodeId, value: '42' });
@@ -1605,7 +1655,15 @@ suite('plan coverage: EDIT through the engine', () => {
 
 			await enginePanel.send({ type: 'ready' });
 			await legacyPanel.send({ type: 'ready' });
-			assert.deepStrictEqual(lastRows(enginePanel), lastRows(legacyPanel), 'both panels show identical rows');
+			const editedValue = (panel: StubPanel): string | undefined =>
+				lastRows(panel).find((row) => row.label === 'Count')?.value;
+			await waitFor('the engine row refresh', () => editedValue(enginePanel) === '42');
+			await waitFor('the legacy row refresh', () => editedValue(legacyPanel) === '42');
+			assert.deepStrictEqual(
+				JSON.parse(JSON.stringify(lastRows(enginePanel))),
+				JSON.parse(JSON.stringify(lastRows(legacyPanel))),
+				'both panels show identical rows'
+			);
 		} finally {
 			resolved.dispose();
 			await sleep(50);
@@ -1686,16 +1744,30 @@ suite('plan coverage: EDIT through the engine', () => {
 				await waitFor('the undo row patch', () => patchCount() >= 2);
 				assert.ok(!stub.panel.title.includes('•'), 'undo never adds a duplicate title marker');
 				await stub.send({ type: 'ready' });
+				await waitFor('the re-pushed rows', () =>
+					lastRows(stub).find((row) => row.label === 'Count')?.value === '7'
+				);
 				assert.strictEqual(lastRows(stub).find((row) => row.label === 'Count')?.value, '7');
-				assert.deepStrictEqual(lastRows(stub), expectedRows(original), 'the rows follow the undo');
+				assert.deepStrictEqual(
+					JSON.parse(JSON.stringify(lastRows(stub))),
+					JSON.parse(JSON.stringify(expectedRows(original))),
+					'the rows follow the undo'
+				);
 
 				await document.redo();
 				await waitFor('one redo to re-apply the edit', () => document.getText() === edited);
 				await waitFor('the redo row patch', () => patchCount() >= 3);
 				assert.ok(!stub.panel.title.includes('•'), 'redo never adds a duplicate title marker');
 				await stub.send({ type: 'ready' });
+				await waitFor('the redo re-pushed rows', () =>
+					lastRows(stub).find((row) => row.label === 'Count')?.value === '42'
+				);
 				assert.strictEqual(lastRows(stub).find((row) => row.label === 'Count')?.value, '42');
-				assert.deepStrictEqual(lastRows(stub), expectedRows(edited), 'the rows follow the redo');
+				assert.deepStrictEqual(
+					JSON.parse(JSON.stringify(lastRows(stub))),
+					JSON.parse(JSON.stringify(expectedRows(edited))),
+					'the rows follow the redo'
+				);
 			} finally {
 				resolved.dispose();
 			}

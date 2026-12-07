@@ -25,7 +25,7 @@ import {
 	lastShortName,
 } from './model';
 import { ConditionState, ConditionValue, evaluateSyscond } from './syscond';
-import { resolvePath } from './resolve';
+import { pathLookupOf, PathLookup, resolvePath } from './resolve';
 import { SORT_EXCEPTIONS, orderContainers, orderMembers, orderModules } from './order';
 import { haystack } from './haystack';
 import { NodeIndex, buildNodeIndex } from './nodeId';
@@ -141,7 +141,7 @@ interface BuildContext {
 	index: NodeIndex;
 	sort: SortMode;
 	except: readonly string[];
-	pathIndex: Map<string, Range>;
+	pathLookup: PathLookup;
 	conditions: ReadonlyMap<string, ConditionValue>;
 	definitions?: DefinitionLookup;
 	ambiguousDefinitions?: (definitionRef: string) => number;
@@ -168,7 +168,7 @@ function buildContext(model: EcucDocumentModel, options: RowBuildOptions): Build
 		index: buildNodeIndex(model),
 		sort: options.sort ?? 'all',
 		except: options.sortExcept ?? SORT_EXCEPTIONS,
-		pathIndex: model.pathIndex,
+		pathLookup: pathLookupOf(model.pathIndex),
 		conditions: options.conditions ?? EMPTY_CONDITIONS,
 		definitions: options.definitions,
 		ambiguousDefinitions: options.ambiguousDefinitions,
@@ -573,7 +573,7 @@ interface ReferenceTarget {
 function referenceTarget(reference: ReferenceNode, ctx: BuildContext): ReferenceTarget {
 	const value = referenceValue(reference);
 	const raw = reference.targetRawPath ?? value;
-	const sameFile = resolvesInFile(ctx.pathIndex, raw);
+	const sameFile = resolvesInFile(ctx.pathLookup, raw);
 	const crossFile = sameFile ? undefined : crossFileResolution(ctx, raw, reference.targetDest);
 	return targetView(value, raw, sameFile, crossFile);
 }
@@ -595,8 +595,8 @@ function targetView(
 	return { value, raw, followable: crossFile?.followable === true, reason: crossFile?.reason };
 }
 
-function resolvesInFile(pathIndex: Map<string, Range>, raw: string): boolean {
-	return raw !== '' && resolvePath(pathIndex, raw) !== undefined;
+function resolvesInFile(pathLookup: PathLookup, raw: string): boolean {
+	return raw !== '' && resolvePath(pathLookup, raw) !== undefined;
 }
 
 function crossFileResolution(

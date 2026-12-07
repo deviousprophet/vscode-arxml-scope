@@ -25,7 +25,11 @@ import { sleep } from './testUtils';
 
 interface StubMessage {
 	type?: string;
-	document?: { rows?: EcucRow[]; selectedId?: string };
+	document?: { selectedId?: string; revision?: number };
+	rows?: EcucRow[];
+	revision?: number;
+	seq?: number;
+	last?: boolean;
 	nodeId?: string;
 }
 
@@ -188,6 +192,41 @@ function initialPayload(html: string): { rows: EcucRow[]; selectedId?: string } 
 	return { rows: [] };
 }
 
+/** The rows of the most recent completed batch sequence. */
+function pushedRows(stub: StubPanel): EcucRow[] {
+	const documentMessage = stub.messages.filter((message) => message.type === 'document').at(-1);
+	const revision = documentMessage?.document?.revision;
+	const batches = stub.messages.filter(
+		(message) =>
+			message.type === 'documentRows' &&
+			message.seq !== undefined &&
+			(revision === undefined || message.revision === revision)
+	);
+	let lastAt = -1;
+	for (let index = batches.length - 1; index >= 0; index--) {
+		if (batches[index].last === true) {
+			lastAt = index;
+			break;
+		}
+	}
+	if (lastAt < 0) {
+		return [];
+	}
+	const bySeq = new Map<number, EcucRow[]>();
+	for (let index = lastAt; index >= 0; index--) {
+		const batch = batches[index];
+		if (!bySeq.has(batch.seq!)) {
+			bySeq.set(batch.seq!, batch.rows ?? []);
+		}
+		if (batch.seq === 0) {
+			break;
+		}
+	}
+	return [...bySeq.entries()]
+		.sort(([left], [right]) => left - right)
+		.flatMap(([, rows]) => rows);
+}
+
 suite('editor re-scan (design §1.5, §2.2)', () => {
 	test('§1.5: an accepted edit re-scans and pushes the refreshed rows', async () => {
 		await withScratchDocument('rescan.arxml', async (uri, document) => {
@@ -201,21 +240,26 @@ suite('editor re-scan (design §1.5, §2.2)', () => {
 			assert.strictEqual(stub.messages.length, 0, 'nothing is pushed before the document changes');
 
 			await replaceValue(stub, document, '7', '8');
-			await sleep(100);
+			await waitFor('the pushed rows', () => pushedRows(stub).length > 0);
 
 			const pushes = stub.messages.filter((message) => message.type === 'document');
 			assert.strictEqual(pushes.length, 1, 'exactly one push per accepted edit');
-			const pushed = pushes.at(-1)!;
-			assert.ok(Array.isArray(pushed.document?.rows), 'the payload is row data, not a tree string');
-			assert.ok(pushed.document!.rows.some((row) => row.kind === 'parameter' && row.value === '8'), 'the new value');
-			assert.ok(!pushed.document!.rows.some((row) => row.kind === 'parameter' && row.value === '7'), 'not the stale one');
+			const pushedRowsNow = pushedRows(stub);
+			assert.ok(pushedRowsNow.some((row) => row.kind === 'parameter' && row.value === '8'), 'the new value');
+			assert.ok(!pushedRowsNow.some((row) => row.kind === 'parameter' && row.value === '7'), 'not the stale one');
 
-			// The page listener must not outlive the panel.
+			// The page listener must not outlive the panel. Let the first edit's
+			// answer and dirty push land before the panel is closed.
+			await sleep(50);
 			stub.dispose();
 			const pushedBeforeDispose = stub.messages.length;
 			await stub.send({ type: 'edit', nodeId: '/missing', field: 'value', value: '9' });
 			await sleep(50);
-			assert.strictEqual(stub.messages.length, pushedBeforeDispose, 'a disposed panel is not refreshed');
+			assert.strictEqual(
+				stub.messages.length,
+				pushedBeforeDispose,
+				`a disposed panel is not refreshed (${stub.messages.slice(pushedBeforeDispose).map((message) => message.type).join(',')})`
+			);
 		});
 	});
 
@@ -252,11 +296,12 @@ suite('editor re-scan (design §1.5, §2.2)', () => {
 			assert.strictEqual(stub.messages.at(-1)?.nodeId, id);
 
 			await replaceValue(stub, document, '7', '8');
+			await waitFor('the re-scan rows', () => pushedRows(stub).some((row) => row.id === id));
 
 			const refreshed = stub.messages.filter((message) => message.type === 'document').at(-1);
 			assert.ok(refreshed, 'the re-scan is pushed');
 			assert.strictEqual(refreshed.document?.selectedId, id, 'the selection survives the re-scan');
-			assert.ok(refreshed.document?.rows?.some((row) => row.id === id), 'the node is still in the row data');
+			assert.ok(pushedRows(stub).some((row) => row.id === id), 'the node is still in the row data');
 		});
 	});
 
@@ -275,9 +320,9 @@ suite('editor re-scan (design §1.5, §2.2)', () => {
 			try {
 				await config.update('sort', 'declaration', vscode.ConfigurationTarget.Global);
 				await waitFor('the settings re-render', () =>
-					stub.messages.some((message) => message.type === 'document')
+					stub.messages.some((message) => message.type === 'documentRows')
 				);
-				const rows = stub.messages.filter((message) => message.type === 'document').at(-1)!.document!.rows ?? [];
+				const rows = pushedRows(stub);
 				const order = rows.map((row) => row.label);
 				assert.ok(order.indexOf('ContZ') < order.indexOf('ContA'), 'declaration order is pushed now');
 			} finally {
