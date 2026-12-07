@@ -27,9 +27,10 @@ The host owns documents, scans, writes and persistence. A Rust engine process is
 required at activation (`src/host/engine/engineLoader.ts`, `npm run engine:build`); it
 serves the engine-checked scanner, rows, edit plans, diff and copy plans. The editor
 validates an edit against the engine model, applies the returned span as one
-`WorkspaceEdit`, and replaces the resulting row through a `documentPatch`; the full
-row store is still built in TypeScript when a panel opens and after a structural
-change. Each page owns its row store, selection, collapse, search and scroll state;
+`WorkspaceEdit`, and replaces the resulting row through a `documentPatch`; the engine is
+the single row producer when its session is available, and rows reach the page in
+bounded `documentRows` batches (the TypeScript `buildRows` path is the logged
+fallback). Each page owns its row store, selection, collapse, search and scroll state;
 the editor page also owns its sidebar state. The only cross-runtime channel is the
 typed protocol in `src/webviewProtocol.ts` or `src/diffProtocol.ts`.
 
@@ -112,7 +113,8 @@ export function editorShell(assets: WebviewShellAssets): string;
 
 // src/webviewProtocol.ts
 export type EditorProviderToWebview =
-  | { type: 'document'; document: EditorDocumentPayload } // rows, selectedId, header, settings, revision, dirty
+  | { type: 'document'; document: EditorDocumentPayload } // selectedId, header, settings, revision, dirty
+  | { type: 'documentRows'; revision: number; seq: number; last: boolean; rows: EcucRow[] }
   | { type: 'documentPatch'; patch: EditorRowPatch; header?: EditorDocumentHeader; selectedId?: string; revision?: number; dirty?: boolean }
   | { type: 'editResult'; editId: number; ok: boolean; reason?: string; revision: number }
   | { type: 'dirty'; dirty: boolean; revision: number }

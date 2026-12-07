@@ -89,6 +89,7 @@ sort exceptions, conditional disable, references.
 | ROW-07 | false condition on an ancestor and true on the child | child disabledBy `ancestor`, not `self` |
 | ROW-08 | `sortExcept` tail inside a longer path | exception applies by tail only |
 | ROW-09 | sort all with identical keys | stable, declaration order preserved |
+| ROW-10 | reference-dense fixture (engine vs TypeScript) | identical rows through the bucketed suffix lookup |
 
 ## COND — SW-SYSCOND and conditions
 
@@ -185,6 +186,12 @@ virtualization.
 | TREE-04 | 150k rows scroll to the end and back | Monaco window rebuilds, no height drift |
 | TREE-05 | copy a multi-row selection | one line per display row, Document indentation preserved |
 | TREE-06 | sticky scroll at the end of the file | scope header stays valid (the model keeps one trailing newline) |
+| TREE-07 | out-of-order row batches | wait for the gap and install the sequence once |
+| TREE-08 | in-order row batches across calls | every chunk accumulates, nothing is dropped |
+| TREE-09 | empty final row batch | completes an empty row store |
+| TREE-10 | row batch from an older revision | dropped |
+| TREE-11 | begin() with an incomplete previous sequence | previous sequence dropped |
+| TREE-12 | open, edit, save and revert above the TextDocument ceiling | works without a TextDocument (opt-in proof) |
 
 ## SEARCH — search
 

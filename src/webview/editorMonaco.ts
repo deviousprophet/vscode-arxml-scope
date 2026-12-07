@@ -3241,10 +3241,20 @@ function endAuthoritativePush(expected: 'edit' | 'history' | undefined): void {
 	}
 }
 
+/** Finishes the history step of a row sequence abandoned for a newer revision. */
+function abandonPendingRows(): void {
+	const pending = pendingRows;
+	pendingRows = undefined;
+	if (pending !== undefined) {
+		endAuthoritativePush(pending.expected);
+	}
+}
+
 function handleDocumentMessage(message: EditorMessage<'document'>): void {
 	if (!acceptRevision(message.document.revision)) {
 		return;
 	}
+	abandonPendingRows();
 	const expected = beginAuthoritativePush();
 	optimisticValues.clear();
 	applySettings(message.document.settings);
@@ -3261,11 +3271,11 @@ function handleDocumentMessage(message: EditorMessage<'document'>): void {
 }
 
 function handleDocumentRowsMessage(message: EditorMessage<'documentRows'>): void {
-	if (message.revision < hostRevision) {
+	if (message.revision < hostRevision || pendingRows === undefined) {
 		return;
 	}
 	const complete = rowBatches.accept(message);
-	if (complete === undefined || pendingRows === undefined) {
+	if (complete === undefined) {
 		return;
 	}
 	const pending = pendingRows;

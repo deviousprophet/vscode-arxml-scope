@@ -20,6 +20,8 @@ interface Sequence {
 	next: number;
 	last: number;
 	batches: Map<number, EcucRow[]>;
+	/** Every contiguous row accepted so far, across calls. */
+	rows: EcucRow[];
 }
 
 /** Stores one batch; the caller only passes a batch it has not seen before. */
@@ -30,15 +32,13 @@ function storeBatch(sequence: Sequence, batch: RowBatch): void {
 	}
 }
 
-/** Removes and returns every contiguous batch starting at `sequence.next`. */
-function drainBatches(sequence: Sequence): EcucRow[] {
-	const rows: EcucRow[] = [];
+/** Appends every contiguous batch starting at `sequence.next`. */
+function drainBatches(sequence: Sequence): void {
 	while (sequence.batches.has(sequence.next)) {
-		rows.push(...(sequence.batches.get(sequence.next) ?? []));
+		sequence.rows.push(...(sequence.batches.get(sequence.next) ?? []));
 		sequence.batches.delete(sequence.next);
 		sequence.next++;
 	}
-	return rows;
 }
 
 /** True once the contiguous prefix reaches the batch marked `last`. */
@@ -51,7 +51,7 @@ export class RowBatchStore {
 
 	/** Starts a store for `revision`, dropping any previous sequence. */
 	begin(revision: number): void {
-		this.sequence = { revision, next: 0, last: -1, batches: new Map() };
+		this.sequence = { revision, next: 0, last: -1, batches: new Map(), rows: [] };
 	}
 
 	/**
@@ -64,12 +64,12 @@ export class RowBatchStore {
 			return undefined;
 		}
 		storeBatch(sequence, batch);
-		const rows = drainBatches(sequence);
+		drainBatches(sequence);
 		if (!isComplete(sequence)) {
 			return undefined;
 		}
 		this.sequence = undefined;
-		return rows;
+		return sequence.rows;
 	}
 
 	/** The open sequence this batch belongs to, or `undefined` when it is stale or a duplicate. */

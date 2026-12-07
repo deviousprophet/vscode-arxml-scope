@@ -588,6 +588,45 @@ function messageDocument(): (Record<string, unknown> & { rows?: PreviewRow[] }) 
 	return message?.document;
 }
 
+const PREVIEW_ROW_BATCH = 2000;
+
+/** Posts `rows` as the bounded `documentRows` sequence the host uses. */
+function postRowBatches(revision: number, rows: PreviewRow[]): void {
+	const count = Math.max(1, Math.ceil(rows.length / PREVIEW_ROW_BATCH));
+	for (let seq = 0; seq < count; seq++) {
+		window.postMessage(
+			{
+				type: 'documentRows',
+				revision,
+				seq,
+				last: seq === count - 1,
+				rows: rows.slice(seq * PREVIEW_ROW_BATCH, (seq + 1) * PREVIEW_ROW_BATCH)
+			},
+			'*'
+		);
+	}
+}
+
+/** Posts a document message and its rows separately, as the real host does. */
+function postDocument(documentPayload: Record<string, unknown> & { rows?: PreviewRow[] }, rows?: PreviewRow[]): void {
+	const { rows: embedded, ...meta } = documentPayload;
+	// The page scopes rows to `document.revision ?? hostRevision`; fixtures without a
+	// revision start at hostRevision 0, so the batches must use the same scope.
+	const revision = typeof meta.revision === 'number' ? meta.revision : 0;
+	window.postMessage({ type: 'document', document: meta }, '*');
+	postRowBatches(revision, rows ?? embedded ?? []);
+}
+
+/** The initial state message; editor documents carry their rows out of band. */
+function postSeedMessage(): void {
+	const documentPayload = messageDocument();
+	if (payload.page === 'editor' && documentPayload !== undefined) {
+		postDocument(documentPayload);
+		return;
+	}
+	window.postMessage(payload.message, '*');
+}
+
 function documentRows(): PreviewRow[] | undefined {
 	const rows = messageDocument()?.rows;
 	return Array.isArray(rows) ? rows : undefined;
@@ -618,10 +657,7 @@ function echoAcceptedValue(edit: { nodeId?: string; value?: string } | undefined
 		return;
 	}
 	const value = editValue(edit);
-	window.postMessage(
-		{ type: 'document', document: { ...documentPayload, rows: replaceValue(rows, nodeId, value), revision, dirty: true } },
-		'*'
-	);
+	postDocument({ ...documentPayload, revision, dirty: true }, replaceValue(rows, nodeId, value));
 }
 
 function postedEdits(): PreviewEdit[] {
@@ -698,8 +734,8 @@ async function renameSecondSave(input: HTMLInputElement): Promise<void> {
 	await tick();
 }
 
-async function renameRescan(echo: { selectedId?: string }, first: PreviewEdit | undefined): Promise<void> {
-	window.postMessage({ type: 'document', document: { ...echo, revision: 2, dirty: true } }, '*');
+async function renameRescan(echo: { selectedId?: string; rows?: PreviewRow[] }, first: PreviewEdit | undefined): Promise<void> {
+	postDocument({ ...echo, revision: 2, dirty: true });
 	await tick();
 	if (payload.renameLateAck === true) {
 		acknowledgeRename(first, echo);
@@ -883,10 +919,7 @@ function echoAcceptedEdits(
 	}
 	const values = editsToValues(edits);
 	const revalued = rows.map((row) => revalueRow(row, values));
-	window.postMessage(
-		{ type: 'document', document: { ...documentPayload, rows: revalued, revision, dirty: true } },
-		'*'
-	);
+	postDocument({ ...documentPayload, revision, dirty: true }, revalued);
 }
 
 /**
@@ -962,10 +995,7 @@ function postStaleRescan(): void {
 	// Another client removed the edited parameter; the host re-scan no longer has it.
 	const remaining = rows.filter((row) => row.label !== 'Text');
 	const selectedId = remaining.find((row) => row.kind === 'container')?.id;
-	window.postMessage(
-		{ type: 'document', document: { ...documentPayload, rows: remaining, selectedId, revision: 2, dirty: false } },
-		'*'
-	);
+	postDocument({ ...documentPayload, selectedId, revision: 2, dirty: false }, remaining);
 }
 
 /**
@@ -1686,7 +1716,7 @@ async function probeSash(): Promise<void> {
 	dragSash(sash, 140);
 	await delay(350);
 	const dragged = paneWidths(editor);
-	window.postMessage(payload.message, '*');
+	postSeedMessage();
 	await delay(350);
 	const afterDocument = paneWidths(editor);
 	(window as unknown as { __SASH_PROBE__?: SashProbe }).__SASH_PROBE__ = {
@@ -1719,7 +1749,7 @@ async function probeSashAfterSwap(): Promise<void> {
 }
 
 async function run(): Promise<void> {
-	window.postMessage(payload.message, '*');
+	postSeedMessage();
 	await until(() => document.querySelector(pageRoot(payload.page)) !== null);
 	if (payload.page === 'notice') {
 		await until(() => (document.getElementById('large-file-name')?.textContent ?? '').length > 0);

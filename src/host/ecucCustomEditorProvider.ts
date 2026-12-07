@@ -482,8 +482,8 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		let bootSession: EditorSession | undefined;
 		const boot = this.createBoot(document, panel, () => bootSession);
 
-		// The single refresh path: an accepted buffer change — an edit, undo/redo, a
-		// structural action or a replace — re-scans and pushes row data, so no range on
+		// The single refresh path: an accepted buffer change â€” an edit, undo/redo, a
+		// structural action or a replace â€” re-scans and pushes row data, so no range on
 		// screen can outlive the text it points at. The same push serves a settings
 		// change, which re-renders the model that is already scanned.
 		// The engine answers edits without touching the TypeScript model, so the model
@@ -498,7 +498,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 				rescanModel();
 			}
 			const revision = document.version;
-			const model = scanModel();
+			const scanned = scanModel();
 			const current = this.selections.get(key);
 			const post = (rows: ReturnType<typeof buildRows>['rows']): void => {
 				// Header first, then bounded row batches. The page owns the row
@@ -507,7 +507,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 					type: 'document',
 					document: {
 						selectedId: current,
-						header: documentHeader(model),
+						header: documentHeader(scanned),
 						settings: monacoSettings(),
 						revision,
 						dirty: document.dirty
@@ -531,12 +531,12 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 							`[engine] rows failed: ${error instanceof Error ? error.message : String(error)}; using TypeScript rows`
 						);
 						if (document.version === revision) {
-							post(buildRows(model, this.rowOptions(key)).rows);
+							post(buildRows(scanned, this.rowOptions(key)).rows);
 						}
 					});
 			} else {
 				this.log(`[boot] ${path.basename(document.uri.fsPath)} engine unavailable; using TypeScript rows`);
-				post(buildRows(model, this.rowOptions(key)).rows);
+				post(buildRows(scanned, this.rowOptions(key)).rows);
 			}
 			this.updateTitle(session);
 		};
@@ -1944,7 +1944,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			revision: session.document.version,
 			dirty: session.document.dirty
 		});
-		// An undo or revert arrives here too, so the `•` follows this change.
+		// An undo or revert arrives here too, so the `â€¢` follows this change.
 		this.updateTitle(session);
 	}
 

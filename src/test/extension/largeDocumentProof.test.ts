@@ -93,7 +93,7 @@ const register = process.env.ARXML_LARGE_DOC_PROOF === '1' ? suite : suite.skip;
 register('LARGE-DOCUMENT-PROOF (opt-in)', function () {
 	this.timeout(600_000);
 
-	test('opens, edits, saves and reverts a large file without a TextDocument', async () => {
+	test('TREE-12 opens, edits, saves and reverts a large file without a TextDocument', async () => {
 		const targetMiB = Number(process.env.ARXML_LARGE_DOC_PROOF_MIB ?? '60');
 		const folder = vscode.workspace.workspaceFolders?.[0];
 		assert.ok(folder, 'the test host has a workspace folder');

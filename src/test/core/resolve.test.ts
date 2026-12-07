@@ -87,7 +87,7 @@ suite('resolve (core)', () => {
 		assert.strictEqual(resolvePath(buildPathLookup(index), '/Z/A/B'), undefined);
 	});
 
-	test('D1: the indexed lookup matches the full path scan on every candidate', () => {
+	test('ROW-10 the indexed lookup matches the full path scan on every candidate', () => {
 		const index = new Map<string, Range>();
 		const paths: string[] = [];
 		for (let module = 0; module < 3; module++) {

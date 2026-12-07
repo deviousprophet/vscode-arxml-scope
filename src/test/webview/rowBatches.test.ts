@@ -26,7 +26,7 @@ function row(id: string): EcucRow {
 }
 
 suite('row batch store', () => {
-	test('out-of-order batches wait for the gap and install once', () => {
+	test('TREE-07 out-of-order batches wait for the gap and install once', () => {
 		const store = new RowBatchStore();
 		store.begin(4);
 		assert.strictEqual(store.accept({ revision: 4, seq: 1, last: true, rows: [row('b')] }), undefined);
@@ -39,13 +39,25 @@ suite('row batch store', () => {
 		assert.strictEqual(store.accept({ revision: 4, seq: 0, last: false, rows: [row('a')] }), undefined);
 	});
 
-	test('an empty final batch completes an empty row store', () => {
+	test('TREE-08 in-order batches accumulate across calls', () => {
+		const store = new RowBatchStore();
+		store.begin(7);
+		assert.strictEqual(store.accept({ revision: 7, seq: 0, last: false, rows: [row('a')] }), undefined);
+		assert.strictEqual(store.accept({ revision: 7, seq: 1, last: false, rows: [row('b')] }), undefined);
+		const complete = store.accept({ revision: 7, seq: 2, last: true, rows: [row('c')] });
+		assert.deepStrictEqual(
+			complete?.map((entry) => entry.id),
+			['a', 'b', 'c']
+		);
+	});
+
+	test('TREE-09 an empty final batch completes an empty row store', () => {
 		const store = new RowBatchStore();
 		store.begin(2);
 		assert.deepStrictEqual(store.accept({ revision: 2, seq: 0, last: true, rows: [] }), []);
 	});
 
-	test('a batch from an older revision is dropped', () => {
+	test('TREE-10 a batch from an older revision is dropped', () => {
 		const store = new RowBatchStore();
 		store.begin(3);
 		assert.strictEqual(store.accept({ revision: 2, seq: 0, last: true, rows: [row('old')] }), undefined);
@@ -56,7 +68,7 @@ suite('row batch store', () => {
 		);
 	});
 
-	test('begin() drops an incomplete previous sequence', () => {
+	test('TREE-11 begin() drops an incomplete previous sequence', () => {
 		const store = new RowBatchStore();
 		store.begin(1);
 		store.accept({ revision: 1, seq: 1, last: true, rows: [row('stale')] });
