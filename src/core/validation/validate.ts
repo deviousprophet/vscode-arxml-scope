@@ -64,7 +64,6 @@ export function* validateWorkspaceSlices(
 	if (budget !== undefined) {
 		budget.partial = context.out;
 	}
-	const stopped = (): boolean => budget !== undefined && budget.expired();
 	const { elements, references, definitions } = yield* flattenWorkspace(index);
 	const elementsByParent = new Map<string, IndexElement[]>();
 	const elementsByPath = new Map<string, IndexElement[]>();
@@ -72,38 +71,27 @@ export function* validateWorkspaceSlices(
 	const referencesBySource = new Map<string, IndexReference[]>();
 	indexReferences(references, referencesBySource);
 	const crossFile = includesCrossFileRules(crossFileRules, definitions.length);
-
-	if (stopped()) {
-		return context.out;
-	}
-	yield* reportBrokenReferences(context, references, crossFile);
-	if (stopped()) {
-		return context.out;
-	}
-	yield* reportDuplicatePaths(context, elementsByPath, elements, referencesBySource, crossFile);
-	if (stopped()) {
-		return context.out;
-	}
-	yield* reportValueProblems(context, elements);
-	if (stopped()) {
-		return context.out;
-	}
 	const multiplicityGroups = new Map<string, MultiplicityGroup>();
 	const multiplicityCounter = { count: 0 };
-	yield* groupMultiplicityElements(multiplicityGroups, elements, multiplicityCounter);
-	yield* groupMultiplicityReferences(multiplicityGroups, references, multiplicityCounter);
-	if (stopped()) {
-		return context.out;
+	// Each entry is one stoppable stage; the budget is checked at every boundary.
+	const stages: Array<() => Generator<void>> = [
+		() => reportBrokenReferences(context, references, crossFile),
+		() => reportDuplicatePaths(context, elementsByPath, elements, referencesBySource, crossFile),
+		() => reportValueProblems(context, elements),
+		function* () {
+			yield* groupMultiplicityElements(multiplicityGroups, elements, multiplicityCounter);
+			yield* groupMultiplicityReferences(multiplicityGroups, references, multiplicityCounter);
+		},
+		() => reportMultiplicityGroups(context, multiplicityGroups),
+		() => reportMissingDefinitions(context, elements, references),
+		() => reportMissingRequired(context, elements, definitions, elementsByParent, referencesBySource),
+	];
+	for (const stage of stages) {
+		if (budget?.expired()) {
+			return context.out;
+		}
+		yield* stage();
 	}
-	yield* reportMultiplicityGroups(context, multiplicityGroups);
-	if (stopped()) {
-		return context.out;
-	}
-	yield* reportMissingDefinitions(context, elements, references);
-	if (stopped()) {
-		return context.out;
-	}
-	yield* reportMissingRequired(context, elements, definitions, elementsByParent, referencesBySource);
 	return context.out;
 }
 

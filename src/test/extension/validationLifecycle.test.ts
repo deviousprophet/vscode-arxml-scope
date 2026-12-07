@@ -13,7 +13,7 @@ import type { EcucDiagnostic } from '../../core/validation/types';
 import { validateWorkspaceSlices } from '../../core/validation/validate';
 import type { IndexService } from '../../host/indexService';
 import { ValidationService } from '../../host/validationService';
-import { fakeFile, FakeIndexService } from '../support/fakeIndexService';
+import { createFakeIndexService, fakeFile, FakeIndexService } from '../support/fakeIndexService';
 import { sleep } from './testUtils';
 
 const VALIDATION = 'arxmlScope.validation';
@@ -58,7 +58,7 @@ function duplicateWorkspace(file: string, paths: number): { uri: string; element
 
 suite('validation lifecycle', () => {
 	test('a notification storm publishes once and reruns once, then hides the spinner', async () => {
-		const fake = new FakeIndexService();
+		const fake = createFakeIndexService();
 		const service = serviceFor(fake);
 		try {
 			fake.notify();
@@ -79,7 +79,7 @@ suite('validation lifecycle', () => {
 	});
 
 	test('a superseded snapshot never overwrites the newer publication', async () => {
-		const fake = new FakeIndexService();
+		const fake = createFakeIndexService();
 		const service = serviceFor(fake);
 		try {
 			fake.notify();
@@ -120,7 +120,7 @@ suite('validation lifecycle', () => {
 
 	test('a pass over the time budget settles as incomplete and hides the spinner', async () => {
 		await setTimeBudget(1);
-		const fake = new FakeIndexService();
+		const fake = createFakeIndexService();
 		const service = serviceFor(fake);
 		try {
 			const large = duplicateWorkspace('file:///large.arxml', 5_000);
@@ -138,7 +138,7 @@ suite('validation lifecycle', () => {
 	});
 
 	test('a rejected snapshot records the failure and hides the spinner', async () => {
-		const fake = new FakeIndexService();
+		const fake = createFakeIndexService();
 		const service = serviceFor(fake);
 		try {
 			fake.notify();
@@ -155,7 +155,7 @@ suite('validation lifecycle', () => {
 	});
 
 	test('an empty workspace publishes cleanly and does not busy-loop', async () => {
-		const fake = new FakeIndexService();
+		const fake = createFakeIndexService();
 		const service = serviceFor(fake);
 		try {
 			fake.notify();
@@ -174,7 +174,7 @@ suite('validation lifecycle', () => {
 	});
 
 	test('a busy engine queue is reported on the last pass', async () => {
-		const fake = new FakeIndexService();
+		const fake = createFakeIndexService();
 		fake.synced = false;
 		const service = serviceFor(fake);
 		try {
@@ -190,7 +190,7 @@ suite('validation lifecycle', () => {
 	});
 
 	test('the Show Validation Status report carries state, counts and the last outcome', async () => {
-		const fake = new FakeIndexService();
+		const fake = createFakeIndexService();
 		const service = serviceFor(fake);
 		try {
 			const workspace = duplicateWorkspace('file:///status.arxml', 1);

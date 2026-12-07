@@ -49,6 +49,89 @@ function resultTooltip(last: ValidationPass): string {
 	return parts.join(' · ');
 }
 
+/** `index busy` / budget notes for a pass that did not finish cleanly. */
+function passNote(synced: boolean, incomplete: boolean): string | undefined {
+	const notes: string[] = [];
+	if (!synced) {
+		notes.push('index busy');
+	}
+	if (incomplete) {
+		notes.push('stopped at the time budget');
+	}
+	return notes.join('; ') || undefined;
+}
+
+function deadlineFor(startedAt: number): number | undefined {
+	const budgetMs = timeBudgetMs();
+	return budgetMs === 0 ? undefined : startedAt + budgetMs;
+}
+
+function disabledPass(): ValidationPass {
+	return { outcome: 'disabled', durationMs: 0, diagnostics: 0, files: 0, elements: 0, references: 0 };
+}
+
+function publishedPass(result: PassResult, startedAt: number, synced: boolean): ValidationPass {
+	return {
+		outcome: result.incomplete ? 'incomplete' : 'published',
+		durationMs: Date.now() - startedAt,
+		diagnostics: result.diagnostics.length,
+		files: result.files,
+		elements: result.elements,
+		references: result.references,
+		note: passNote(synced, result.incomplete),
+	};
+}
+
+function failedPass(startedAt: number, error: unknown): ValidationPass {
+	return {
+		outcome: 'failed',
+		durationMs: Date.now() - startedAt,
+		diagnostics: 0,
+		files: 0,
+		elements: 0,
+		references: 0,
+		error: errorDetail(error),
+	};
+}
+
+function problemStatus(count: number): string {
+	const noun = count === 1 ? 'problem' : 'problems';
+	return `$(warning) ARXML Scope: ${count} ${noun}`;
+}
+
+/** The result line for a finished pass, or `undefined` when the status should hide. */
+function resultStatus(last: ValidationPass): string | undefined {
+	if (last.outcome === 'failed') {
+		return '$(error) ARXML Scope: validation failed';
+	}
+	if (last.diagnostics > 0) {
+		return problemStatus(last.diagnostics);
+	}
+	if (last.outcome === 'incomplete') {
+		return '$(warning) ARXML Scope: validation incomplete';
+	}
+	return undefined;
+}
+
+/** The `Show Validation Status` lines for one recorded pass. */
+function passLines(last: ValidationPass): string[] {
+	const lines = [
+		`last outcome: ${last.outcome}`,
+		`files: ${last.files}`,
+		`elements: ${last.elements}`,
+		`references: ${last.references}`,
+		`diagnostics: ${last.diagnostics}`,
+		`elapsed: ${formatDuration(last.durationMs)}`,
+	];
+	if (last.note !== undefined) {
+		lines.push(`note: ${last.note}`);
+	}
+	if (last.error !== undefined) {
+		lines.push(`last error: ${last.error}`);
+	}
+	return lines;
+}
+
 function validationEnabled(): boolean {
 	return vscode.workspace.getConfiguration('arxmlScope.validation').get<boolean>('enabled', true);
 }
@@ -142,10 +225,10 @@ function hiddenSummaryText(count: number): string {
 	return `${count} additional problem${count === 1 ? '' : 's'} in this file were hidden by the diagnostic limit.`;
 }
 
-export type PassOutcome = 'published' | 'incomplete' | 'failed' | 'disabled';
+type PassOutcome = 'published' | 'incomplete' | 'failed' | 'disabled';
 
 /** The terminal record of the last completed pass. */
-export interface ValidationPass {
+interface ValidationPass {
 	outcome: PassOutcome;
 	durationMs: number;
 	diagnostics: number;
@@ -160,6 +243,13 @@ export interface ValidationPass {
 interface PassResult {
 	diagnostics: EcucDiagnostic[];
 	incomplete: boolean;
+	files: number;
+	elements: number;
+	references: number;
+}
+
+/** The stable counts shared by every `PassResult` shape. */
+interface PassCounts {
 	files: number;
 	elements: number;
 	references: number;
@@ -219,25 +309,9 @@ export class ValidationService implements vscode.Disposable {
 			`runsSinceActivation: ${this.runsSinceActivation}`,
 		];
 		const last = this.last;
-		if (last === undefined) {
-			lines.push('last outcome: none');
-			return lines.join('\n');
-		}
-		lines.push(
-			`last outcome: ${last.outcome}`,
-			`files: ${last.files}`,
-			`elements: ${last.elements}`,
-			`references: ${last.references}`,
-			`diagnostics: ${last.diagnostics}`,
-			`elapsed: ${formatDuration(last.durationMs)}`
-		);
-		if (last.note !== undefined) {
-			lines.push(`note: ${last.note}`);
-		}
-		if (last.error !== undefined) {
-			lines.push(`last error: ${last.error}`);
-		}
-		return lines.join('\n');
+		return last === undefined
+			? [...lines, 'last outcome: none'].join('\n')
+			: [...lines, ...passLines(last)].join('\n');
 	}
 
 	private request(): void {
@@ -274,85 +348,47 @@ export class ValidationService implements vscode.Disposable {
 
 	private async pass(): Promise<void> {
 		const startedAt = Date.now();
+		this.markRunStart(startedAt);
+		if (!validationEnabled()) {
+			this.collection.clear();
+			this.last = disabledPass();
+			return;
+		}
+		try {
+			const { synced, files } = await this.snapshot();
+			const result = await this.advanceSlices(files, startedAt, deadlineFor(startedAt));
+			this.publish(result.diagnostics, ++this.generation);
+			this.last = publishedPass(result, startedAt, synced);
+		} catch (error) {
+			// No result to publish: keep the previous diagnostics collection in place.
+			this.last = failedPass(startedAt, error);
+		}
+	}
+
+	private markRunStart(startedAt: number): void {
+		this.runsSinceActivation++;
 		if (this.running !== undefined) {
 			this.running.startedAt = startedAt;
 			this.running.sliceCount = 0;
 		}
-		this.runsSinceActivation++;
-		if (!validationEnabled()) {
-			this.collection.clear();
-			this.last = {
-				outcome: 'disabled',
-				durationMs: 0,
-				diagnostics: 0,
-				files: 0,
-				elements: 0,
-				references: 0,
-			};
-			return;
-		}
-		const budgetMs = timeBudgetMs();
-		const deadline = budgetMs === 0 ? undefined : startedAt + budgetMs;
-		try {
-			// Do not race the index; wait once and report the queue when it is busy.
-			const synced = await this.index.whenEngineIndexSynced({ timeoutMs: IDLE_WAIT_MS });
-			const files = await this.index.snapshotAsync();
-			const result = await this.advanceSlices(files, startedAt, deadline);
-			const generation = ++this.generation;
-			this.publish(result.diagnostics, generation);
-			const notes: string[] = [];
-			if (!synced) {
-				notes.push('index busy');
-			}
-			if (result.incomplete) {
-				notes.push('stopped at the time budget');
-			}
-			this.last = {
-				outcome: result.incomplete ? 'incomplete' : 'published',
-				durationMs: Date.now() - startedAt,
-				diagnostics: result.diagnostics.length,
-				files: result.files,
-				elements: result.elements,
-				references: result.references,
-				note: notes.length === 0 ? undefined : notes.join('; '),
-			};
-		} catch (error) {
-			// No result to publish: keep the previous diagnostics collection in place.
-			this.last = {
-				outcome: 'failed',
-				durationMs: Date.now() - startedAt,
-				diagnostics: 0,
-				files: 0,
-				elements: 0,
-				references: 0,
-				error: errorDetail(error),
-			};
-		}
+	}
+
+	/** Do not race the index; wait once and let the caller report a busy queue. */
+	private async snapshot(): Promise<{ synced: boolean; files: readonly FileIndex[] }> {
+		const synced = await this.index.whenEngineIndexSynced({ timeoutMs: IDLE_WAIT_MS });
+		return { synced, files: await this.index.snapshotAsync() };
 	}
 
 	/** The only place that takes the validating status down. */
 	private settle(): void {
 		this.running = undefined;
 		const last = this.last;
-		if (last === undefined || last.outcome === 'disabled') {
+		const text = last === undefined ? undefined : resultStatus(last);
+		if (last === undefined || text === undefined) {
 			this.hideStatus();
 			return;
 		}
-		const tooltip = resultTooltip(last);
-		if (last.outcome === 'failed') {
-			this.showResult('$(error) ARXML Scope: validation failed', tooltip);
-			return;
-		}
-		if (last.diagnostics > 0) {
-			const noun = last.diagnostics === 1 ? 'problem' : 'problems';
-			this.showResult(`$(warning) ARXML Scope: ${last.diagnostics} ${noun}`, tooltip);
-			return;
-		}
-		if (last.outcome === 'incomplete') {
-			this.showResult('$(warning) ARXML Scope: validation incomplete', tooltip);
-			return;
-		}
-		this.hideStatus();
+		this.showResult(text, resultTooltip(last));
 	}
 
 	private showSpinner(): void {
@@ -396,25 +432,42 @@ export class ValidationService implements vscode.Disposable {
 			partial: [],
 		};
 		const iterator = validateWorkspaceSlices(snapshot, validationSeverities(), crossFileRules(), budget);
+		const counts = { files: files.length, elements, references };
+		return this.drainSlices(iterator, budget, counts, startedAt);
+	}
+
+	/** Runs the rule iterator, yielding between slices and honouring the budget. */
+	private async drainSlices(
+		iterator: Generator<void, EcucDiagnostic[], void>,
+		budget: ValidationBudget,
+		counts: PassCounts,
+		startedAt: number
+	): Promise<PassResult> {
 		let lastProgress = 0;
 		for (;;) {
 			const step = iterator.next();
 			if (step.done) {
-				return { diagnostics: step.value, incomplete: false, files: files.length, elements, references };
+				return { diagnostics: step.value, incomplete: false, ...counts };
 			}
-			if (this.running !== undefined) {
-				this.running.sliceCount++;
-			}
-			const now = Date.now();
-			if (now - lastProgress >= PROGRESS_MS) {
-				lastProgress = now;
-				this.updateProgress(files.length, elements, now - startedAt);
-			}
+			lastProgress = this.afterSlice(lastProgress, counts, startedAt);
 			await new Promise<void>((resolve) => setImmediate(resolve));
 			if (budget.expired()) {
-				return { diagnostics: budget.partial, incomplete: true, files: files.length, elements, references };
+				return { diagnostics: budget.partial, incomplete: true, ...counts };
 			}
 		}
+	}
+
+	/** Counts the slice and refreshes the progress tooltip at most every `PROGRESS_MS`. */
+	private afterSlice(lastProgress: number, counts: PassCounts, startedAt: number): number {
+		if (this.running !== undefined) {
+			this.running.sliceCount++;
+		}
+		const now = Date.now();
+		if (now - lastProgress < PROGRESS_MS) {
+			return lastProgress;
+		}
+		this.updateProgress(counts.files, counts.elements, now - startedAt);
+		return now;
 	}
 
 	private publish(diagnostics: readonly EcucDiagnostic[], generation: number): void {
