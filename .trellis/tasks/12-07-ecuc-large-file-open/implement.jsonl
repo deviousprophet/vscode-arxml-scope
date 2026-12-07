@@ -1,0 +1,8 @@
+{"file": ".trellis/tasks/12-07-ecuc-large-file-open/prd.md", "reason": "requirements and measured shape"}
+{"file": ".trellis/tasks/12-07-ecuc-large-file-open/design.md", "reason": "D1-D6 decisions, contracts, rejected alternatives"}
+{"file": ".trellis/tasks/12-07-ecuc-large-file-open/implement.md", "reason": "ordered checklist with rollback points"}
+{"file": ".trellis/tasks/12-07-ecuc-large-file-open/research/large-file-open-analysis.md", "reason": "measured profile and code pointers"}
+{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "editor session/protocol contracts and required tests"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "forbidden patterns and done criteria"}
+{"file": ".trellis/spec/frontend/testing.md", "reason": "fixture, parity and benchmark rules"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "single owner for host/webview state"}
