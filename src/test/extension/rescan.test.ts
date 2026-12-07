@@ -22,6 +22,7 @@ import { openDocument, type EditorDocument } from './customEditorHarness';
 import { EcucRow, buildRows } from '../../core/ecuc/renderRows';
 import { fixtureText } from '../core/modelTestUtils';
 import { sleep } from './testUtils';
+import { completedRows } from '../support/completedRows';
 
 interface StubMessage {
 	type?: string;
@@ -194,37 +195,7 @@ function initialPayload(html: string): { rows: EcucRow[]; selectedId?: string } 
 
 /** The rows of the most recent completed batch sequence. */
 function pushedRows(stub: StubPanel): EcucRow[] {
-	const documentMessage = stub.messages.filter((message) => message.type === 'document').at(-1);
-	const revision = documentMessage?.document?.revision;
-	const batches = stub.messages.filter(
-		(message) =>
-			message.type === 'documentRows' &&
-			message.seq !== undefined &&
-			(revision === undefined || message.revision === revision)
-	);
-	let lastAt = -1;
-	for (let index = batches.length - 1; index >= 0; index--) {
-		if (batches[index].last === true) {
-			lastAt = index;
-			break;
-		}
-	}
-	if (lastAt < 0) {
-		return [];
-	}
-	const bySeq = new Map<number, EcucRow[]>();
-	for (let index = lastAt; index >= 0; index--) {
-		const batch = batches[index];
-		if (!bySeq.has(batch.seq!)) {
-			bySeq.set(batch.seq!, batch.rows ?? []);
-		}
-		if (batch.seq === 0) {
-			break;
-		}
-	}
-	return [...bySeq.entries()]
-		.sort(([left], [right]) => left - right)
-		.flatMap(([, rows]) => rows);
+	return completedRows(stub.messages);
 }
 
 suite('editor re-scan (design §1.5, §2.2)', () => {

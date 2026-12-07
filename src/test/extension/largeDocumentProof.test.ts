@@ -15,6 +15,7 @@ import { EcucCustomEditorProvider } from '../../host/ecucCustomEditorProvider';
 import { EcucDocument } from '../../host/ecucDocument';
 import { scanEcucValues } from '../../core/ecuc/scanner';
 import { sleep } from './testUtils';
+import { completedRows } from '../support/completedRows';
 
 const MiB = 1024 * 1024;
 const DEFAULT_FIXTURE_MIB = 25.9;
@@ -84,38 +85,7 @@ async function waitFor(what: string, predicate: () => boolean, timeoutMs = 120_0
 }
 
 function documentRows(messages: readonly unknown[]): Array<{ id: string; value?: string }> {
-	type Row = { id: string; value?: string };
-	type Batch = { type?: string; revision?: number; seq?: number; last?: boolean; rows?: Row[] };
-	const batches = messages
-		.map((message) => message as Batch)
-		.filter((message) => message.type === 'documentRows' && typeof message.seq === 'number');
-	let lastAt = -1;
-	for (let index = batches.length - 1; index >= 0; index--) {
-		if (batches[index].last === true) {
-			lastAt = index;
-			break;
-		}
-	}
-	if (lastAt < 0) {
-		return [];
-	}
-	const revision = batches[lastAt].revision;
-	const bySeq = new Map<number, Row[]>();
-	for (let index = lastAt; index >= 0; index--) {
-		const batch = batches[index];
-		if (batch.revision !== revision || batch.seq === undefined) {
-			continue;
-		}
-		if (!bySeq.has(batch.seq)) {
-			bySeq.set(batch.seq, batch.rows ?? []);
-		}
-		if (batch.seq === 0) {
-			break;
-		}
-	}
-	return [...bySeq.entries()]
-		.sort(([left], [right]) => left - right)
-		.flatMap(([, rows]) => rows);
+	return completedRows(messages);
 }
 
 const register = process.env.ARXML_LARGE_DOC_PROOF === '1' ? suite : suite.skip;

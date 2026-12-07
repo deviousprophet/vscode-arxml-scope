@@ -4,6 +4,32 @@ import { Range } from '../../core/ecuc/model';
 import { buildPathLookup, resolvePath } from '../../core/ecuc/resolve';
 import { scanFixture } from './modelTestUtils';
 
+type BruteMatch = Range | 'ambiguous' | undefined;
+
+/** The rule before D1, kept as the oracle: exact key, then a full suffix scan. */
+function bruteResolve(index: Map<string, Range>, rawPath: string): Range | undefined {
+	const segments = rawPath.split('/').filter((s) => s.length > 0);
+	for (let start = 0; start < segments.length; start++) {
+		const found = bruteCandidate(index, '/' + segments.slice(start).join('/'));
+		if (found !== undefined) {
+			return found === 'ambiguous' ? undefined : found;
+		}
+	}
+	return undefined;
+}
+
+function bruteCandidate(index: Map<string, Range>, candidate: string): BruteMatch {
+	const exact = index.get(candidate);
+	if (exact !== undefined) {
+		return exact;
+	}
+	const matches = [...index].filter(([key]) => key.endsWith(candidate));
+	if (matches.length > 1) {
+		return 'ambiguous';
+	}
+	return matches.length === 1 ? matches[0][1] : undefined;
+}
+
 suite('resolve (core)', () => {
 	test('AC7: exact match wins', () => {
 		const index = scanFixture('references.arxml').pathIndex;
@@ -74,27 +100,7 @@ suite('resolve (core)', () => {
 		paths.forEach((path, slot) => index.set(path, { start: slot, end: slot + 1 }));
 
 		// The rule before D1, kept here as the oracle.
-		const brute = (rawPath: string): Range | undefined => {
-			const segments = rawPath.split('/').filter((s) => s.length > 0);
-			if (segments.length === 0) {
-				return undefined;
-			}
-			for (let start = 0; start < segments.length; start++) {
-				const candidate = '/' + segments.slice(start).join('/');
-				const exact = index.get(candidate);
-				if (exact !== undefined) {
-					return exact;
-				}
-				const matches = [...index].filter(([key]) => key.endsWith(candidate));
-				if (matches.length > 1) {
-					return undefined;
-				}
-				if (matches.length === 1) {
-					return matches[0][1];
-				}
-			}
-			return undefined;
-		};
+		const brute = (rawPath: string): Range | undefined => bruteResolve(index, rawPath);
 
 		const lookup = buildPathLookup(index);
 		const probes = [

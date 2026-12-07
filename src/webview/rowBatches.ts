@@ -8,7 +8,7 @@
  */
 import type { EcucRow } from '../core/ecuc/renderRows';
 
-export interface RowBatch {
+interface RowBatch {
 	revision: number;
 	seq: number;
 	last: boolean;
@@ -20,6 +20,30 @@ interface Sequence {
 	next: number;
 	last: number;
 	batches: Map<number, EcucRow[]>;
+}
+
+/** Stores one batch; the caller only passes a batch it has not seen before. */
+function storeBatch(sequence: Sequence, batch: RowBatch): void {
+	sequence.batches.set(batch.seq, batch.rows);
+	if (batch.last) {
+		sequence.last = batch.seq;
+	}
+}
+
+/** Removes and returns every contiguous batch starting at `sequence.next`. */
+function drainBatches(sequence: Sequence): EcucRow[] {
+	const rows: EcucRow[] = [];
+	while (sequence.batches.has(sequence.next)) {
+		rows.push(...(sequence.batches.get(sequence.next) ?? []));
+		sequence.batches.delete(sequence.next);
+		sequence.next++;
+	}
+	return rows;
+}
+
+/** True once the contiguous prefix reaches the batch marked `last`. */
+function isComplete(sequence: Sequence): boolean {
+	return sequence.last >= 0 && sequence.next > sequence.last;
 }
 
 export class RowBatchStore {
@@ -35,27 +59,25 @@ export class RowBatchStore {
 	 * sequence ends at the batch marked `last`; otherwise `undefined`.
 	 */
 	accept(batch: RowBatch): EcucRow[] | undefined {
-		const sequence = this.sequence;
-		if (sequence === undefined || batch.revision !== sequence.revision) {
+		const sequence = this.current(batch);
+		if (sequence === undefined) {
 			return undefined;
 		}
-		if (sequence.batches.has(batch.seq)) {
-			return undefined;
-		}
-		sequence.batches.set(batch.seq, batch.rows);
-		if (batch.last) {
-			sequence.last = batch.seq;
-		}
-		const complete: EcucRow[] = [];
-		while (sequence.batches.has(sequence.next)) {
-			complete.push(...(sequence.batches.get(sequence.next) ?? []));
-			sequence.batches.delete(sequence.next);
-			sequence.next++;
-		}
-		if (sequence.last < 0 || sequence.next <= sequence.last) {
+		storeBatch(sequence, batch);
+		const rows = drainBatches(sequence);
+		if (!isComplete(sequence)) {
 			return undefined;
 		}
 		this.sequence = undefined;
-		return complete;
+		return rows;
+	}
+
+	/** The open sequence this batch belongs to, or `undefined` when it is stale or a duplicate. */
+	private current(batch: RowBatch): Sequence | undefined {
+		const sequence = this.sequence;
+		if (sequence === undefined || sequence.revision !== batch.revision) {
+			return undefined;
+		}
+		return sequence.batches.has(batch.seq) ? undefined : sequence;
 	}
 }

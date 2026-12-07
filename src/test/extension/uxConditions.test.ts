@@ -12,6 +12,7 @@ import { EcucCustomEditorProvider } from '../../host/ecucCustomEditorProvider';
 import { ConditionValueStore } from '../../host/conditionValues';
 import { openEditor } from './customEditorHarness';
 import { fixtureUri } from '../extension/testUtils';
+import { completedRows } from '../support/completedRows';
 
 const FIXTURE = 'editor/render.arxml';
 
@@ -73,36 +74,7 @@ suite('conditions provider wiring (design §5)', () => {
 		disabled?: boolean;
 		disabledBy?: string;
 	}> {
-		const revision = messages.filter((message) => message.type === 'document').at(-1)?.document?.revision;
-		const batches = messages.filter(
-			(message) =>
-				message.type === 'documentRows' &&
-				message.seq !== undefined &&
-				(revision === undefined || message.revision === revision)
-		);
-		let lastAt = -1;
-		for (let index = batches.length - 1; index >= 0; index--) {
-			if (batches[index].last === true) {
-				lastAt = index;
-				break;
-			}
-		}
-		if (lastAt < 0) {
-			return [];
-		}
-		const bySeq = new Map<number, StubMessage['rows']>();
-		for (let index = lastAt; index >= 0; index--) {
-			const batch = batches[index];
-			if (!bySeq.has(batch.seq!)) {
-				bySeq.set(batch.seq!, batch.rows ?? []);
-			}
-			if (batch.seq === 0) {
-				break;
-			}
-		}
-		return [...bySeq.entries()]
-			.sort(([left], [right]) => left - right)
-			.flatMap(([, rows]) => rows ?? []);
+		return completedRows(messages);
 	}
 
 	test('a conditions message re-pushes one panel and never reloads another', async () => {

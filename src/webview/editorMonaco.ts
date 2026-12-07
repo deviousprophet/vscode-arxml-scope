@@ -3080,18 +3080,32 @@ function registerEditorActions(): void {
 }
 
 function dispatchDocumentMessage(message: EditorProviderToWebview): boolean {
+	return (
+		dispatchDocumentContent(message) || dispatchDocumentRowsMessage(message) || dispatchConditionsMessage(message)
+	);
+}
+
+function dispatchDocumentContent(message: EditorProviderToWebview): boolean {
 	if (message.type === 'document') {
 		handleDocumentMessage(message);
-		return true;
-	}
-	if (message.type === 'documentRows') {
-		handleDocumentRowsMessage(message);
 		return true;
 	}
 	if (message.type === 'documentPatch') {
 		handleDocumentPatchMessage(message);
 		return true;
 	}
+	return false;
+}
+
+function dispatchDocumentRowsMessage(message: EditorProviderToWebview): boolean {
+	if (message.type === 'documentRows') {
+		handleDocumentRowsMessage(message);
+		return true;
+	}
+	return false;
+}
+
+function dispatchConditionsMessage(message: EditorProviderToWebview): boolean {
 	if (message.type === 'conditions') {
 		handleConditionsMessage(message);
 		return true;

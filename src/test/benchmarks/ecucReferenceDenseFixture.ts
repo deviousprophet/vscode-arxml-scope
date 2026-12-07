@@ -13,7 +13,7 @@
  * and one reference on 10,000 containers per module (20,000). That is
  * 196,002 rows and 950,024 source lines.
  */
-import { arxmlDocument, arxmlPreamble, indent as indentBy } from './benchmarkUtils';
+import { arxmlDocument, arxmlPreamble, containerPreamble, indent as indentBy, moduleEpilogue, modulePreamble } from './benchmarkUtils';
 
 const MODULE_COUNT = 2;
 const CONTAINERS_PER_MODULE = 36_500;
@@ -98,12 +98,7 @@ function pushContainer(
 ): void {
 	const shortName = containerShortName(module, container);
 	const path = `/SyntheticPkg/ModuleDefs/Module${module}/${shortName}`;
-	lines.push(`${indent(depth)}<ECUC-CONTAINER-VALUE>`);
-	lines.push(`${indent(depth + 1)}<SHORT-NAME>${shortName}</SHORT-NAME>`);
-	lines.push(
-		`${indent(depth + 1)}<DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">${path}</DEFINITION-REF>`
-	);
-	lines.push(`${indent(depth + 1)}<PARAMETER-VALUES>`);
+	containerPreamble(lines, indent, depth, shortName, path);
 	pushParameter(lines, depth + 2, module, container, 0, side);
 	if (container < scale.extraParameterContainers) {
 		pushParameter(lines, depth + 2, module, container, 1, side);
@@ -134,20 +129,11 @@ export function buildReferenceDenseArxml(
 	};
 	const lines = arxmlPreamble(indent);
 	for (let module = 0; module < resolved.moduleCount; module++) {
-		lines.push(`${indent(4)}<ECUC-MODULE-CONFIGURATION-VALUES>`);
-		lines.push(`${indent(5)}<SHORT-NAME>Module${module}</SHORT-NAME>`);
-		lines.push(
-			`${indent(5)}<DEFINITION-REF DEST="ECUC-MODULE-DEF">/SyntheticPkg/ModuleDefs/Module${module}</DEFINITION-REF>`
-		);
-		lines.push(
-			`${indent(5)}<IMPLEMENTATION-CONFIG-VARIANT>VARIANT-PRE-COMPILE</IMPLEMENTATION-CONFIG-VARIANT>`
-		);
-		lines.push(`${indent(5)}<CONTAINERS>`);
+		modulePreamble(lines, indent, module);
 		for (let container = 0; container < resolved.containersPerModule; container++) {
 			pushContainer(lines, 6, module, container, side, resolved);
 		}
-		lines.push(`${indent(5)}</CONTAINERS>`);
-		lines.push(`${indent(4)}</ECUC-MODULE-CONFIGURATION-VALUES>`);
+		moduleEpilogue(lines, indent);
 	}
 	return arxmlDocument(lines, indent);
 }

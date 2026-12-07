@@ -38,6 +38,7 @@ import { documentHeader } from '../../webviewProtocol';
 import type { EditorProviderToWebview } from '../../webviewProtocol';
 import { fixtureText } from '../core/modelTestUtils';
 import { repoRoot, sleep } from './testUtils';
+import { completedRows } from '../support/completedRows';
 
 interface StubMessage {
 	type?: string;
@@ -210,36 +211,7 @@ function lastModel(stub: StubPanel): NonNullable<StubMessage['document']> {
 }
 
 function lastRows(stub: StubPanel): EcucRow[] {
-	const revision = lastModel(stub).revision;
-	const batches = stub.messages.filter(
-		(message) =>
-			message.type === 'documentRows' &&
-			(revision === undefined || message.revision === revision) &&
-			typeof message.seq === 'number'
-	);
-	let lastAt = -1;
-	for (let index = batches.length - 1; index >= 0; index--) {
-		if (batches[index].last === true) {
-			lastAt = index;
-			break;
-		}
-	}
-	if (lastAt < 0) {
-		return [];
-	}
-	const bySeq = new Map<number, EcucRow[]>();
-	for (let index = lastAt; index >= 0; index--) {
-		const message = batches[index];
-		if (!bySeq.has(message.seq!)) {
-			bySeq.set(message.seq!, message.rows ?? []);
-		}
-		if (message.seq === 0) {
-			break;
-		}
-	}
-	return [...bySeq.entries()]
-		.sort(([left], [right]) => left - right)
-		.flatMap(([, rows]) => rows);
+	return completedRows(stub.messages);
 }
 
 /** A fresh scan rendered exactly as the provider renders it, for the staleness check. */
