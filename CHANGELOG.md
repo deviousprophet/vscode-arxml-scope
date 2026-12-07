@@ -5,6 +5,22 @@ All notable changes to the ARXML Scope extension will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `ARXML Scope: Show Validation Status` reports the current state, the last pass outcome, its counts and the last error
+- `arxmlScope.validation.timeBudgetMs` sets the wall-clock budget of one validation pass (default 60 s, `0` for unlimited)
+
+### Changed
+
+- Workspace validation shows files, elements and elapsed time in the status tooltip and ends every pass with a published, incomplete, failed or disabled result
+- Index notifications coalesce into one queued rerun instead of cancelling and restarting the whole pass, and a pass waits briefly for the engine queue instead of racing it
+
+### Fixed
+
+- The `validating...` status bar spinner no longer stays visible when a pass is superseded, fails, times out or the workspace is empty
+
 ## [0.16.0] - 2026-12-04
 
 ### Added
