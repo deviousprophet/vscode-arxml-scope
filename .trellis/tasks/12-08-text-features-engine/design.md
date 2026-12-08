@@ -27,14 +27,14 @@ One new request family, `text.*`, handled in `rust/arxml-engine/src/main.rs` and
 
 - `text.open` is sent lazily: the host compares `document.version` with the engine's cached version and sends the text once per change, before the first request that needs it. Outline, links and hover after typing reuse the cached parse.
 - `text.*` is read-only and separate from `doc.*`. `doc.*` is the ECUC-editor session (rows, edits, plan); sharing it would couple two lifecycles. Both use the same `ecuc` scanner/model code inside the engine.
-- Offsets and ranges on the wire are **UTF-16 code units** into the document text, the same convention as `FileIndex.range`. The engine converts once per document with a byte-to-UTF-16 table built while decoding; the host converts offsets to line/character with its own line-start table, exactly as `IndexService` results are converted today.
+- Offsets and ranges on the wire are **UTF-16 code units** into the document text, the same convention as `FileIndex.range`. The scanner/model records UTF-16 offsets directly, so the engine passes them through; the host converts offsets to line/character with its own line-start table, exactly as `IndexService` results are converted today.
 - The protocol is additive. `engine:smoke` gains one `text.symbols` round trip so a binary without the family fails in CI, not in the editor.
 
 ## Engine implementation
 
 New `rust/arxml-core/src/text/` module:
 
-- `mod.rs` — `TextDocument { uri, version, text, line_offsets, byte_to_utf16 }`, and the cache (`HashMap<uri, TextDocument>`, one entry per open text buffer, dropped on `text.close`/`text.open`).
+- `mod.rs` — `TextDocument` holding the document version plus the parsed `EcucDocumentModel` and its `NodeIndex`, and the per-URI cache dropped on `text.close`/`text.open`. The scanner ranges are already UTF-16, so there is no separate byte map.
 - `tokens.rs` — port of `refTokens`/`refTokenAt` over `EcucDocumentModel`: definition refs on modules, containers, parameters and references, plus reference targets, in declaration order. Range rules and the inclusive-containment rule are copied from `arxmlFeatures.ts`.
 - `symbols.rs` — port of `documentSymbols`: module → container → parameter/reference tree, names, details, kind and selection ranges.
 - `links.rs` — links for the same tokens resolved through the workspace index (`definitionEntry` / `resolve_target`), returning `{range, target: file, targetRange}`. Unresolved tokens produce no link, matching today.

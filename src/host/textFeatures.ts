@@ -35,6 +35,8 @@ class TextFeatures
 		vscode.HoverProvider
 {
 	private readonly cache = new Map<string, CachedText>();
+	/** One in-flight open per `uri@version`, so concurrent providers share a parse. */
+	private readonly opening = new Map<string, Promise<CachedText | undefined>>();
 	private loggedFailure = false;
 
 	constructor(
@@ -350,7 +352,16 @@ class TextFeatures
 		if (existing?.version === document.version) {
 			return existing;
 		}
-		return this.reload(document, key, existing);
+		const openKey = `${key}@${document.version}`;
+		const pending = this.opening.get(openKey);
+		if (pending !== undefined) {
+			return pending;
+		}
+		const promise = this.reload(document, key, existing).finally(() => {
+			this.opening.delete(openKey);
+		});
+		this.opening.set(openKey, promise);
+		return promise;
 	}
 
 	private async reload(
@@ -414,11 +425,14 @@ class TextFeatures
 	}
 
 	private async report(error: unknown): Promise<void> {
+		// A failure can mean the engine restarted: drop every cached handle so the
+		// next request reopens the document in the current process. Log once.
+		this.cache.clear();
+		this.opening.clear();
 		if (this.loggedFailure) {
 			return;
 		}
 		this.loggedFailure = true;
-		this.cache.clear();
 		const state = await this.engineState();
 		console.error(
 			`ARXML Scope: text features engine request failed (${state}): ${messageOf(error)}`
