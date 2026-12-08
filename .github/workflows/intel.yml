@@ -1,0 +1,14 @@
+name: Weekly Intel macOS
+
+# The Intel macOS runner is the flaky one and most Mac users are on Apple
+# Silicon, so pull requests test macos-15 (arm64) only. This weekly/manual run
+# keeps darwin-x64 verified; engine-path PRs also include it via ct.yml.
+
+on:
+  schedule:
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+
+jobs:
+  CT:
+    uses: ./.github/workflows/ct.yml
