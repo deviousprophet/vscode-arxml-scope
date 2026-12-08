@@ -1,0 +1,8 @@
+{"file": ".trellis/tasks/12-09-drop-macos/prd.md", "reason": "requirements, platform scope and acceptance"}
+{"file": ".trellis/tasks/12-09-drop-macos/design.md", "reason": "runtime gate, packaging matrix and compatibility"}
+{"file": ".trellis/tasks/12-09-drop-macos/implement.md", "reason": "ordered changes, proof and rollback"}
+{"file": ".trellis/tasks/12-09-drop-macos/research/touchpoints.md", "reason": "current darwin surfaces and decision evidence"}
+{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "engine platform and activation ownership"}
+{"file": ".trellis/spec/frontend/testing.md", "reason": "platform test and CI context rules"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "one owner, no suppression"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "host/engine platform boundary"}
