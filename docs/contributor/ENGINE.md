@@ -35,11 +35,11 @@ host applies one buffer change, so undo, dirty state and save stay the custom do
 
 Run `ARXML Scope: Show Engine Status` from the command palette. It prints state,
 engine version, protocol, pid, uptime, restart count, open documents, pending
-requests, memory (native process RSS on Linux, Windows and macOS) and the last
+requests, memory (native process RSS on Linux and Windows) and the last
 error, and offers `Restart Engine`.
 
-The VSIX ships `linux-x64`, `win32-x64`, `darwin-x64` and `darwin-arm64`. Any other
-target fails activation with that list. Large documents use the chunked upload path
+The VSIX ships `linux-x64` and `win32-x64`. Any other target, including macOS,
+fails activation with a clear message. Large documents use the chunked upload path
 (8 MiB chunks, 512 MiB cap); single-frame open refuses above 64 MiB.
 
 ## Find and replace

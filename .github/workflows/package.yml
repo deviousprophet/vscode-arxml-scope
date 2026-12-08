@@ -38,9 +38,9 @@ jobs:
           SCOPE: ${{ inputs.engine_targets }}
         run: |
           case "$SCOPE" in
-            full) matrix='{"include":[{"os":"ubuntu-latest","target":"linux-x64"},{"os":"windows-latest","target":"win32-x64"},{"os":"macos-15-intel","target":"darwin-x64"},{"os":"macos-15","target":"darwin-arm64"}]}'
-                  count=4
-                  targets='linux-x64 win32-x64 darwin-x64 darwin-arm64' ;;
+            full) matrix='{"include":[{"os":"ubuntu-latest","target":"linux-x64"},{"os":"windows-latest","target":"win32-x64"}]}'
+                  count=2
+                  targets='linux-x64 win32-x64' ;;
             host) matrix='{"include":[{"os":"ubuntu-latest","target":"linux-x64"}]}'
                   count=1
                   targets='linux-x64' ;;

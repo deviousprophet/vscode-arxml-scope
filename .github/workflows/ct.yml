@@ -39,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" != "pull_request" ]; then
-            echo 'os=["ubuntu-latest","windows-latest","macos-15","macos-15-intel"]' >> "$GITHUB_OUTPUT"
+            echo 'os=["ubuntu-latest","windows-latest"]' >> "$GITHUB_OUTPUT"
             echo 'rust=true' >> "$GITHUB_OUTPUT"
             echo 'perf=true' >> "$GITHUB_OUTPUT"
             echo 'full=true' >> "$GITHUB_OUTPUT"
@@ -74,12 +74,10 @@ jobs:
             rust=true
             perf=true
           fi
-          if [ "$rust" = "true" ]; then
-            echo 'os=["ubuntu-latest","windows-latest","macos-15","macos-15-intel"]' >> "$GITHUB_OUTPUT"
-          elif [ "$docs_only" = "true" ]; then
+          if [ "$docs_only" = "true" ]; then
             echo 'os=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
           else
-            echo 'os=["ubuntu-latest","windows-latest","macos-15"]' >> "$GITHUB_OUTPUT"
+            echo 'os=["ubuntu-latest","windows-latest"]' >> "$GITHUB_OUTPUT"
           fi
           if [ "$rust" = "true" ]; then engines=full; else engines=host; fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"

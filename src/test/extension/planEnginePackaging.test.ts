@@ -272,7 +272,7 @@ function applyPatch(rows: RowLike[], patch: RowPatch): RowLike[] {
 
 suite('plan coverage: PKG', () => {
 	test('PKG-01 a VSIX without dist/engine refuses activation and names the missing path', async () => {
-		for (const target of ['win32-x64', 'linux-x64', 'darwin-x64', 'darwin-arm64']) {
+		for (const target of ['win32-x64', 'linux-x64']) {
 			const name = target.startsWith('win32-') ? 'arxml-engine.exe' : 'arxml-engine';
 			assert.strictEqual(
 				ignoredFromVsix(`dist/engine/${target}/${name}`),
@@ -302,7 +302,7 @@ suite('plan coverage: PKG', () => {
 		const workflow = read('.github/workflows/package.yml');
 		const full = workflow.split('\n').find((line) => line.includes('full) matrix='));
 		assert.ok(full, 'the compute step defines the full target set');
-		const targets = ['darwin-arm64', 'darwin-x64', 'linux-x64', 'win32-x64'];
+		const targets = ['linux-x64', 'win32-x64'];
 		for (const target of targets) {
 			assert.ok(full!.includes(`"target":"${target}"`), `full scope includes ${target}`);
 			const [platform, arch] = target.split('-');
@@ -319,6 +319,10 @@ suite('plan coverage: PKG', () => {
 		}
 		const host = workflow.split('\n').find((line) => line.includes('host) matrix='));
 		assert.ok(host?.includes('"target":"linux-x64"'), 'the host scope builds one engine');
+		const block = (start: string, end: string): string => workflow.slice(workflow.indexOf(start), workflow.indexOf(end));
+		assert.match(block('full) matrix=', 'host) matrix='), /count=2\b/, 'full scope expects two engines');
+		assert.match(block('host) matrix=', 'none) matrix='), /count=1\b/, 'host scope expects one engine');
+		assert.match(block('none) matrix=', '*) echo'), /count=0\b/, 'none scope expects no engine');
 		assert.ok(workflow.includes('needs.Compute.outputs.targets'), 'the verify step iterates the requested targets');
 		assert.ok(workflow.includes('unzip -l'), 'the step inspects the VSIX, not just dist/');
 		assert.ok(workflow.includes('path: dist/engine'), 'the native jobs upload into dist/engine');
