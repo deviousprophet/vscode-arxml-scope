@@ -222,7 +222,7 @@ async function waitForEditorBoot(harness: BootHarness): Promise<void> {
 	);
 	await waitFor(
 		'the first document rows',
-		() => harness.outbound.some((message) => message.type === 'document' && rowsOf(message) > 0)
+		() => harness.outbound.some((message) => message.type === 'documentRows' && message.last === true)
 	);
 }
 
