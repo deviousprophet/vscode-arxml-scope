@@ -232,6 +232,14 @@ DEST, refs, fragment mode.
 | VALID-02 | cap 0 (unlimited) | no summary diagnostic |
 | VALID-03 | module definition missing but children resolvable | one module diagnostic, children not spammed |
 | VALID-04 | cross-file duplicate where one file is excluded | not reported |
+| VALID-05 | index notification storm during a pass | one publish, one coalesced rerun, spinner hidden |
+| VALID-06 | a newer snapshot settles while the previous result is published | the newest rows win |
+| VALID-07 | budget expires mid-pass | the live accumulator holds the diagnostics collected so far |
+| VALID-08 | pass exceeds the time budget | outcome `incomplete`, note recorded, spinner hidden |
+| VALID-09 | snapshot rejects or times out | outcome `failed`, reason recorded, spinner hidden |
+| VALID-10 | empty workspace | published cleanly, no busy loop, spinner hidden |
+| VALID-11 | engine index queue busy at pass start | `index busy` note on the last pass |
+| VALID-12 | Show Validation Status command | report carries state, counts, outcome and last error |
 
 ## FEAT — text features
 

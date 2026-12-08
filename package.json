@@ -76,6 +76,11 @@
         "command": "vscode-arxml-scope.showEngineStatus",
         "title": "Show Engine Status",
         "category": "ARXML Scope"
+      },
+      {
+        "command": "vscode-arxml-scope.showValidationStatus",
+        "title": "Show Validation Status",
+        "category": "ARXML Scope"
       }
     ],
     "customEditors": [
@@ -305,6 +310,12 @@
           "default": 5000,
           "minimum": 0,
           "description": "Maximum diagnostics published for the workspace. Zero means unlimited; a summary diagnostic reports hidden problems."
+        },
+        "arxmlScope.validation.timeBudgetMs": {
+          "type": "number",
+          "default": 60000,
+          "minimum": 0,
+          "description": "Wall-clock budget for one validation pass, in milliseconds. When the budget is spent the pass publishes the diagnostics it has and reports the rest as incomplete. Zero means unlimited; a large workspace may then take minutes."
         },
         "arxmlScope.validation.crossFileRules": {
           "type": "string",

@@ -10,9 +10,127 @@ import { positionAt } from '../core/validation/position';
 import { DEFAULT_SEVERITIES, normalizeSeverities } from '../core/validation/types';
 import type { CrossFileMode, DiagnosticRelated, EcucDiagnostic, SeveritySettings } from '../core/validation/types';
 import { validateWorkspaceSlices } from '../core/validation/validate';
+import type { ValidationBudget } from '../core/validation/validate';
 import { crossFileRulesSetting, IndexService } from './indexService';
 
 const DEBOUNCE_MS = 400;
+const IDLE_WAIT_MS = 5000;
+const PROGRESS_MS = 500;
+const DEFAULT_TIME_BUDGET_MS = 60_000;
+
+/** The wall-clock budget; `0` is an explicit opt-out (unlimited). */
+function timeBudgetMs(): number {
+	const raw = vscode.workspace
+		.getConfiguration('arxmlScope.validation')
+		.get<number>('timeBudgetMs', DEFAULT_TIME_BUDGET_MS);
+	if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+		return DEFAULT_TIME_BUDGET_MS;
+	}
+	return Math.floor(raw);
+}
+
+function formatDuration(ms: number): string {
+	return ms < 1000 ? `${Math.max(0, Math.round(ms))}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+function errorDetail(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+function resultTooltip(last: ValidationPass): string {
+	const noun = last.diagnostics === 1 ? 'problem' : 'problems';
+	const parts = [`${last.outcome}`, `${last.diagnostics} ${noun}`, formatDuration(last.durationMs)];
+	if (last.note !== undefined) {
+		parts.push(last.note);
+	}
+	if (last.error !== undefined) {
+		parts.push(last.error);
+	}
+	return parts.join(' · ');
+}
+
+/** `index busy` / budget notes for a pass that did not finish cleanly. */
+function passNote(synced: boolean, incomplete: boolean): string | undefined {
+	const notes: string[] = [];
+	if (!synced) {
+		notes.push('index busy');
+	}
+	if (incomplete) {
+		notes.push('stopped at the time budget');
+	}
+	return notes.join('; ') || undefined;
+}
+
+function deadlineFor(startedAt: number): number | undefined {
+	const budgetMs = timeBudgetMs();
+	return budgetMs === 0 ? undefined : startedAt + budgetMs;
+}
+
+function disabledPass(): ValidationPass {
+	return { outcome: 'disabled', durationMs: 0, diagnostics: 0, files: 0, elements: 0, references: 0 };
+}
+
+function publishedPass(result: PassResult, startedAt: number, synced: boolean): ValidationPass {
+	return {
+		outcome: result.incomplete ? 'incomplete' : 'published',
+		durationMs: Date.now() - startedAt,
+		diagnostics: result.diagnostics.length,
+		files: result.files,
+		elements: result.elements,
+		references: result.references,
+		note: passNote(synced, result.incomplete),
+	};
+}
+
+function failedPass(startedAt: number, error: unknown): ValidationPass {
+	return {
+		outcome: 'failed',
+		durationMs: Date.now() - startedAt,
+		diagnostics: 0,
+		files: 0,
+		elements: 0,
+		references: 0,
+		error: errorDetail(error),
+	};
+}
+
+function problemStatus(count: number): string {
+	const noun = count === 1 ? 'problem' : 'problems';
+	return `$(warning) ARXML Scope: ${count} ${noun}`;
+}
+
+/** The result line for a finished pass, or `undefined` when the status should hide. */
+function resultStatus(last: ValidationPass): string | undefined {
+	if (last.diagnostics > 0) {
+		return problemStatus(last.diagnostics);
+	}
+	if (last.outcome === 'failed') {
+		return '$(error) ARXML Scope: validation failed';
+	}
+	if (last.outcome === 'incomplete') {
+		return '$(warning) ARXML Scope: validation incomplete';
+	}
+	return undefined;
+}
+
+/** The `Show Validation Status` lines for one recorded pass. */
+function passLines(last: ValidationPass): string[] {
+	const lines = [
+		`last outcome: ${last.outcome}`,
+		`files: ${last.files}`,
+		`elements: ${last.elements}`,
+		`references: ${last.references}`,
+		`diagnostics: ${last.diagnostics}`,
+		`elapsed: ${formatDuration(last.durationMs)}`,
+	];
+	if (last.note !== undefined) {
+		lines.push(`note: ${last.note}`);
+	}
+	if (last.error !== undefined) {
+		lines.push(`last error: ${last.error}`);
+	}
+	return lines;
+}
 
 function validationEnabled(): boolean {
 	return vscode.workspace.getConfiguration('arxmlScope.validation').get<boolean>('enabled', true);
@@ -107,127 +225,232 @@ function hiddenSummaryText(count: number): string {
 	return `${count} additional problem${count === 1 ? '' : 's'} in this file were hidden by the diagnostic limit.`;
 }
 
+type PassOutcome = 'published' | 'incomplete' | 'failed' | 'disabled';
+
+/** The terminal record of the last completed pass. */
+interface ValidationPass {
+	outcome: PassOutcome;
+	durationMs: number;
+	diagnostics: number;
+	files: number;
+	elements: number;
+	references: number;
+	/** Why the pass stopped short, e.g. `index busy` or the time budget. */
+	note?: string;
+	error?: string;
+}
+
+interface PassResult extends PassCounts {
+	diagnostics: EcucDiagnostic[];
+	incomplete: boolean;
+}
+
+/** The stable counts shared by every `PassResult` shape. */
+interface PassCounts {
+	files: number;
+	elements: number;
+	references: number;
+}
+
 export class ValidationService implements vscode.Disposable {
 	private readonly collection = vscode.languages.createDiagnosticCollection('arxmlScope');
 	private readonly status: vscode.StatusBarItem;
 	private readonly subscription: IndexSubscription;
 	private readonly configuration: vscode.Disposable;
 	private timer?: ReturnType<typeof setTimeout>;
-	private runToken = 0;
+	/** The one in-flight pass. The validating status is visible exactly while set. */
+	private running = false;
+	/** A rerun was requested while a pass was running. */
+	private dirty = false;
+	private last?: ValidationPass;
+	private runsSinceActivation = 0;
 	/** Line starts from the validation snapshot, so ranges never query the live index. */
 	private lineStarts = new Map<string, readonly number[] | undefined>();
 
 	constructor(private readonly index: IndexService) {
 		this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
-		this.status.text = '$(sync~spin) ARXML Scope: validating…';
-		this.subscription = index.subscribe(() => {
-			// Cancel an in-flight pass immediately; the debounced run starts the next one.
-			this.runToken++;
-			this.status.hide();
-			this.schedule();
-		});
+		this.subscription = index.subscribe(() => this.request());
 		this.configuration = vscode.workspace.onDidChangeConfiguration((event) => {
 			if (event.affectsConfiguration('arxmlScope.validation')) {
-				this.refresh();
+				this.request();
 			}
 		});
-		this.refresh();
+		this.request();
 	}
 
-	/** Recomputes every diagnostic; an empty collection means no current problem. */
-	refresh(): void {
-		void this.run();
+	/** True while the validating spinner is legitimately up (a pass is running). */
+	get isRunning(): boolean {
+		return this.running;
 	}
 
-	private isCurrent(token: number): boolean {
-		return token === this.runToken;
+	get lastPass(): ValidationPass | undefined {
+		return this.last;
 	}
 
-	private clearIfCurrent(token: number): void {
-		if (this.isCurrent(token)) {
-			this.collection.clear();
-		}
+	statusText(): string {
+		return this.status.text;
 	}
 
-	private hideIfCurrent(token: number): void {
-		if (this.isCurrent(token)) {
-			this.status.hide();
-		}
+	/** The published diagnostics for one file; used by the lifecycle tests. */
+	diagnosticsFor(uri: string): readonly vscode.Diagnostic[] {
+		return this.collection.get(vscode.Uri.parse(uri)) ?? [];
 	}
 
-	private async publishDiagnostics(token: number): Promise<void> {
-		const diagnostics = await this.collectDiagnostics(token);
-		if (diagnostics !== undefined) {
-			this.publish(diagnostics);
-		}
+	/** The `Show Validation Status` payload: state, counts, last outcome and error. */
+	statusReport(): string {
+		const lines = [
+			`state: ${this.running ? 'validating' : 'idle'}`,
+			`runsSinceActivation: ${this.runsSinceActivation}`,
+		];
+		const last = this.last;
+		return last === undefined
+			? [...lines, 'last outcome: none'].join('\n')
+			: [...lines, ...passLines(last)].join('\n');
 	}
 
-	private async run(): Promise<void> {
-		const token = ++this.runToken;
-		if (!validationEnabled()) {
-			this.collection.clear();
-			this.status.hide();
+	private request(): void {
+		this.dirty = true;
+		if (this.running) {
 			return;
 		}
-		this.status.show();
+		this.schedule();
+	}
+
+	private schedule(): void {
+		if (this.timer !== undefined) {
+			clearTimeout(this.timer);
+		}
+		this.timer = setTimeout(() => {
+			this.timer = undefined;
+			void this.loop();
+		}, DEBOUNCE_MS);
+	}
+
+	/** One status lifetime per drain: a notification storm collapses to one pass + one rerun. */
+	private async loop(): Promise<void> {
+		this.running = true;
+		this.showSpinner();
 		try {
-			await this.publishDiagnostics(token);
-		} catch {
-			// The engine is the only index owner: when it cannot answer there is no
-			// validation result to publish, and no stale snapshot to reuse.
-			this.clearIfCurrent(token);
+			do {
+				this.dirty = false;
+				await this.pass();
+			} while (this.dirty);
 		} finally {
-			this.hideIfCurrent(token);
+			this.settle();
 		}
 	}
 
-	/** Waits one macrotask, then reports whether this run is still current. */
-	private async nextSliceCurrent(token: number): Promise<boolean> {
-		await new Promise<void>((resolve) => setImmediate(resolve));
-		return this.isCurrent(token);
+	private async pass(): Promise<void> {
+		const startedAt = Date.now();
+		this.runsSinceActivation++;
+		if (!validationEnabled()) {
+			this.collection.clear();
+			this.last = disabledPass();
+			return;
+		}
+		try {
+			const { synced, files } = await this.snapshot();
+			const result = await this.advanceSlices(files, startedAt, deadlineFor(startedAt));
+			this.publish(result.diagnostics);
+			this.last = publishedPass(result, startedAt, synced);
+		} catch (error) {
+			// No result to publish: keep the previous diagnostics collection in place.
+			this.last = failedPass(startedAt, error);
+		}
 	}
 
-	/** The engine snapshot for this run, or nothing when a newer run replaced it. */
-	private async currentSnapshot(token: number): Promise<readonly FileIndex[] | undefined> {
-		const files = await this.index.snapshotAsync();
-		return this.isCurrent(token) ? files : undefined;
+	/** Do not race the index; wait once and let the caller report a busy queue. */
+	private async snapshot(): Promise<{ synced: boolean; files: readonly FileIndex[] }> {
+		const synced = await this.index.whenEngineIndexSynced({ timeoutMs: IDLE_WAIT_MS });
+		return { synced, files: await this.index.snapshotAsync() };
+	}
+
+	/** The only place that takes the validating status down. */
+	private settle(): void {
+		this.running = false;
+		const last = this.last;
+		const text = last === undefined ? undefined : resultStatus(last);
+		if (last === undefined || text === undefined) {
+			this.hideStatus();
+			return;
+		}
+		this.showResult(text, resultTooltip(last));
+	}
+
+	private showSpinner(): void {
+		this.status.text = '$(sync~spin) ARXML Scope: validating…';
+		this.status.tooltip = 'waiting for the engine index';
+		this.status.show();
+	}
+
+	private showResult(text: string, tooltip: string): void {
+		this.status.text = text;
+		this.status.tooltip = tooltip;
+		this.status.show();
+	}
+
+	private hideStatus(): void {
+		this.status.text = '';
+		this.status.tooltip = undefined;
+		this.status.hide();
+	}
+
+	private updateProgress(files: number, elements: number, elapsedMs: number): void {
+		if (this.running) {
+			this.status.tooltip = `${files} files · ${elements} elements · ${formatDuration(elapsedMs)}`;
+		}
 	}
 
 	private async advanceSlices(
+		files: readonly FileIndex[],
+		startedAt: number,
+		deadline: number | undefined
+	): Promise<PassResult> {
+		const snapshot = createWorkspaceView(files);
+		this.lineStarts = new Map(files.map((file: FileIndex) => [file.uri, file.lineStarts]));
+		const elements = files.reduce((count, file) => count + file.elements.length, 0);
+		const references = files.reduce((count, file) => count + file.references.length, 0);
+		const budget: ValidationBudget = {
+			expired: () => deadline !== undefined && Date.now() >= deadline,
+			partial: [],
+		};
+		const iterator = validateWorkspaceSlices(snapshot, validationSeverities(), crossFileRules(), budget);
+		const counts = { files: files.length, elements, references };
+		return this.drainSlices(iterator, budget, counts, startedAt);
+	}
+
+	/** Runs the rule iterator, yielding between slices and honouring the budget. */
+	private async drainSlices(
 		iterator: Generator<void, EcucDiagnostic[], void>,
-		token: number
-	): Promise<EcucDiagnostic[] | undefined> {
+		budget: ValidationBudget,
+		counts: PassCounts,
+		startedAt: number
+	): Promise<PassResult> {
+		let lastProgress = 0;
 		for (;;) {
 			const step = iterator.next();
 			if (step.done) {
-				return this.finishedDiagnostics(token, step.value);
+				return { diagnostics: step.value, incomplete: budget.stopped === true, ...counts };
 			}
-			if (!(await this.nextSliceCurrent(token))) {
-				return undefined;
+			lastProgress = this.afterSlice(lastProgress, counts, startedAt);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			if (budget.expired()) {
+				return { diagnostics: budget.partial, incomplete: true, ...counts };
 			}
 		}
 	}
 
-	/** Pulls one slice per macrotask so the extension host stays responsive. */
-	private async collectDiagnostics(token: number): Promise<EcucDiagnostic[] | undefined> {
-		const files = await this.currentSnapshot(token);
-		if (files === undefined) {
-			return undefined;
+	/** Refreshes the progress tooltip at most every `PROGRESS_MS`. */
+	private afterSlice(lastProgress: number, counts: PassCounts, startedAt: number): number {
+		const now = Date.now();
+		if (now - lastProgress < PROGRESS_MS) {
+			return lastProgress;
 		}
-		const snapshot = createWorkspaceView(files);
-		this.lineStarts = new Map(files.map((file: FileIndex) => [file.uri, file.lineStarts]));
-		return this.advanceSlices(
-			validateWorkspaceSlices(snapshot, validationSeverities(), crossFileRules()),
-			token
-		);
+		this.updateProgress(counts.files, counts.elements, now - startedAt);
+		return now;
 	}
 
-	/** The last slice is only published when no later run superseded this one. */
-	private finishedDiagnostics(token: number, diagnostics: EcucDiagnostic[]): EcucDiagnostic[] | undefined {
-		return token === this.runToken ? diagnostics : undefined;
-	}
-
-	private publish(diagnostics: EcucDiagnostic[]): void {
+	private publish(diagnostics: readonly EcucDiagnostic[]): void {
 		const batch = createBatch();
 		const caps = validationCaps();
 		for (const diagnostic of diagnostics) {
@@ -311,15 +534,5 @@ export class ValidationService implements vscode.Disposable {
 		this.configuration.dispose();
 		this.collection.dispose();
 		this.status.dispose();
-	}
-
-	private schedule(): void {
-		if (this.timer !== undefined) {
-			clearTimeout(this.timer);
-		}
-		this.timer = setTimeout(() => {
-			this.timer = undefined;
-			this.refresh();
-		}, DEBOUNCE_MS);
 	}
 }

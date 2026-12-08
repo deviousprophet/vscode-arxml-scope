@@ -41,15 +41,39 @@ export function validateWorkspace(
 }
 
 /**
+ * The caller's wall-clock budget hook. The rule pass stays pure: the host owns
+ * the clock, asks `expired()` between slices, and reads the live accumulator
+ * through `partial` when it stops the pass early.
+ */
+export interface ValidationBudget {
+	expired(): boolean;
+	partial: EcucDiagnostic[];
+	/** Set when the pass returned at a stage boundary instead of finishing. */
+	stopped?: boolean;
+}
+
+/**
  * The same rule pass, yielding after bounded batches so the host can keep the
  * extension host responsive. The generator's return value is the complete list.
  */
+/** Marks the budget as stopped and returns the diagnostics collected so far. */
+function stopPass(budget: ValidationBudget | undefined, out: EcucDiagnostic[]): EcucDiagnostic[] {
+	if (budget !== undefined) {
+		budget.stopped = true;
+	}
+	return out;
+}
+
 export function* validateWorkspaceSlices(
 	index: WorkspaceView,
 	severities: SeveritySettings = DEFAULT_SEVERITIES,
-	crossFileRules: CrossFileMode = 'auto'
+	crossFileRules: CrossFileMode = 'auto',
+	budget?: ValidationBudget
 ): Generator<void, EcucDiagnostic[], void> {
 	const context: ValidationContext = { index, severities, out: [] };
+	if (budget !== undefined) {
+		budget.partial = context.out;
+	}
 	const { elements, references, definitions } = yield* flattenWorkspace(index);
 	const elementsByParent = new Map<string, IndexElement[]>();
 	const elementsByPath = new Map<string, IndexElement[]>();
@@ -57,17 +81,27 @@ export function* validateWorkspaceSlices(
 	const referencesBySource = new Map<string, IndexReference[]>();
 	indexReferences(references, referencesBySource);
 	const crossFile = includesCrossFileRules(crossFileRules, definitions.length);
-
-	yield* reportBrokenReferences(context, references, crossFile);
-	yield* reportDuplicatePaths(context, elementsByPath, elements, referencesBySource, crossFile);
-	yield* reportValueProblems(context, elements);
 	const multiplicityGroups = new Map<string, MultiplicityGroup>();
 	const multiplicityCounter = { count: 0 };
-	yield* groupMultiplicityElements(multiplicityGroups, elements, multiplicityCounter);
-	yield* groupMultiplicityReferences(multiplicityGroups, references, multiplicityCounter);
-	yield* reportMultiplicityGroups(context, multiplicityGroups);
-	yield* reportMissingDefinitions(context, elements, references);
-	yield* reportMissingRequired(context, elements, definitions, elementsByParent, referencesBySource);
+	// Each entry is one stoppable stage; the budget is checked at every boundary.
+	const stages: Array<() => Generator<void>> = [
+		() => reportBrokenReferences(context, references, crossFile),
+		() => reportDuplicatePaths(context, elementsByPath, elements, referencesBySource, crossFile),
+		() => reportValueProblems(context, elements),
+		function* () {
+			yield* groupMultiplicityElements(multiplicityGroups, elements, multiplicityCounter);
+			yield* groupMultiplicityReferences(multiplicityGroups, references, multiplicityCounter);
+		},
+		() => reportMultiplicityGroups(context, multiplicityGroups),
+		() => reportMissingDefinitions(context, elements, references),
+		() => reportMissingRequired(context, elements, definitions, elementsByParent, referencesBySource),
+	];
+	for (const stage of stages) {
+		if (budget?.expired()) {
+			return stopPass(budget, context.out);
+		}
+		yield* stage();
+	}
 	return context.out;
 }
 
