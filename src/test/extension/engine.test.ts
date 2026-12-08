@@ -16,12 +16,26 @@ import { buildRows } from '../../core/ecuc/renderRows';
 import { scanEcucValues } from '../../core/ecuc/scanner';
 import { buildEdit, buildFieldEdit } from '../../host/ecucEdit';
 import { EXPECTED_PROTOCOL } from '../../host/engine/coreEngine';
-import { EngineClient, EngineError } from '../../host/engine/engineClient';
+import { EngineClient, EngineError, joinChunkBodies } from '../../host/engine/engineClient';
 import { oracleRows } from '../parity/oracleRows';
 import { enginePath, isSupportedPlatform, resolveEngine, validateHandshake } from '../../host/engine/engineLoader';
 import { repoRoot } from './testUtils';
 
 suite('core engine process', () => {
+	test('joins chunk bodies in order and parses one value', () => {
+		const chunks = [
+			{ header: { id: 1, chunk: { seq: 0, last: false, total: 3 } }, body: Buffer.from('[{"uri":"a"}') },
+			{ header: { id: 1, chunk: { seq: 1, last: false, total: 3 } }, body: Buffer.from(',{"uri":"b"}') },
+			{ header: { id: 1, chunk: { seq: 2, last: true, total: 3 } }, body: Buffer.from(']') }
+		];
+		assert.deepStrictEqual(JSON.parse(joinChunkBodies(chunks).toString('utf8')), [
+			{ uri: 'a' },
+			{ uri: 'b' }
+		]);
+		const single = [{ header: { id: 2 }, body: Buffer.from('[{"uri":"c"}]') }];
+		assert.deepStrictEqual(JSON.parse(joinChunkBodies(single).toString('utf8')), [{ uri: 'c' }]);
+		assert.strictEqual(joinChunkBodies([]).length, 0);
+	});
 	test('resolves the engine binary per platform and architecture', () => {
 		assert.ok(
 			enginePath(repoRoot, 'win32', 'x64').endsWith(

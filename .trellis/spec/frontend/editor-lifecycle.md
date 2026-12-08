@@ -47,13 +47,19 @@ TypeScript fallback.
 - A process exit or protocol violation rejects in-flight requests, sets the state to
   `restarting`, and spawns a new process with bounded backoff. After five
   consecutive failures the state is `failed` and requests reject with code
-  `unavailable`.
+  `unavailable`. A protocol/transport failure restarts the engine but does not
+  quarantine the active document; only a `fatal` engine error or a process exit does.
 - `health()` and `onDidChangeState()` feed the status bar and
   `ARXML Scope: Show Engine Status`; they are optional on `CoreEngine` so test
   doubles stay small.
 - New protocol operations must be additive and keep single-frame behavior for small
   documents. Chunked upload is the host-side path above 56 MiB; the engine cap is
   512 MiB.
+- Index projections (`index.snapshot`, `index.loadMany`, `index.load`, `index.file`,
+  `doc.index`) serialize once and split the **JSON bytes** into frames of at most
+  32 MiB; the host joins the bodies before parsing. Never chunk these by item count:
+  a large workspace can exceed the 64 MiB host frame cap. `doc.rows` keeps its
+  per-chunk JSON arrays.
 - Copy planning lives in Rust (`copy.plan`); `diffPanel` must not import
   `planCopy`/`planDelete`/`wrapWithAncestors` from production code. Those stay as the
   TypeScript reference implementation for the copy tests and benchmark only.

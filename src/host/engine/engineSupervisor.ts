@@ -125,6 +125,7 @@ export class EngineSupervisor implements CoreEngine {
 	private startedAt = 0;
 	private state: EngineProcessState = 'starting';
 	private lastError: string | undefined;
+	private lastErrorCode: string | undefined;
 	private disposed = false;
 
 	public constructor(options: EngineSupervisorOptions) {
@@ -598,6 +599,7 @@ export class EngineSupervisor implements CoreEngine {
 			const value = await run(engine);
 			this.failures = 0;
 			this.lastError = undefined;
+			this.lastErrorCode = undefined;
 			return value;
 		} catch (error) {
 			if (isProcessFailure(error)) {
@@ -693,14 +695,24 @@ export class EngineSupervisor implements CoreEngine {
 		this.failedProcess = true;
 		this.failures += 1;
 		this.lastError = this.failureMessage(error);
+		this.lastErrorCode = error instanceof EngineError ? error.code : undefined;
 		this.engine = undefined;
 		this.client = undefined;
-		const crashedUri = this.crashedDocumentUri();
-		this.failedUri = undefined;
+		const crashedUri = this.quarantineCandidate();
 		if (crashedUri !== undefined) {
 			this.parkCrashedDocument(crashedUri, this.crashReason());
 		}
 		this.afterProcessFailure();
+	}
+
+	/**
+	 * The document to quarantine, if any. A protocol/transport failure is an
+	 * engine bug, not a bad document, so it restarts without quarantining.
+	 */
+	private quarantineCandidate(): string | undefined {
+		const crashedUri = this.crashedDocumentUri();
+		this.failedUri = undefined;
+		return this.lastErrorCode === 'protocol' ? undefined : crashedUri;
 	}
 
 	private afterProcessFailure(): void {

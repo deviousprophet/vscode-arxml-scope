@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - macOS support: the extension and its engine now target Windows x64 and Linux x64 only
 
+### Fixed
+
+- Opening a large ARXML file in a workspace with other large files no longer fails the engine, and search stays available
+
 ## [0.17.0] - 2026-12-08
 
 ### Added

@@ -364,17 +364,17 @@ export function createEngine(client: EngineClient, version: string): CoreEngine 
 			return parseJson<FileIndex>(parsed);
 		},
 		loadWorkspaceMany: async (files, reset) => {
-			const chunks = await client.requestStream(
+			const loaded = await client.request(
 				'index.loadMany',
 				{ reset },
 				JSON.stringify(files),
 				120_000
 			);
-			return chunks.flatMap((chunk) => parseJson<FileIndex[]>(chunk));
+			return parseJson<FileIndex[]>(loaded);
 		},
 		workspaceSnapshot: async () => {
-			const chunks = await client.requestStream('index.snapshot', {}, undefined, 120_000);
-			return chunks.flatMap((chunk) => parseJson<FileIndex[]>(chunk));
+			const snapshot = await client.request('index.snapshot', {}, undefined, 120_000);
+			return parseJson<FileIndex[]>(snapshot);
 		},
 		removeWorkspace: async (uri) => {
 			await client.request('index.remove', { uri });
