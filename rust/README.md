@@ -99,21 +99,19 @@ The host runs the process through a supervisor. If the process exits or answers 
 a protocol error, a new one is spawned with bounded backoff, the live documents are
 reopened with their last text and row options, and the host's document ids stay
 stable. Repeated failures stop with an actionable error. `ARXML Scope: Show Engine
-Status` reports state, pid, uptime, restarts, memory on Linux, Windows and macOS
+Status` reports state, pid, uptime, restarts, memory on Linux and Windows
 and the last error, and offers a restart.
 
 ## Platform support
 
-The packaged VSIX ships four engine binaries:
+The packaged VSIX ships two engine binaries:
 
 - `linux-x64`
 - `win32-x64`
-- `darwin-x64`
-- `darwin-arm64`
 
-Other targets fail activation with a message that names this list. Build from source
-with `npm run engine:build` on a supported platform; do not replace the binary with an
-untested one.
+macOS (`darwin-x64` and `darwin-arm64`) is no longer supported; those targets fail
+activation with a clear message. Build from source with `npm run engine:build` on a
+supported platform; do not replace the binary with an untested one.
 
 ## Status
 

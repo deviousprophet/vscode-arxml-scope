@@ -13,6 +13,13 @@ const target = `${process.platform}-${process.arch}`;
 const name = process.platform === 'win32' ? 'arxml-engine.exe' : 'arxml-engine';
 const profile = process.argv.includes('--debug') ? 'debug' : 'release';
 
+if (process.env.ARXML_SKIP_RUST_BUILD === '1') {
+	// Packaging jobs provide the engine binaries as artifacts; do not rebuild
+	// or overwrite them here.
+	console.log(JSON.stringify({ _type: 'engine-build', target, skipped: true }));
+	process.exit(0);
+}
+
 execFileSync(
 	'cargo',
 	['build', '--manifest-path', path.join(root, 'rust', 'Cargo.toml'), '-p', 'arxml-engine', ...(profile === 'release' ? ['--release'] : [])],
