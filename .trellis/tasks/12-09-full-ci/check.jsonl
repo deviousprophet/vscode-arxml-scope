@@ -1,4 +1,0 @@
-{"file": ".trellis/tasks/12-09-full-ci/prd.md", "reason": "acceptance criteria"}
-{"file": ".trellis/tasks/12-09-full-ci/design.md", "reason": "static matrix and packaging counts"}
-{"file": ".trellis/tasks/12-09-full-ci/implement.md", "reason": "proof and stop conditions"}
-{"file": ".trellis/spec/frontend/testing.md", "reason": "required contexts"}

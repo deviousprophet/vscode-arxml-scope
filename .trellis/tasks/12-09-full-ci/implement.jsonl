@@ -1,6 +1,0 @@
-{"file": ".trellis/tasks/12-09-full-ci/prd.md", "reason": "uniform CI requirements and acceptance"}
-{"file": ".trellis/tasks/12-09-full-ci/design.md", "reason": "job/matrix changes and packaging contract"}
-{"file": ".trellis/tasks/12-09-full-ci/implement.md", "reason": "ordered edit and proof steps"}
-{"file": ".trellis/tasks/12-09-full-ci/research/notes.md", "reason": "current path-aware state and rationale"}
-{"file": ".trellis/spec/frontend/testing.md", "reason": "CI required contexts and proof rules"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "one owner, no suppression"}
