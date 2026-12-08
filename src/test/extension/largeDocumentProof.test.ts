@@ -15,6 +15,7 @@ import { EcucCustomEditorProvider } from '../../host/ecucCustomEditorProvider';
 import { EcucDocument } from '../../host/ecucDocument';
 import { scanEcucValues } from '../../core/ecuc/scanner';
 import { sleep } from './testUtils';
+import { completedRows } from '../support/completedRows';
 
 const MiB = 1024 * 1024;
 const DEFAULT_FIXTURE_MIB = 25.9;
@@ -84,11 +85,7 @@ async function waitFor(what: string, predicate: () => boolean, timeoutMs = 120_0
 }
 
 function documentRows(messages: readonly unknown[]): Array<{ id: string; value?: string }> {
-	const last = [...messages]
-		.reverse()
-		.map((message) => message as { document?: { rows?: Array<{ id: string; value?: string }> } })
-		.find((message) => message.document?.rows !== undefined);
-	return last?.document?.rows ?? [];
+	return completedRows(messages);
 }
 
 const register = process.env.ARXML_LARGE_DOC_PROOF === '1' ? suite : suite.skip;
@@ -96,7 +93,7 @@ const register = process.env.ARXML_LARGE_DOC_PROOF === '1' ? suite : suite.skip;
 register('LARGE-DOCUMENT-PROOF (opt-in)', function () {
 	this.timeout(600_000);
 
-	test('opens, edits, saves and reverts a large file without a TextDocument', async () => {
+	test('TREE-12 opens, edits, saves and reverts a large file without a TextDocument', async () => {
 		const targetMiB = Number(process.env.ARXML_LARGE_DOC_PROOF_MIB ?? '60');
 		const folder = vscode.workspace.workspaceFolders?.[0];
 		assert.ok(folder, 'the test host has a workspace folder');

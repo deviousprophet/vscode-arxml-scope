@@ -180,6 +180,12 @@
           ],
           "description": "DEFINITION-REF tails that keep declaration order under \"all\". Defaults to the list from the legacy Arxml2Artext.cmd."
         },
+        "arxmlScope.ecuc.editor.largeFileMB": {
+          "type": "number",
+          "default": 50,
+          "minimum": 1,
+          "description": "Documents at or above this size still open in the ECUC editor, but the host tells the page that rows will arrive in batches. This is a progress notice, not a size gate."
+        },
         "arxmlScope.ecuc.editor.revealMode": {
           "type": "string",
           "enum": [

@@ -21,7 +21,8 @@ import { fixtureText } from '../core/modelTestUtils';
 suite('webview protocol', () => {
 	test('the editor host messages have one discriminator and a shape guard', () => {
 		const messages: EditorProviderToWebview[] = [
-			{ type: 'document', document: { rows: [], revision: 1, dirty: true } },
+			{ type: 'document', document: { revision: 1, dirty: true } },
+			{ type: 'documentRows', revision: 1, seq: 0, last: true, rows: [] },
 			{
 				type: 'documentPatch',
 				patch: { at: 0, remove: 0, rows: [], structural: false },
@@ -140,8 +141,9 @@ suite('webview protocol', () => {
 		const header = documentHeader(model);
 		assert.strictEqual(header.schema, '00048');
 		assert.deepStrictEqual(header.packages, ['PkgA.PkgB']);
-		const payload = { rows: buildRows(model, { sort: 'all', sortExcept: [] }).rows, header };
-		assert.ok(payload.rows.length > 0);
-		assert.ok(!JSON.stringify(payload).includes('<script'), 'the payload is data');
+		const rows = buildRows(model, { sort: 'all', sortExcept: [] }).rows;
+		const payload = { header };
+		assert.ok(rows.length > 0);
+		assert.ok(!JSON.stringify({ payload, rows }).includes('<script'), 'the payload is data');
 	});
 });

@@ -217,3 +217,36 @@ export function arxmlDocument(lines: string[], indentOf: (depth: number) => stri
 	lines.push('</AUTOSAR>');
 	return lines.join('\n');
 }
+
+/** Opens one synthetic ECUC module; the caller emits containers then `moduleEpilogue`. */
+export function modulePreamble(lines: string[], indentOf: (depth: number) => string, module: number): void {
+	lines.push(`${indentOf(4)}<ECUC-MODULE-CONFIGURATION-VALUES>`);
+	lines.push(`${indentOf(5)}<SHORT-NAME>Module${module}</SHORT-NAME>`);
+	lines.push(
+		`${indentOf(5)}<DEFINITION-REF DEST="ECUC-MODULE-DEF">/SyntheticPkg/ModuleDefs/Module${module}</DEFINITION-REF>`
+	);
+	lines.push(`${indentOf(5)}<IMPLEMENTATION-CONFIG-VARIANT>VARIANT-PRE-COMPILE</IMPLEMENTATION-CONFIG-VARIANT>`);
+	lines.push(`${indentOf(5)}<CONTAINERS>`);
+}
+
+/** Closes the module opened by `modulePreamble`. */
+export function moduleEpilogue(lines: string[], indentOf: (depth: number) => string): void {
+	lines.push(`${indentOf(5)}</CONTAINERS>`);
+	lines.push(`${indentOf(4)}</ECUC-MODULE-CONFIGURATION-VALUES>`);
+}
+
+/** Opens one synthetic container, including the `<PARAMETER-VALUES>` list. */
+export function containerPreamble(
+	lines: string[],
+	indentOf: (depth: number) => string,
+	depth: number,
+	shortName: string,
+	path: string
+): void {
+	lines.push(`${indentOf(depth)}<ECUC-CONTAINER-VALUE>`);
+	lines.push(`${indentOf(depth + 1)}<SHORT-NAME>${shortName}</SHORT-NAME>`);
+	lines.push(
+		`${indentOf(depth + 1)}<DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">${path}</DEFINITION-REF>`
+	);
+	lines.push(`${indentOf(depth + 1)}<PARAMETER-VALUES>`);
+}

@@ -5,7 +5,7 @@
  * is 12 modules x 36 containers x 3 containers x 56 parameters, about 26 MiB, with
  * a right-side variant that removes and changes values for the diff benchmark.
  */
-import { arxmlDocument, arxmlPreamble, indent as indentBy } from './benchmarkUtils';
+import { arxmlDocument, arxmlPreamble, containerPreamble, indent as indentBy, moduleEpilogue, modulePreamble } from './benchmarkUtils';
 
 /** Synthetic document shape. */
 const MODULE_COUNT = 12;
@@ -135,12 +135,7 @@ function containerBlock(
 	const shortName = containerShortName(moduleIndex, containerIndex, subIndex);
 	const path = `/SyntheticPkg/ModuleDefs/Module${moduleIndex}/${shortName}`;
 	const slot = containerSlot(subIndex);
-	lines.push(`${indent(depth)}<ECUC-CONTAINER-VALUE>`);
-	lines.push(`${indent(depth + 1)}<SHORT-NAME>${shortName}</SHORT-NAME>`);
-	lines.push(
-		`${indent(depth + 1)}<DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">${path}</DEFINITION-REF>`
-	);
-	lines.push(`${indent(depth + 1)}<PARAMETER-VALUES>`);
+	containerPreamble(lines, indent, depth, shortName, path);
 	pushParameters(lines, depth, path, moduleIndex, containerIndex, slot, side);
 	lines.push(`${indent(depth + 1)}</PARAMETER-VALUES>`);
 	if (subIndex === null) {
@@ -159,20 +154,11 @@ export function buildEcucArxml(side: FixtureSide, scale: EcucFixtureScale = {}):
 	const containersPerModule = scaleValue(scale.containersPerModule, CONTAINERS_PER_MODULE);
 	const lines = arxmlPreamble(indent);
 	for (let module = 0; module < moduleCount; module++) {
-		lines.push(`${indent(4)}<ECUC-MODULE-CONFIGURATION-VALUES>`);
-		lines.push(`${indent(5)}<SHORT-NAME>Module${module}</SHORT-NAME>`);
-		lines.push(
-			`${indent(5)}<DEFINITION-REF DEST="ECUC-MODULE-DEF">/SyntheticPkg/ModuleDefs/Module${module}</DEFINITION-REF>`
-		);
-		lines.push(
-			`${indent(5)}<IMPLEMENTATION-CONFIG-VARIANT>VARIANT-PRE-COMPILE</IMPLEMENTATION-CONFIG-VARIANT>`
-		);
-		lines.push(`${indent(5)}<CONTAINERS>`);
+		modulePreamble(lines, indent, module);
 		for (let container = 0; container < containersPerModule; container++) {
 			containerBlock(lines, 6, module, container, null, side);
 		}
-		lines.push(`${indent(5)}</CONTAINERS>`);
-		lines.push(`${indent(4)}</ECUC-MODULE-CONFIGURATION-VALUES>`);
+		moduleEpilogue(lines, indent);
 	}
 	return arxmlDocument(lines, indent);
 }

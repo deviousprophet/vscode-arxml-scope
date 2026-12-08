@@ -12,6 +12,7 @@ import { EcucCustomEditorProvider } from '../../host/ecucCustomEditorProvider';
 import { ConditionValueStore } from '../../host/conditionValues';
 import { openEditor } from './customEditorHarness';
 import { fixtureUri } from '../extension/testUtils';
+import { completedRows } from '../support/completedRows';
 
 const FIXTURE = 'editor/render.arxml';
 
@@ -22,7 +23,11 @@ suite('conditions provider wiring (design §5)', () => {
 		kind?: string;
 		scope?: string;
 		entries?: unknown;
-		document?: { rows?: Array<{ label: string; disabled?: boolean; disabledBy?: string }> };
+		rows?: Array<{ label: string; disabled?: boolean; disabledBy?: string }>;
+		revision?: number;
+		seq?: number;
+		last?: boolean;
+		document?: { revision?: number };
 	}
 
 	function stubPanel(): {
@@ -64,6 +69,14 @@ suite('conditions provider wiring (design §5)', () => {
 		};
 	}
 
+	function pushedRows(messages: readonly StubMessage[]): Array<{
+		label: string;
+		disabled?: boolean;
+		disabledBy?: string;
+	}> {
+		return completedRows(messages);
+	}
+
 	test('a conditions message re-pushes one panel and never reloads another', async () => {
 		const provider = new EcucCustomEditorProvider();
 		const first = stubPanel();
@@ -95,14 +108,12 @@ suite('conditions provider wiring (design §5)', () => {
 		await openEditor(provider, fixtureUri('editor/syscond.arxml'), stub.panel);
 		try {
 			stub.send({ type: 'conditions', entries: [{ name: 'CANIPCORETYPE_SC', value: '1' }] });
-			const disabled = stub.messages.filter((message) => message.type === 'document').at(-1);
-			const selfOff = disabled?.document?.rows?.find((row) => row.label === 'SelfOff');
-			assert.strictEqual(selfOff?.disabled, true, 'the condition disables its row');
-			assert.strictEqual(selfOff?.disabledBy, 'self');
+			const disabled = pushedRows(stub.messages).find((row) => row.label === 'SelfOff');
+			assert.strictEqual(disabled?.disabled, true, 'the condition disables its row');
+			assert.strictEqual(disabled?.disabledBy, 'self');
 
 			stub.send({ type: 'conditions', entries: [{ name: 'CANIPCORETYPE_SC', value: '0' }] });
-			const enabled = stub.messages.filter((message) => message.type === 'document').at(-1);
-			const cleared = enabled?.document?.rows?.find((row) => row.label === 'SelfOff');
+			const cleared = pushedRows(stub.messages).find((row) => row.label === 'SelfOff');
 			assert.notStrictEqual(cleared?.disabled, true, 'an enabling value clears the disabled row');
 		} finally {
 			stub.dispose();
@@ -123,8 +134,8 @@ suite('conditions provider wiring (design §5)', () => {
 			const refreshed = stub.messages.filter((message) => message.type === 'conditions').at(-1);
 			assert.ok(refreshed, 'the host answered the reload');
 			assert.deepStrictEqual(refreshed!.entries, [{ name: 'A_SC', value: '2' }]);
-			const pushed = stub.messages.filter((message) => message.type === 'document').at(-1);
-			assert.ok(pushed?.document?.rows?.length, 'the host re-posted the row document');
+			const pushed = pushedRows(stub.messages);
+			assert.ok(pushed.length, 'the host re-posted the row batches');
 		} finally {
 			stub.dispose();
 		}

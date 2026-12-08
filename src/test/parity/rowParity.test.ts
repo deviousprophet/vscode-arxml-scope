@@ -7,13 +7,15 @@
  * against the oracle; the first difference and the failure count are reported.
  */
 import * as assert from 'assert';
-import { readdirSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { SORT_EXCEPTIONS } from '../../core/ecuc/order';
 import { EngineClient } from '../../host/engine/engineClient';
 import { enginePath } from '../../host/engine/engineLoader';
+import { buildReferenceDenseArxml } from '../benchmarks/ecucReferenceDenseFixture';
 import { oracleRows, type OracleSort } from './oracleRows';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -60,6 +62,23 @@ function firstDifference(actual: readonly unknown[], expected: readonly unknown[
 		}
 	}
 	return undefined;
+}
+
+/** The engine's rows for `text`, streamed and concatenated. */
+async function engineRows(client: EngineClient, text: string, uri: string, sort: OracleSort): Promise<unknown[]> {
+	const opened = await client.request('doc.open', { uri, options: OPEN_OPTIONS }, text);
+	const docId = Number(opened.header.docId);
+	try {
+		const chunks = await client.requestStream('doc.rows', {
+			docId,
+			options: { sort, sortExcept: [...SORT_EXCEPTIONS] }
+		});
+		return chunks.flatMap((chunk) =>
+			chunk.body.length === 0 ? [] : (JSON.parse(chunk.body.toString('utf8')) as unknown[])
+		);
+	} finally {
+		await client.request('doc.close', { docId });
+	}
 }
 
 suite('row parity (TypeScript oracle vs engine)', () => {
@@ -111,5 +130,29 @@ suite('row parity (TypeScript oracle vs engine)', () => {
 			[],
 			`${failures.length}/${checked} fixture/sort combinations differ:\n${failures.slice(0, 10).join('\n')}`
 		);
+	});
+
+	test('the reference-dense fixture matches the oracle', async function () {
+		this.timeout(120_000);
+		const binary = enginePath(ROOT);
+		assert.ok(existsSync(binary), 'the engine is required; run npm run engine:build');
+		const text = buildReferenceDenseArxml('left', {
+			moduleCount: 2,
+			containersPerModule: 400,
+			extraParameterContainers: 200,
+			referenceContainers: 200
+		});
+		const directory = mkdtempSync(path.join(tmpdir(), 'arxml-scope-parity-'));
+		const file = path.join(directory, 'reference-dense.arxml');
+		writeFileSync(file, text);
+		const client = await EngineClient.start({ binary, root: ROOT });
+		try {
+			const actual = await engineRows(client, text, file, 'all');
+			const expected = JSON.parse(oracleRows(file, 'all')) as unknown[];
+			assert.strictEqual(firstDifference(actual, expected), undefined);
+		} finally {
+			client.dispose();
+			rmSync(directory, { recursive: true, force: true });
+		}
 	});
 });

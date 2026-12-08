@@ -25,7 +25,10 @@ import { activeViewType, fixtureUri, sleep } from './testUtils';
 interface StubMessage {
 	type?: string;
 	nodeId?: string;
-	document?: { rows?: Array<{ id: string }>; selectedId?: string };
+	document?: { selectedId?: string };
+	rows?: Array<{ id: string }>;
+	seq?: number;
+	last?: boolean;
 }
 
 interface Stub {
@@ -187,7 +190,10 @@ suite('editor reveal (AC1, AC2)', () => {
 			const pushed = stub.messages.filter((message) => message.type === 'document').at(-1);
 			assert.ok(pushed, 'the re-scan is pushed');
 			assert.strictEqual(pushed.document?.selectedId, id, 'the click’s selection survives the re-scan');
-			assert.ok(pushed.document?.rows?.some((row) => row.id === id), 'and the node is still in the row data');
+			const pushedRows = stub.messages
+				.filter((message) => message.type === 'documentRows')
+				.flatMap((message) => message.rows ?? []);
+			assert.ok(pushedRows.some((row) => row.id === id), 'and the node is still in the row data');
 		});
 	});
 

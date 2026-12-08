@@ -171,6 +171,27 @@ impl serde::Serialize for PathIndex {
     }
 }
 
+/// The same paths as a `PathIndex`, bucketed by their last segment.
+///
+/// An `ends_with` candidate always ends with the raw path's final segment, so
+/// only that bucket can contain a match. Built once per scan; `shift` only
+/// changes ranges, never keys, so the indices stay valid.
+#[derive(Clone, Debug, Default)]
+pub struct PathSuffixIndex {
+    by_last: HashMap<String, Vec<usize>>,
+}
+
+impl PathSuffixIndex {
+    pub fn build(index: &PathIndex) -> Self {
+        let mut by_last: HashMap<String, Vec<usize>> = HashMap::new();
+        for (slot, (path, _)) in index.entries().iter().enumerate() {
+            let last = path.rsplit('/').next().unwrap_or(path.as_str());
+            by_last.entry(last.to_string()).or_default().push(slot);
+        }
+        Self { by_last }
+    }
+}
+
 impl PathIndex {
     pub fn add(&mut self, path: String, range: Range) {
         if self.exact.contains_key(&path) {
@@ -308,19 +329,25 @@ pub fn structify(path: &str) -> String {
 }
 
 /// Same-file reference resolution: exact key, then the longest unique suffix.
-pub fn resolve_path(index: &PathIndex, raw_path: &str) -> Option<Range> {
+pub fn resolve_path(
+    index: &PathIndex,
+    suffix_index: &PathSuffixIndex,
+    raw_path: &str,
+) -> Option<Range> {
     let segments: Vec<&str> = raw_path.split('/').filter(|s| !s.is_empty()).collect();
     if segments.is_empty() {
         return None;
     }
+    let last = *segments.last().expect("segments is non-empty");
+    let slots = suffix_index.by_last.get(last)?;
     for start in 0..segments.len() {
         let candidate = format!("/{}", segments[start..].join("/"));
         if let Some(range) = index.get(&candidate) {
             return Some(range);
         }
-        let mut matches = index
-            .entries()
+        let mut matches = slots
             .iter()
+            .filter_map(|slot| index.entries().get(*slot))
             .filter(|(key, _)| key.ends_with(&candidate))
             .map(|(_, range)| *range);
         let first = matches.next();
@@ -333,4 +360,58 @@ pub fn resolve_path(index: &PathIndex, raw_path: &str) -> Option<Range> {
         return first;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{resolve_path, PathIndex, PathSuffixIndex, Range};
+
+    fn lookup(entries: &[&str]) -> (PathIndex, PathSuffixIndex) {
+        let mut index = PathIndex::default();
+        for (slot, path) in entries.iter().enumerate() {
+            let start = slot as u32 * 10;
+            index.add(
+                path.to_string(),
+                Range {
+                    start,
+                    end: start + 1,
+                },
+            );
+        }
+        let suffix = PathSuffixIndex::build(&index);
+        (index, suffix)
+    }
+
+    #[test]
+    fn exact_path_is_preferred() {
+        let (index, suffix) = lookup(&["/Pkg/Module0/C1", "/Pkg/Module0/C1/Child"]);
+        let range = resolve_path(&index, &suffix, "/Pkg/Module0/C1").expect("exact");
+        assert_eq!(range, Range { start: 0, end: 1 });
+    }
+
+    #[test]
+    fn a_unique_partial_suffix_resolves_on_a_segment_boundary() {
+        let (index, suffix) = lookup(&["/Pkg/Module0/C1", "/Pkg/Module1/C2"]);
+        let range = resolve_path(&index, &suffix, "/Module1/C2").expect("unique suffix");
+        assert_eq!(range, Range { start: 10, end: 11 });
+        // A non-indexed final segment can never fall back to a shorter suffix.
+        assert_eq!(resolve_path(&index, &suffix, "/Module1/C22"), None);
+    }
+
+    #[test]
+    fn an_ambiguous_last_segment_refuses_to_guess() {
+        let (index, suffix) = lookup(&["/Pkg/Module0/Same", "/Pkg/Module1/Same"]);
+        assert_eq!(resolve_path(&index, &suffix, "/Same"), None);
+        // The module segment disambiguates the same duplicate short name.
+        assert_eq!(
+            resolve_path(&index, &suffix, "/Module1/Same"),
+            Some(Range { start: 10, end: 11 })
+        );
+    }
+
+    #[test]
+    fn a_missing_last_segment_is_not_resolved() {
+        let (index, suffix) = lookup(&["/Pkg/Module0/C1"]);
+        assert_eq!(resolve_path(&index, &suffix, "/Module9/C9"), None);
+    }
 }

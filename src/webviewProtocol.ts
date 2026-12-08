@@ -40,9 +40,8 @@ export interface MonacoSettings {
 	renderWhitespace?: 'none' | 'boundary' | 'selection' | 'trailing' | 'all';
 }
 
-/** The row document the page installs: initial load and every re-scan. */
+/** The row document the page installs: header, settings and selection first. */
 interface EditorDocumentPayload {
-	rows: EcucRow[];
 	selectedId?: string;
 	header?: EditorDocumentHeader;
 	settings?: MonacoSettings;
@@ -50,6 +49,23 @@ interface EditorDocumentPayload {
 	revision?: number;
 	/** True when the TextDocument has unsaved changes. */
 	dirty?: boolean;
+}
+
+/**
+ * Rows are delivered in bounded batches: 2,000 rows is about 2.5 MB of JSON for
+ * this shape instead of ~231 MB in one payload. Batches carry their own
+ * `revision`; a page drops every batch from an older revision.
+ */
+export const ROW_BATCH = 2_000;
+
+/** One contiguous slice of the row store for a revision. */
+interface EditorRowsBatch {
+	revision: number;
+	/** Zero-based batch index. */
+	seq: number;
+	/** True for the final batch of the sequence. */
+	last: boolean;
+	rows: EcucRow[];
 }
 
 /** One contiguous row replacement the engine computed for a text change. */
@@ -63,8 +79,10 @@ export interface EditorRowPatch {
 
 /** Host → editor page. */
 export type EditorProviderToWebview =
-	/** Replace the row store (first load and every re-scan). */
+	/** Start a row store for this revision; rows follow as `documentRows` batches. */
 	| { type: 'document'; document: EditorDocumentPayload }
+	/** One batch of the row store for a document revision. */
+	| ({ type: 'documentRows' } & EditorRowsBatch)
 	/** Replace a contiguous row span after one edit; the rest of the store is untouched. */
 	| {
 			type: 'documentPatch';
@@ -150,6 +168,7 @@ export function editorMessageType(message: unknown): string | undefined {
 /** The message types a host → editor page payload may carry. */
 const PROVIDER_MESSAGE_TYPES: ReadonlySet<string> = new Set([
 	'document',
+	'documentRows',
 	'documentPatch',
 	'editResult',
 	'dirty',
