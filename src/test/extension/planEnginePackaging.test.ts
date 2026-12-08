@@ -324,6 +324,7 @@ suite('plan coverage: PKG', () => {
 		assert.match(block('host) matrix=', 'none) matrix='), /count=1\b/, 'host scope expects one engine');
 		assert.match(block('none) matrix=', '*) echo'), /count=0\b/, 'none scope expects no engine');
 		assert.ok(workflow.includes('needs.Compute.outputs.targets'), 'the verify step iterates the requested targets');
+		assert.ok(workflow.includes('Normalize Engine Layout'), 'a single flattened artifact is moved into its target directory');
 		assert.ok(workflow.includes('unzip -l'), 'the step inspects the VSIX, not just dist/');
 		assert.ok(workflow.includes('path: dist/engine'), 'the native jobs upload into dist/engine');
 	});

@@ -131,6 +131,25 @@ jobs:
           path: dist/engine
           pattern: '*-*64'
 
+      - name: Normalize Engine Layout
+        if: needs.Compute.outputs.count != '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for target in ${{ needs.Compute.outputs.targets }}; do
+            mkdir -p "dist/engine/$target"
+          done
+          for file in dist/engine/arxml-engine dist/engine/arxml-engine.exe; do
+            [ -f "$file" ] || continue
+            name=$(basename "$file")
+            case "$name" in
+              *.exe) target=win32-x64 ;;
+              *) target=linux-x64 ;;
+            esac
+            mv "$file" "dist/engine/$target/$name"
+          done
+
       - name: Compile Extension
         run: npm run compile
 
