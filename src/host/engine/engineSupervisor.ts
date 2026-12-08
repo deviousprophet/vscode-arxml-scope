@@ -698,14 +698,21 @@ export class EngineSupervisor implements CoreEngine {
 		this.lastErrorCode = error instanceof EngineError ? error.code : undefined;
 		this.engine = undefined;
 		this.client = undefined;
-		const crashedUri = this.crashedDocumentUri();
-		this.failedUri = undefined;
-		// A protocol/transport failure is an engine bug, not a bad document:
-		// restart without quarantining whatever document happened to be active.
-		if (crashedUri !== undefined && this.lastErrorCode !== 'protocol') {
+		const crashedUri = this.quarantineCandidate();
+		if (crashedUri !== undefined) {
 			this.parkCrashedDocument(crashedUri, this.crashReason());
 		}
 		this.afterProcessFailure();
+	}
+
+	/**
+	 * The document to quarantine, if any. A protocol/transport failure is an
+	 * engine bug, not a bad document, so it restarts without quarantining.
+	 */
+	private quarantineCandidate(): string | undefined {
+		const crashedUri = this.crashedDocumentUri();
+		this.failedUri = undefined;
+		return this.lastErrorCode === 'protocol' ? undefined : crashedUri;
 	}
 
 	private afterProcessFailure(): void {
