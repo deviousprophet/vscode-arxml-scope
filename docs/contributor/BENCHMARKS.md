@@ -72,7 +72,7 @@ margin for the gate.
 
 `ARXML Scope: Show Engine Status` reports the engine process's resident set. The
 engine answers a `status` request with `memoryBytes`, so the number is available
-on Linux, Windows and macOS; the host falls back to `/proc` on Linux when the
+on Linux and Windows; the host falls back to `/proc` on Linux when the
 request is unavailable. The field is a process metric, not the retained index
 number above.
 

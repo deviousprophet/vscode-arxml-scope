@@ -245,9 +245,12 @@ suite('ECUC custom editor lifecycle', () => {
 
 	test('a file outside every workspace folder reloads on external changes', async () => {
 		const { uri, document, stub } = await openFixture(undefined, os.tmpdir());
+		// `fs.watchFile` takes its baseline stat asynchronously; writing before
+		// that baseline is invisible to the watcher. Wait one poll interval.
+		await sleep(750);
 		const changed = document.text.replace('<VALUE>7</VALUE>', '<VALUE>8</VALUE>');
 		fs.writeFileSync(uri.fsPath, changed, 'utf8');
-		await waitFor('the polling watcher reload', () => document.text === changed, 6_000);
+		await waitFor('the polling watcher reload', () => document.text === changed, 12_000);
 		assert.strictEqual(document.dirty, false);
 
 		const count = nodeId(document.text, 'Count');

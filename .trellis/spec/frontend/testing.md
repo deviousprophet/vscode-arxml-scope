@@ -281,3 +281,9 @@ it, rather than testing a host-side twin. The initial-selection adoption is exer
 suites that post a `document` payload with `selectedId` and assert the rendered selection/focus; the
 mutation "remove the adoption" fails them. A test that only greps for a call site can pass with the
 feature deleted.
+
+## CI required contexts and path selection
+
+The main-branch ruleset requires `CodeQL`, `Package extension / Build VSIX`, `Fallow` and `Test After Commit / Finalize Workflow` on every PR, and requires the branch to be up to date. Path-aware CI may skip the work inside a job, but must keep those contexts reported: never add trigger-level `paths` filters to a required workflow.
+
+`Finalize Workflow` is the consolidation step for the unit, Rust and benchmark suite. It always runs and accepts a skipped `Rust`/`Benchmarks` only when `Changes` says the area was not touched; an unexpected skip, failure or cancellation fails it. `Build VSIX` is the packaging consolidation and validates that the native engine scope matches the requested `engine_targets` (`full`, `host`, `none`).
