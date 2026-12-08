@@ -8,6 +8,10 @@ Related: `prd.md`, `research/text-features-engine.md` (created in step 1).
 
 The Rust engine already builds the same ECUC model in `rust/arxml-core/src/ecuc/` (scanner, model, node ids) and owns the workspace index in `rust/arxml-core/src/index/`. The missing piece is the text projection of that model and the five answers.
 
+## Current base
+
+Rebased onto `main` at `ef6da79`: Windows/Linux only, the uniform full CI, and the byte-chunked index transport are already present. `EngineClient.request` joins chunked bodies, so additive `text.*` requests can return a single JSON value normally. No macOS or path-aware CI assumptions apply.
+
 ## Boundary
 
 One new request family, `text.*`, handled in `rust/arxml-engine/src/main.rs` and wrapped by `src/host/engine/coreEngine.ts`:

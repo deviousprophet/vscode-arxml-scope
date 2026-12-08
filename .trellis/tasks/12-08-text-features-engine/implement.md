@@ -1,6 +1,6 @@
 # Implement — Text features in the engine
 
-Branch: `feat/text-features-engine` based on `main` (v0.17.0). Task: `12-08-text-features-engine`.
+Branch: `feat/text-features-engine`, rebased onto `main` at `ef6da79` (after the macOS drop, full CI and the index frame-chunking fix). The branch is local-only and contains only task artifacts. Task: `12-08-text-features-engine`.
 
 Read first: `.trellis/spec/frontend/index.md`, `state-management.md`, `editor-lifecycle.md`, `testing.md`, `quality-guidelines.md`, `.trellis/spec/guides/cross-layer-thinking-guide.md`.
 
