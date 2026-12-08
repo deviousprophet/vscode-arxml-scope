@@ -6,7 +6,7 @@ name: Update PR branches
 # PR's workflow runs, which would leave the updated head without checks. The
 # PAT is the single token for every workflow that needs one; it needs
 # contents: write and pull-requests: write, plus workflow if the PR touches
-# .github/workflows/**.
+# .github/workflows/**. Rotate the GH_TOKEN secret periodically.
 
 on:
   push:
@@ -14,7 +14,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
 
 concurrency:
   group: update-pr-branches
@@ -37,6 +36,12 @@ jobs:
           fi
           updated=0
           skipped=0
+          if ! prs=$(gh pr list --repo "$REPO" --base main --state open \
+              --json number,isCrossRepository --limit 100 \
+              --jq '.[] | select(.isCrossRepository == false) | .number'); then
+            echo "cannot list open PRs" >&2
+            exit 1
+          fi
           while IFS= read -r pr; do
             [ -z "$pr" ] && continue
             if gh api -X PUT "repos/${REPO}/pulls/${pr}/update-branch" \
@@ -47,9 +52,5 @@ jobs:
               echo "skipped #${pr} (conflict or not updatable)"
               skipped=$((skipped + 1))
             fi
-          done < <(
-            gh pr list --repo "$REPO" --base main --state open \
-              --json number,isCrossRepository --limit 100 \
-              --jq '.[] | select(.isCrossRepository == false) | .number'
-          )
+          done <<< "$prs"
           echo "updated=${updated} skipped=${skipped}"

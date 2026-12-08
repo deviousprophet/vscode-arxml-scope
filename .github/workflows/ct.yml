@@ -46,7 +46,10 @@ jobs:
             echo 'engines=full' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed=$(git diff --name-only "$BASE...$HEAD" || true)
+          if ! changed=$(git diff --name-only "$BASE...$HEAD"); then
+            echo "cannot diff $BASE...$HEAD" >&2
+            exit 1
+          fi
           rust=false
           perf=false
           full=false
@@ -135,7 +138,9 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         env:
           ARXML_BOOT_E2E: '1'
-        run: xvfb-run -a npx vscode-test --grep "boot end-to-end" 2>&1 | tee boot-e2e-output.log
+        run: |
+          set -o pipefail
+          xvfb-run -a npx vscode-test --grep "boot end-to-end" 2>&1 | tee boot-e2e-output.log
 
       - name: Upload Test Results Artifact
         if: always()
@@ -269,7 +274,7 @@ jobs:
           path: .
 
       - name: Download Benchmark Log
-        if: always()
+        if: needs.Benchmarks.result == 'success'
         uses: actions/download-artifact@v8
         with:
           name: benchmark-output
@@ -284,7 +289,7 @@ jobs:
         run: node .github/scripts/summarize-tests.mjs
 
       - name: Benchmark Summary
-        if: always()
+        if: needs.Benchmarks.result == 'success'
         env:
           RUN_TESTS_OUTCOME: ${{ needs.Benchmarks.result }}
           LOG_FILE: benchmark-output.log
