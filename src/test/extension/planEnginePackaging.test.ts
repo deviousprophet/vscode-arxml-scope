@@ -323,6 +323,20 @@ suite('plan coverage: PKG', () => {
 		assert.ok(workflow.includes('path: dist/engine'), 'the native jobs upload into dist/engine');
 	});
 
+	test('PKG-04 every PR runs the full pipeline', () => {
+		const ct = read('.github/workflows/ct.yml');
+		const pkg = read('.github/workflows/package.yml');
+		const ci = read('.github/workflows/ci.yml');
+		assert.match(ct, /os: \[ubuntu-latest, windows-latest\]/);
+		assert.ok(!ct.includes('Changed paths'), 'no path classification job');
+		assert.ok(!ct.includes('needs: Changes'), 'no job selects its work from the diff');
+		assert.ok(!ct.includes('fromJSON'), 'the unit matrix is static');
+		assert.ok(ct.includes('needs: [UT_Test, Benchmarks, Rust]'), 'Finalize needs all three upstream jobs');
+		assert.ok(!pkg.includes('engine_targets'), 'packaging has no scope input');
+		assert.ok(!pkg.includes('Compute'), 'packaging has no scope job');
+		assert.ok(!ci.includes('engine_targets'), 'CI passes no engine scope');
+	});
+
 	test('PKG-03 no dist/native artifact is produced or packaged', () => {
 		assert.match(read('.gitignore'), /^dist\/native\/$/m, 'the directory is a known local artifact');
 		assert.strictEqual(
