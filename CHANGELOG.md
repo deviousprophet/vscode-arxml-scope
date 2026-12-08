@@ -9,14 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ARXML Scope: Show Validation Status` reports the current state, the last pass outcome, its counts and the last error
+- `arxmlScope.validation.timeBudgetMs` sets the wall-clock budget of one validation pass (default 60 s, `0` for unlimited)
 - `arxmlScope.ecuc.editor.largeFileMB` shows one informational notice for ECUC Values documents above the threshold (default 50 MB)
 
 ### Changed
 
+- Workspace validation shows files, elements and elapsed time in the status tooltip and ends every pass with a published, incomplete, failed or disabled result
+- Index notifications coalesce into one queued rerun instead of cancelling and restarting the whole pass, and a pass waits briefly for the engine queue instead of racing it
 - The ECUC Values editor paints its shell before the first scan, and a reference-dense 196,000-row file builds its rows in under a second instead of about 45 seconds
 
 ### Fixed
 
+- The `validating...` status bar spinner no longer stays visible when a pass is superseded, fails, times out or the workspace is empty
 - Opening a very large ECUC Values file no longer leaves a dead tab or freezes the extension host
 
 ## [0.16.0] - 2026-12-04

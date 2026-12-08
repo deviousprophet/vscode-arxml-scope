@@ -146,8 +146,10 @@ Nothing is written beside your files, and the extension host keeps no second ind
 
 Validation runs after each index change and publishes to the Problems panel and the text editor. It is
 debounced, runs in short slices so the editor stays responsive, and the status bar shows
-**ARXML Scope: validating…** while a pass is active. A newer index change cancels the running pass and
-starts a fresh one.
+**ARXML Scope: validating…** while a pass is active. A newer index change is queued as one rerun
+instead of cancelling the running pass, and every pass ends with a published, incomplete, failed or
+disabled result. **ARXML Scope: Show Validation Status** writes the current state, the last pass
+outcome, its counts and the last error to the **ARXML Scope Validation** output channel.
 
 - Broken references are reported only for `DEST`s the index models with a path
   (`ECUC-MODULE-CONFIGURATION-VALUES`, `ECUC-CONTAINER-VALUE`); parameter-value and non-ECUC `DEST`s
@@ -333,6 +335,7 @@ lookup is also cross-file and updates an open panel when a definition file chang
 | `arxmlScope.validation.maxDiagnosticsPerFile` | number ≥ 0 | `500` | Maximum diagnostics per file; `0` is unlimited. A summary reports hidden problems. |
 | `arxmlScope.validation.maxDiagnostics` | number ≥ 0 | `5000` | Maximum diagnostics for the workspace; `0` is unlimited. |
 | `arxmlScope.validation.crossFileRules` | `auto` / `always` / `never` | `auto` | `auto` runs cross-file checks only when the index contains an ECUC definition; `always` reproduces the unconditional behaviour; `never` disables them. The status bar cycles this setting. |
+| `arxmlScope.validation.timeBudgetMs` | number ≥ 0 | `60000` | Wall-clock budget for one validation pass. When it is spent the pass publishes what it computed and reports the rest as incomplete. `0` is unlimited. |
 | `arxmlScope.diff.semanticMatching` | boolean | `true` | Pair renamed modules and containers as one changed row. The diff toolbar toggle changes only the current panel. |
 
 An open panel re-renders when `arxmlScope.ecuc.editor` changes; you do not need to reopen the file. A
