@@ -1,6 +1,0 @@
-{"file": ".trellis/tasks/12-09-drop-macos/prd.md", "reason": "acceptance criteria"}
-{"file": ".trellis/tasks/12-09-drop-macos/design.md", "reason": "platform gate and packaging counts"}
-{"file": ".trellis/tasks/12-09-drop-macos/implement.md", "reason": "proof commands and stop conditions"}
-{"file": ".trellis/tasks/12-09-drop-macos/research/touchpoints.md", "reason": "survivor darwin references"}
-{"file": ".trellis/spec/frontend/testing.md", "reason": "required contexts and platform tests"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "no suppression"}
