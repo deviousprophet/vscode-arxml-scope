@@ -23,6 +23,36 @@ Apply these rules to every pull request in this repository. This skill MUST be l
 - If no single commit represents the full diff, write one concise commit-style title.
 - A user-supplied title overrides these defaults.
 
+## Labels
+
+Derive labels from the PR content, and only use labels that already exist in the repository. Resolve the current set first:
+
+```bash
+gh label list --limit 100 --json name --jq ".[].name"
+```
+
+| PR content | Labels |
+|---|---|
+| `feat:` | `enhancement` |
+| `fix:` | `bug` |
+| `perf:` | `enhancement` |
+| `refactor:` | `cleanup` for behaviour-preserving restructuring, otherwise `code-quality` |
+| `docs:` | `documentation` |
+| `test:` | `code-quality` |
+| `ci:` | `CI/CD`; add `github_actions` when `.github/workflows/**` changes |
+| packaging or `build:` | `packaging` |
+| dependency bump, Dependabot | `dependencies` |
+| a security or vulnerability fix | `security` |
+
+Scope labels: add `rust` for `rust/**`, `webview` for `src/webview/**` or `DESIGN.md`, `workspace-config` for `.vscode/**` or workspace settings, and `accessibility` only when the change is about accessibility.
+
+Rules:
+
+- Pick the primary type label plus at most two scope labels.
+- Drop any label that is not returned by `gh label list`; never create labels.
+- A user-supplied label set overrides the derivation.
+- Apply the labels when creating the PR (`--label`) or immediately after (`gh pr edit <pr> --add-label`), and read them back with the title.
+
 ## Body
 
 Body has exactly these sections:
@@ -49,6 +79,6 @@ Rules:
 
 1. Write the body markdown to a temporary `.md` file (e.g. `.git/PR_BODY.md`) using the `write` tool so that markdown formatting is preserved exactly.
 2. Push with upstream tracking when needed.
-3. Create the PR using `gh pr create --title "<title>" --body-file .git/PR_BODY.md --draft`. Use `--body-file` to avoid shell escaping issues with markdown content.
+3. Create the PR using `gh pr create --title "<title>" --body-file .git/PR_BODY.md --label "<label>" [--label "<label>"] --draft`. Use `--body-file` to avoid shell escaping issues with markdown content, and `--label` for the resolved labels (omit the flags when no label matches).
 4. Create against the repository default branch unless the user specifies another base.
-5. Read back PR title, body, head, base, URL, and draft state after creation.
+5. Read back PR title, body, labels, head, base, URL, and draft state after creation.
