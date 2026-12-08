@@ -1,9 +1,0 @@
-{"file": ".trellis/tasks/12-08-index-frame-limit/prd.md", "reason": "requirements and acceptance for the transport fix"}
-{"file": ".trellis/tasks/12-08-index-frame-limit/design.md", "reason": "byte chunking, host join and quarantine policy"}
-{"file": ".trellis/tasks/12-08-index-frame-limit/implement.md", "reason": "ordered fix and proof steps"}
-{"file": ".trellis/tasks/12-08-index-frame-limit/research/analysis.md", "reason": "reproduced measurements and mechanism"}
-{"file": ".trellis/tasks/12-08-index-frame-limit/research/repro-snapshot-frame.mjs", "reason": "red/green reproduction loop"}
-{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "engine protocol and failure ownership"}
-{"file": ".trellis/spec/frontend/testing.md", "reason": "regression proof and plan rows"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "one owner, no suppression"}
-{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "engine/host boundary"}

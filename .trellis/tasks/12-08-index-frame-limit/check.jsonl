@@ -1,7 +1,0 @@
-{"file": ".trellis/tasks/12-08-index-frame-limit/prd.md", "reason": "acceptance criteria"}
-{"file": ".trellis/tasks/12-08-index-frame-limit/design.md", "reason": "chunk budget and join contract"}
-{"file": ".trellis/tasks/12-08-index-frame-limit/implement.md", "reason": "required gates and stop conditions"}
-{"file": ".trellis/tasks/12-08-index-frame-limit/research/repro-snapshot-frame.mjs", "reason": "must go green"}
-{"file": ".trellis/spec/frontend/testing.md", "reason": "regression proof rules"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "no suppression or threshold relaxation"}
-{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "engine protocol ownership"}
