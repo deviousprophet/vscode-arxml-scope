@@ -12,6 +12,7 @@ pub mod diff;
 pub mod ecuc;
 pub mod index;
 pub mod search;
+pub mod text;
 pub mod word;
 
 /// The protocol version the TypeScript client expects from the engine process.

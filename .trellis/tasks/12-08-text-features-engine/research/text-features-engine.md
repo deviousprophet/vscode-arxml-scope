@@ -30,3 +30,24 @@ Baseline recorded at v0.17.0 (`f4b0e54` merged validation, `9ee7c28` merged larg
 - Provider answers for the unsaved buffer, not only the saved file.
 
 Measurements after the flip are appended to this file.
+
+## After the flip (26 MiB fixture, `npm run benchmark`)
+
+`textFeaturesBenchmark` builds the shared 26 MiB `buildEcucArxml('left')` document (27,172,691 bytes),
+opens it once, then measures each request at the client boundary. The symbols answer is split so the
+host JSON parse is visible separately from the engine work.
+
+| Path | Host-thread work | Engine request |
+|---|---:|---:|
+| `text.open` (parse once per version) | — | 454 ms |
+| `text.symbols` | 26 ms (JSON parse) | 445 ms |
+| `text.token` | included | 19 ms |
+| `text.links` | included | 73 ms |
+| `text.hover` | included | 15 ms |
+
+- The only host-thread task above a few milliseconds is the symbols JSON parse at 26 ms, under the
+  50 ms target; every other answer is smaller.
+- `text.open` is sent once per document version and `text.symbols`, `text.token`, `text.links` and
+  `text.hover` reuse the cached parse.
+- The benchmark workspace is empty, so the 26 MiB run reports zero resolvable links; the parity suite
+  covers link and hover resolution on the committed definition fixtures.

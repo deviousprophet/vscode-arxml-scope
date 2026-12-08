@@ -13,7 +13,6 @@ import { compileExcludes } from '../core/index/glob';
 import { RebuildGuard } from '../core/index/rebuildGuard';
 import { detectEncoding } from '../core/text/encoding';
 import type {
-	DefinitionInfo,
 	FileIndex,
 	IndexDefinition,
 	IndexElement,
@@ -287,15 +286,6 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	/** Engine-only: unavailable always means no answer, never a local fallback. */
 	async definitionEntryAsync(rawPath: string): Promise<IndexDefinition | undefined> {
 		return this.engineWorkspace.definitionEntry(rawPath);
-	}
-
-	/** The engine's definition display shape. */
-	async definitionAsync(definitionRef: string): Promise<DefinitionInfo | undefined> {
-		return this.engineWorkspace.definition(definitionRef);
-	}
-
-	async definitionCandidateCountAsync(definitionRef: string): Promise<number> {
-		return this.engineWorkspace.definitionCandidateCount(definitionRef);
 	}
 
 	/** The engine workspace snapshot, read-only for validation. */

@@ -68,7 +68,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 			return report;
 		})
 	);
-	registerTextFeatures(context, indexService);
+	registerTextFeatures(context, indexService, resolvedEngine);
 	// One registry follows document edits and saves so the diff page and the
 	// ECUC editor agree on which rows a merge copy left dirty.
 	copyDirty.watch(context);

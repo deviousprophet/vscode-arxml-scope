@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Document symbols, go-to-definition, find references, document links and hover are answered by the Rust engine, with the TypeScript text logic kept only as the parity oracle
+
 ### Removed
 
 - macOS support: the extension and its engine now target Windows x64 and Linux x64 only

@@ -167,6 +167,7 @@ struct Engine {
     next_upload: u32,
     last_diff: Option<DiffBaseline>,
     workspace: WorkspaceIndex,
+    texts: arxml_core::text::TextCache,
 }
 
 impl Engine {
@@ -179,6 +180,7 @@ impl Engine {
             next_upload: 1,
             last_diff: None,
             workspace: WorkspaceIndex::new(),
+            texts: arxml_core::text::TextCache::default(),
         }
     }
 
@@ -335,6 +337,12 @@ impl Engine {
             }
             "index.definitionUsers" => self.workspace_definition_users(id, &mut out, header),
             "index.packageSources" => self.workspace_package_sources(id, &mut out),
+            "text.open" => self.text_open(id, &mut out, header, body),
+            "text.close" => self.text_close(id, &mut out, header),
+            "text.symbols" => self.text_symbols(id, &mut out, header),
+            "text.token" => self.text_token(id, &mut out, header),
+            "text.links" => self.text_links(id, &mut out, header),
+            "text.hover" => self.text_hover(id, &mut out, header),
             "doc.plan" => self.plan(id, &mut out, header),
             "doc.update" => self.update(id, &mut out, header),
             "doc.resync" => self.resync(id, &mut out, header, body),
@@ -874,6 +882,80 @@ impl Engine {
         write_json(out, id, &sources)
     }
 
+    fn text_open(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+        body: &[u8],
+    ) -> Result<(), String> {
+        let uri = header
+            .get("uri")
+            .and_then(Value::as_str)
+            .ok_or("uri is required")?
+            .to_string();
+        let version = header
+            .get("version")
+            .and_then(Value::as_i64)
+            .ok_or("version is required")?;
+        let text = std::str::from_utf8(body).map_err(|_| "text body is not UTF-8")?;
+        let document = self.texts.open(&uri, version, text);
+        write_json(
+            out,
+            id,
+            &json!({"version": document.version, "ecuc": document.ecuc}),
+        )
+    }
+
+    fn text_close(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {
+        let uri = header
+            .get("uri")
+            .and_then(Value::as_str)
+            .ok_or("uri is required")?;
+        self.texts.close(uri);
+        write_json(out, id, &true)
+    }
+
+    fn text_symbols(
+        &mut self,
+        id: u64,
+        out: &mut impl Write,
+        header: &Value,
+    ) -> Result<(), String> {
+        let (uri, version) = text_header(header)?;
+        let document = text_document(&self.texts, uri, version)?;
+        let symbols = document
+            .model()
+            .map(arxml_core::text::symbols::document_symbols);
+        write_json(out, id, &symbols)
+    }
+
+    fn text_token(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {
+        let (uri, version) = text_header(header)?;
+        let offset = text_offset(header)?;
+        let document = text_document(&self.texts, uri, version)?;
+        let answer = document
+            .model()
+            .map(|model| arxml_core::text::tokens::token_at(model, document.node_index(), offset))
+            .unwrap_or_default();
+        write_json(out, id, &answer)
+    }
+
+    fn text_links(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {
+        let (uri, version) = text_header(header)?;
+        let document = text_document(&self.texts, uri, version)?;
+        let links = arxml_core::text::links::link_spans(document, &mut self.workspace, uri);
+        write_json(out, id, &links)
+    }
+
+    fn text_hover(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {
+        let (uri, version) = text_header(header)?;
+        let offset = text_offset(header)?;
+        let document = text_document(&self.texts, uri, version)?;
+        let hover = arxml_core::text::hover::hover_at(document, &mut self.workspace, uri, offset);
+        write_json(out, id, &hover)
+    }
+
     fn plan(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {
         let document_id = doc_id(header)?;
         let document = self.documents.get(&document_id).ok_or("unknown document")?;
@@ -1339,6 +1421,38 @@ fn upload_id(header: &Value) -> Result<u32, String> {
         .and_then(Value::as_u64)
         .map(|value| value as u32)
         .ok_or_else(|| "uploadId is required".to_string())
+}
+
+fn text_header(header: &Value) -> Result<(&str, i64), String> {
+    let uri = header
+        .get("uri")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "uri is required".to_string())?;
+    let version = header
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "version is required".to_string())?;
+    Ok((uri, version))
+}
+
+fn text_offset(header: &Value) -> Result<u32, String> {
+    header
+        .get("offset")
+        .and_then(Value::as_u64)
+        .map(|value| value as u32)
+        .ok_or_else(|| "offset is required".to_string())
+}
+
+fn text_document<'a>(
+    texts: &'a arxml_core::text::TextCache,
+    uri: &str,
+    version: i64,
+) -> Result<&'a arxml_core::text::TextDocument, String> {
+    let document = texts.get(uri).ok_or("text document is not open")?;
+    if document.version != version {
+        return Err("text document version is stale".to_string());
+    }
+    Ok(document)
 }
 
 fn search_options(header: &Value) -> Result<SearchOptions, String> {
