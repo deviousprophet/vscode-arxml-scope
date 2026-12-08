@@ -14,7 +14,7 @@ Deterministic repro: load three copies of the file (24.42 MiB projection each) a
 
 - **R1. Byte-bounded index transport.** Every engine frame is at most 32 MiB of payload for index projections, independent of file count and file size.
 - **R2. Lossless reassembly.** The host receives exactly the same `FileIndex` / `FileIndex[]` values as before; no caller sees fragments.
-- **R3. Covers every index projection.** `index.snapshot`, `index.loadMany`, `index.load` and `index.file` use the same transport.
+- **R3. Covers every index projection.** `index.snapshot`, `index.loadMany`, `index.load`, `index.file` and `doc.index` use the same transport.
 - **R4. Semantic chunks unchanged.** `doc.rows` keeps per-chunk JSON arrays; the host does not concatenate those.
 - **R5. Workspace failures do not quarantine a document.** A transport/protocol failure restarts the engine but does not mark the active document as crashed.
 - **R6. Regression proof.** A Rust unit test proves the chunker never exceeds its budget; a host test proves chunk bodies are joined before parsing; the repro script goes green.

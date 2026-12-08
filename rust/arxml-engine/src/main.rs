@@ -117,7 +117,7 @@ fn write_json_chunked_with_budget<T: serde::Serialize>(
     budget: usize,
 ) -> Result<(), String> {
     let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-    let total = bytes.len().div_ceil(budget.max(1));
+    let budget = budget.max(1);
     if bytes.is_empty() {
         return write_frame(
             out,
@@ -126,7 +126,8 @@ fn write_json_chunked_with_budget<T: serde::Serialize>(
         )
         .map_err(|error| error.to_string());
     }
-    for (seq, chunk) in bytes.chunks(budget.max(1)).enumerate() {
+    let total = bytes.len().div_ceil(budget);
+    for (seq, chunk) in bytes.chunks(budget).enumerate() {
         write_frame(
             out,
             &json!({"id": id, "ok": true, "chunk": {"seq": seq, "last": seq + 1 == total, "total": total}}),
@@ -579,8 +580,7 @@ impl Engine {
             .ok_or("file is required")?;
         let document = self.documents.get(&document_id).ok_or("unknown document")?;
         let projection = project_index(document.model(), file);
-        let body = serde_json::to_vec(&projection).map_err(|error| error.to_string())?;
-        write_frame(out, &json!({"id": id, "ok": true}), &body).map_err(|error| error.to_string())
+        write_json_chunked(out, id, &projection)
     }
 
     fn index_file(
@@ -1612,5 +1612,18 @@ mod tests {
             serde_json::from_slice::<Vec<String>>(&joined).unwrap(),
             value
         );
+    }
+
+    #[test]
+    fn chunked_json_keeps_an_empty_array_in_one_frame() {
+        let empty: Vec<u8> = Vec::new();
+        let mut out = Vec::new();
+        write_json_chunked_with_budget(&mut out, 8, &empty, 64).unwrap();
+        let mut cursor = std::io::Cursor::new(out);
+        let frame = read_frame(&mut cursor).unwrap().expect("one frame");
+        assert_eq!(frame.body, b"[]");
+        assert_eq!(frame.header["chunk"]["last"], true);
+        assert_eq!(frame.header["chunk"]["total"], 1);
+        assert!(read_frame(&mut cursor).unwrap().is_none());
     }
 }

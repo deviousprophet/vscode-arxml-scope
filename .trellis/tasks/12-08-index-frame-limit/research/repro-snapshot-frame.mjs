@@ -39,6 +39,8 @@ let frames = 0;
 let oversized = false;
 let maxFrame = 0;
 let pendingLoads = new Set();
+let snapshotSeen = false;
+let indexSeen = false;
 
 function send(header, body) {
 	const head = Buffer.from(JSON.stringify(header));
@@ -55,6 +57,7 @@ for (let index = 1; index <= copies; index++) {
 	pendingLoads.add(id);
 	send({ id, op: 'index.load', uri: `file:///repro/copy-${index}.arxml` }, text);
 }
+send({ id: 100, op: 'doc.open', uri: 'file:///repro/open.arxml', options: { sort: 'all' } }, text);
 
 child.stdout.on('data', (chunk) => {
 	buffer = Buffer.concat([buffer, chunk]);
@@ -82,7 +85,16 @@ child.stdout.on('data', (chunk) => {
 		if (pendingLoads.delete(header.id) && pendingLoads.size === 0) {
 			send({ id: 1000, op: 'index.snapshot' });
 		}
+		if (header.id === 100) {
+			send({ id: 101, op: 'doc.index', docId: header.docId, file: 'file:///repro/open.arxml' });
+		}
+		if (header.id === 101) {
+			indexSeen = true;
+		}
 		if (header.id === 1000 && (header.chunk?.last || header.chunk === undefined)) {
+			snapshotSeen = true;
+		}
+		if (snapshotSeen && indexSeen) {
 			finish(oversized ? 1 : 0);
 		}
 	}

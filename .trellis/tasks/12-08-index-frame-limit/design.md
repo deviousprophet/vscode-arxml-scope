@@ -22,7 +22,7 @@ fn write_json_chunked<T: Serialize>(out, id, value: &T) -> Result<(), String> {
 
 - The body is a slice of the original JSON bytes; the host concatenates them before `JSON.parse`.
 - `total` becomes the chunk count (the host does not interpret it as an item count; verified by `isLastChunk` using only `last`).
-- Applied to `index.snapshot`, `index.loadMany`, `index.load`, `index.file`. These are the projection responses; `doc.rows` keeps its semantic 4,000-row arrays and `write_frame` (each row chunk is already small; if a single row chunk ever approached the budget it would be a separate problem).
+- Applied to `index.snapshot`, `index.loadMany`, `index.load`, `index.file` and `doc.index`. `doc.rows` keeps its semantic 4,000-row arrays and `write_frame` (each row chunk is already small; if a single row chunk ever approached the budget it would be a separate problem).
 - Remove `SNAPSHOT_FILES_PER_CHUNK` and the count-based `write_chunked_json`.
 - Unit test: call the chunker with an injectable budget (e.g., 64 bytes) over a large serialized value; assert every frame ≤ budget and concatenation round-trips. A second test asserts the real budget constant is below the host cap.
 
