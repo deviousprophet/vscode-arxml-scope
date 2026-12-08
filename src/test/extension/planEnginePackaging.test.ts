@@ -300,9 +300,11 @@ suite('plan coverage: PKG', () => {
 
 	test('PKG-02 the verify step checks every platform engine in the VSIX', () => {
 		const workflow = read('.github/workflows/package.yml');
-		const targets = ['linux-x64', 'win32-x64'];
-		for (const target of targets) {
-			assert.ok(workflow.includes(`target: ${target}`), `the native matrix includes ${target}`);
+		const matrixStart = workflow.indexOf('matrix:');
+		const matrix = workflow.slice(matrixStart, workflow.indexOf('steps:', matrixStart));
+		const declared = [...matrix.matchAll(/^\s+target: ([a-z0-9-]+)\s*$/gm)].map((match) => match[1]).sort();
+		assert.deepStrictEqual(declared, ['linux-x64', 'win32-x64']);
+		for (const target of declared) {
 			const [platform, arch] = target.split('-');
 			const name = target.startsWith('win32-') ? 'arxml-engine.exe' : 'arxml-engine';
 			const binary = engineBinaryPath(repoRoot, platform, arch).replaceAll('\\', '/');
