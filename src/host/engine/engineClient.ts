@@ -40,6 +40,11 @@ export interface EngineChunk {
 	body: Buffer<ArrayBufferLike>;
 }
 
+/** Joins the bodies of a chunked reply; a single frame is returned unchanged. */
+export function joinChunkBodies(chunks: readonly EngineChunk[]): Buffer {
+	return chunks.length === 0 ? Buffer.alloc(0) : Buffer.concat(chunks.map((chunk) => chunk.body));
+}
+
 /** The packaged engine binary for one platform/architecture. */
 export function engineBinaryPath(
 	root: string,
@@ -192,7 +197,10 @@ export class EngineClient {
 		timeoutMs = 30_000
 	): Promise<EngineChunk> {
 		const chunks = await this.send(op, header, body, timeoutMs);
-		return chunks[chunks.length - 1] ?? { header: { ok: false }, body: Buffer.alloc(0) };
+		const last = chunks[chunks.length - 1] ?? { header: { ok: false }, body: Buffer.alloc(0) };
+		// An index projection may arrive as raw JSON split over several frames;
+		// callers parse it once, so join the bodies in order.
+		return { header: last.header, body: joinChunkBodies(chunks) };
 	}
 
 	/** A request whose answer may arrive in several chunks (rows, diff, diagnostics). */

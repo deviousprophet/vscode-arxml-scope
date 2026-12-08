@@ -35,3 +35,10 @@ Byte-split serialized index projections (≤32 MiB per frame), join bodies in th
 ## Repro
 
 `research/repro-snapshot-frame.mjs` loads three copies of the sample and asserts every frame ≤64 MiB. Red before the fix, green after.
+
+## Post-fix result
+
+- `npm run engine:build` and the repro: **PASS**, 6 frames, max frame 33,550,400 bytes (32 MiB payload + header), down from the rejected 76.8 MB frame.
+- Host joins the chunk bodies once before parsing; `doc.rows` keeps semantic chunks.
+- Protocol errors restart the engine without quarantining the active document.
+- Evidence: Rust chunker unit test, host join test, 920 tests green, engine smoke green.

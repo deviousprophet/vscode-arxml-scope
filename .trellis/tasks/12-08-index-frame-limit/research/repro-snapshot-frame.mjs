@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 const HOST_MAX_FRAME = 64 * 1024 * 1024;
 const ENGINE_BUDGET = 32 * 1024 * 1024;
+const HEADER_RESERVE = 4096;
 const platform = `${process.platform}-${process.arch}`;
 const engine = join(ROOT, 'dist', 'engine', platform, process.platform === 'win32' ? 'arxml-engine.exe' : 'arxml-engine');
 const input = process.argv[2] ?? 'H:/workspace/sample/arxml/all-cases.arxml';
@@ -36,6 +37,7 @@ const child = spawn(engine, ['--stdio'], { stdio: ['pipe', 'pipe', 'inherit'] })
 let buffer = Buffer.alloc(0);
 let frames = 0;
 let oversized = false;
+let maxFrame = 0;
 let pendingLoads = new Set();
 
 function send(header, body) {
@@ -58,13 +60,16 @@ child.stdout.on('data', (chunk) => {
 	buffer = Buffer.concat([buffer, chunk]);
 	while (buffer.length >= 6) {
 		const length = buffer.readUInt32LE(0);
+		if (length > maxFrame) {
+			maxFrame = length;
+		}
 		if (length < 2 || length > HOST_MAX_FRAME) {
 			oversized = true;
 			console.error(`FAIL frame ${frames + 1}: ${length} bytes exceeds the host cap ${HOST_MAX_FRAME}`);
 			finish(1);
 			return;
 		}
-		if (length > ENGINE_BUDGET) {
+		if (length > ENGINE_BUDGET + HEADER_RESERVE) {
 			console.error(`WARN frame ${frames + 1}: ${length} bytes exceeds the engine budget ${ENGINE_BUDGET}`);
 		}
 		if (buffer.length < 4 + length) {
@@ -84,7 +89,7 @@ child.stdout.on('data', (chunk) => {
 });
 
 function finish(code) {
-	console.log(`frames=${frames} copies=${copies} inputBytes=${bytes} result=${code === 0 ? 'PASS' : 'FAIL'}`);
+	console.log(`frames=${frames} copies=${copies} inputBytes=${bytes} maxFrame=${maxFrame} result=${code === 0 ? 'PASS' : 'FAIL'}`);
 	if (!child.killed) {
 		child.kill();
 	}
