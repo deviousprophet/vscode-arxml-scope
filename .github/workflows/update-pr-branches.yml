@@ -1,9 +1,10 @@
 name: Update PR branches
 
 # When main moves, refresh open same-repository PR branches so the strict
-# "up to date" required-check policy does not force a manual update. Uses a
-# fine-grained PAT because a GITHUB_TOKEN push suppresses the PR's workflow
-# runs, which would leave the updated head without checks. The PAT needs
+# "up to date" required-check policy does not force a manual update. Uses the
+# repository PAT secret GH_TOKEN because a GITHUB_TOKEN push suppresses the
+# PR's workflow runs, which would leave the updated head without checks. The
+# PAT is the single token for every workflow that needs one; it needs
 # contents: write and pull-requests: write, plus workflow if the PR touches
 # .github/workflows/**.
 
@@ -26,12 +27,12 @@ jobs:
     steps:
       - name: Update same-repository PRs
         env:
-          GH_TOKEN: ${{ secrets.PR_UPDATE_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           if [ -z "${GH_TOKEN:-}" ]; then
-            echo "PR_UPDATE_TOKEN is not set; skipping automatic branch updates."
+            echo "GH_TOKEN is not set; skipping automatic branch updates."
             exit 0
           fi
           updated=0
