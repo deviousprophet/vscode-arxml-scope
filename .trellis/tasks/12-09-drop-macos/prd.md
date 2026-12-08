@@ -21,7 +21,7 @@ The extension supports Windows x64 and Linux x64 only. Stop shipping and testing
 
 ### R3. Runtime behaviour
 
-- On macOS, activation refuses with a clear message such as "ARXML Scope supports Windows and Linux; macOS is not supported." and does not start the engine.
+- On macOS (or any non-x64 target), activation refuses with a clear message such as "ARXML Scope supports Windows x64 and Linux x64; macOS is not supported." and does not start the engine.
 - The engine loader and its error text list only the two supported targets.
 - No command, status item or engine process is created on macOS.
 

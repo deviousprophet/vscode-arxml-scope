@@ -10,10 +10,10 @@ Two layers, both narrow:
 
 1. `src/host/engine/engineLoader.ts`:
    - `SUPPORTED_TARGETS = ['linux-x64', 'win32-x64']`.
-   - `enginePath` on any other platform throws `EngineError('ARXML Scope supports Windows and Linux; macOS is not supported', 'unsupported-platform')` (same wording as the activation guard).
+   - `resolveEngine` on an unsupported platform/arch throws `EngineError('… macOS is not supported', 'unsupported-platform')` (same wording as the activation guard).
 2. `src/extension.ts` activation:
-   - Before creating services, if `process.platform === 'darwin'`, show one error message with the same text and return without registering commands, status items, validation, or the engine supervisor.
-   - Export a pure helper `isSupportedPlatform(platform: NodeJS.Platform): boolean` from the loader (or a small `platform.ts`) so the decision is unit-tested without macOS.
+   - Before creating services, if `!isSupportedPlatform(process.platform, process.arch)`, throw the unsupported-platform error so VS Code shows the activation message and no command, status item, validation or engine starts.
+   - `isSupportedPlatform(platform, arch)` is exported from the loader and unit-tested for `win32`/`linux` x64 and the rejected darwin/arm64 cases.
 
 No `package.json` OS field is added: VS Code extensions have no OS gate; the runtime message is the product gate. `deactivate` stays a no-op.
 
