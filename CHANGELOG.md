@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Opening a large ARXML file in a workspace with other large files no longer aborts the engine with `engine sent an invalid frame`, and search stays available
+- Opening a large ARXML file in a workspace with other large files no longer fails the engine, and search stays available
 
 ## [0.17.0] - 2026-12-08
 
