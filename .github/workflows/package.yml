@@ -12,55 +12,23 @@ on:
         required: false
         type: boolean
         default: false
-      engine_targets:
-        description: 'Native engine scope: full, host, or none'
-        required: false
-        type: string
-        default: full
     outputs:
       vsix_name:
         description: 'Produced VSIX name'
         value: ${{ jobs.Build.outputs.vsix_name }}
 
 jobs:
-  Compute:
-    name: Engine scope
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.scope.outputs.matrix }}
-      count: ${{ steps.scope.outputs.count }}
-      targets: ${{ steps.scope.outputs.targets }}
-    steps:
-      - name: Resolve native targets
-        id: scope
-        shell: bash
-        env:
-          SCOPE: ${{ inputs.engine_targets }}
-        run: |
-          case "$SCOPE" in
-            full) matrix='{"include":[{"os":"ubuntu-latest","target":"linux-x64"},{"os":"windows-latest","target":"win32-x64"}]}'
-                  count=2
-                  targets='linux-x64 win32-x64' ;;
-            host) matrix='{"include":[{"os":"ubuntu-latest","target":"linux-x64"}]}'
-                  count=1
-                  targets='linux-x64' ;;
-            none) matrix='{"include":[{"os":"ubuntu-latest","target":"linux-x64"}]}'
-                  count=0
-                  targets='' ;;
-            *) echo "unknown engine_targets: $SCOPE" >&2; exit 1 ;;
-          esac
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          echo "count=$count" >> "$GITHUB_OUTPUT"
-          echo "targets=$targets" >> "$GITHUB_OUTPUT"
-
   Native:
     name: Native engine (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
-    needs: Compute
-    if: ${{ inputs.engine_targets != 'none' }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.Compute.outputs.matrix) }}
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+          - os: windows-latest
+            target: win32-x64
 
     steps:
       - name: Checkout Repository
@@ -97,7 +65,7 @@ jobs:
 
   Build:
     name: Build VSIX
-    needs: [Compute, Native]
+    needs: Native
     if: always()
     runs-on: ubuntu-latest
     env:
@@ -125,7 +93,6 @@ jobs:
         run: npm ci
 
       - name: Download Engine Binaries
-        if: needs.Compute.outputs.count != '0'
         uses: actions/download-artifact@v8
         with:
           path: dist/engine
@@ -159,15 +126,10 @@ jobs:
       - name: Verify Requested Engines In VSIX
         run: |
           set -euo pipefail
-          expected="${{ needs.Compute.outputs.count }}"
+          expected=2
           actual=$(find dist/engine -mindepth 2 -maxdepth 2 -type f \( -name arxml-engine -o -name arxml-engine.exe \) 2>/dev/null | wc -l | tr -d ' ')
-          if [ "$expected" = "0" ]; then
-            test "$actual" = "0"
-            echo "no native engines requested; VSIX has none"
-            exit 0
-          fi
           test "$actual" = "$expected"
-          for target in ${{ needs.Compute.outputs.targets }}; do
+          for target in linux-x64 win32-x64; do
             name=arxml-engine
             case "$target" in win32-*) name=arxml-engine.exe ;; esac
             test -f "dist/engine/${target}/${name}"

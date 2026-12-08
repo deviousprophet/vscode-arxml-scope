@@ -282,8 +282,8 @@ suites that post a `document` payload with `selectedId` and assert the rendered 
 mutation "remove the adoption" fails them. A test that only greps for a call site can pass with the
 feature deleted.
 
-## CI required contexts and path selection
+## CI required contexts and job selection
 
-The main-branch ruleset requires `CodeQL`, `Package extension / Build VSIX`, `Fallow` and `Test After Commit / Finalize Workflow` on every PR, and requires the branch to be up to date. Path-aware CI may skip the work inside a job, but must keep those contexts reported: never add trigger-level `paths` filters to a required workflow.
+The main-branch ruleset requires `CodeQL`, `Package extension / Build VSIX`, `Fallow` and `Test After Commit / Finalize Workflow` on every PR, and requires the branch to be up to date. Never add trigger-level `paths` filters to a required workflow.
 
-`Finalize Workflow` is the consolidation step for the unit, Rust and benchmark suite. It always runs and accepts a skipped `Rust`/`Benchmarks` only when `Changes` says the area was not touched; an unexpected skip, failure or cancellation fails it. `Build VSIX` is the packaging consolidation and validates that the native engine scope matches the requested `engine_targets` (`full`, `host`, `none`).
+Every PR runs the same pipeline: `ubuntu-latest` and `windows-latest` unit tests, `Rust Core`, `Benchmarks`, both native engines (`linux-x64`, `win32-x64`) and `Build VSIX`. There is no path classification; do not add per-path matrices or skipped jobs. `Finalize Workflow` requires every upstream job to succeed, and `Build VSIX` verifies both engines. The branch-refresh workflow updates open same-repository PRs on main pushes.
