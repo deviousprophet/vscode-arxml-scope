@@ -1,0 +1,8 @@
+{"file": ".trellis/tasks/12-08-text-features-engine/prd.md", "reason": "acceptance criteria to verify"}
+{"file": ".trellis/tasks/12-08-text-features-engine/design.md", "reason": "contracts and fallback decisions to check"}
+{"file": ".trellis/tasks/12-08-text-features-engine/implement.md", "reason": "required gates and stop conditions"}
+{"file": ".trellis/spec/frontend/testing.md", "reason": "parity proof and test naming"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "one implementation, no suppression"}
+{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "provider lifecycle and engine-required behaviour"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "unsaved buffer and cache invalidation"}
+{"file": "docs/contributor/TEST_PLAN.md", "reason": "TEXT rows and regression ownership"}
