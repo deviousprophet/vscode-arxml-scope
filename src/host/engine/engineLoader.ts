@@ -19,7 +19,12 @@ export type { EngineSpawner };
 export { validateHandshake };
 
 /** Platforms this build ships an engine binary for. */
-const SUPPORTED_TARGETS = ['linux-x64', 'win32-x64', 'darwin-x64', 'darwin-arm64'] as const;
+const SUPPORTED_TARGETS = ['linux-x64', 'win32-x64'] as const;
+
+/** True when this build ships an engine for the host platform and architecture. */
+export function isSupportedPlatform(platform: string, arch: string = process.arch): boolean {
+	return (SUPPORTED_TARGETS as readonly string[]).includes(`${platform}-${arch}`);
+}
 
 /** The packaged engine binary for one platform/architecture. */
 export function enginePath(
@@ -95,9 +100,11 @@ export async function resolveEngine(
 	start: EngineSpawner = startProcess
 ): Promise<CoreEngine> {
 	if (!isSupportedTarget(platform, arch)) {
+		const unsupported = platform === 'darwin' ? '; macOS is not supported' : '';
 		throw new Error(
 			`ARXML Scope has no Rust engine for ${platform}-${arch}. ` +
-				`This build supports ${SUPPORTED_TARGETS.join(', ')}; use one of those platforms or reinstall the extension`
+				`This build supports ${SUPPORTED_TARGETS.join(', ')}${unsupported}. ` +
+				'Use Windows x64 or Linux x64, or reinstall the extension'
 		);
 	}
 	const binary = enginePath(root, platform, arch);

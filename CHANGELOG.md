@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- macOS support: the extension and its engine now target Windows x64 and Linux x64 only
+
 ### Fixed
 
 - Opening a large ARXML file in a workspace with other large files no longer aborts the engine with `engine sent an invalid frame`, and search stays available

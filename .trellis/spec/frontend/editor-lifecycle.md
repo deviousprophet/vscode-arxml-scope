@@ -24,8 +24,9 @@ The webview CSP additionally allows `style-src 'unsafe-inline'`, `worker-src blo
 `connect-src` for the fetched worker; no remote code is loaded.
 
 The host owns documents, scans, writes and persistence. A Rust engine process is
-required at activation (`src/host/engine/engineLoader.ts`, `npm run engine:build`); it
-serves the engine-checked scanner, rows, edit plans, diff and copy plans. The editor
+required at activation on Windows x64 and Linux x64 (`src/host/engine/engineLoader.ts`,
+`npm run engine:build`); macOS and non-x64 targets fail activation before any service
+starts. The engine serves the engine-checked scanner, rows, edit plans, diff and copy plans. The editor
 validates an edit against the engine model, applies the returned span as one
 `WorkspaceEdit`, and replaces the resulting row through a `documentPatch`; the engine is
 the single row producer when its session is available, and rows reach the page in

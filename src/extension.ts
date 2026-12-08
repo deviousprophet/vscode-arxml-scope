@@ -12,7 +12,7 @@ import { ValidationService } from './host/validationService';
 import { registerTextFeatures } from './host/textFeatures';
 import { copyDirty } from './host/copyDirty';
 import { GitRevisionContentProvider } from './host/gitRevision';
-import { resolveEngine } from './host/engine/engineLoader';
+import { isSupportedPlatform, resolveEngine } from './host/engine/engineLoader';
 import { registerEngineStatus } from './host/engineStatus';
 import type { CoreEngine } from './host/engine/coreEngine';
 import type { IndexStats } from './core/index/indexModel';
@@ -30,6 +30,12 @@ export interface ArxmlScopeApi {
 // This method is called when your extension is activated
 // Your extension is activated the very first time the command is executed
 export async function activate(context: vscode.ExtensionContext): Promise<ArxmlScopeApi> {
+	// Windows x64 and Linux x64 only: fail before any service, command or engine
+	// starts. `resolveEngine` repeats the refusal for direct callers; this guard
+	// runs first so no import-time work or partial registration happens.
+	if (!isSupportedPlatform(process.platform, process.arch)) {
+		throw new Error('ARXML Scope supports Windows x64 and Linux x64; macOS is not supported.');
+	}
 	// Resolve the required engine process before registering any service: a missing
 	// binary or a protocol mismatch fails activation without partial registrations.
 	let resolvedEngine: CoreEngine;

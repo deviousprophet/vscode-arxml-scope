@@ -18,7 +18,7 @@ import { buildEdit, buildFieldEdit } from '../../host/ecucEdit';
 import { EXPECTED_PROTOCOL } from '../../host/engine/coreEngine';
 import { EngineClient, EngineError, joinChunkBodies } from '../../host/engine/engineClient';
 import { oracleRows } from '../parity/oracleRows';
-import { enginePath, resolveEngine, validateHandshake } from '../../host/engine/engineLoader';
+import { enginePath, isSupportedPlatform, resolveEngine, validateHandshake } from '../../host/engine/engineLoader';
 import { repoRoot } from './testUtils';
 
 suite('core engine process', () => {
@@ -51,9 +51,17 @@ suite('core engine process', () => {
 
 	test('names the supported targets when the platform has no engine', async () => {
 		await assert.rejects(
-			() => resolveEngine(repoRoot, 'linux', 'arm64'),
-			/no Rust engine for linux-arm64[\s\S]*linux-x64, win32-x64, darwin-x64, darwin-arm64/
+			() => resolveEngine(repoRoot, 'darwin', 'arm64'),
+			/no Rust engine for darwin-arm64[\s\S]*linux-x64, win32-x64[\s\S]*macOS is not supported/
 		);
+	});
+
+	test('supports Windows x64 and Linux x64 only', () => {
+		assert.strictEqual(isSupportedPlatform('win32', 'x64'), true);
+		assert.strictEqual(isSupportedPlatform('linux', 'x64'), true);
+		assert.strictEqual(isSupportedPlatform('darwin', 'x64'), false);
+		assert.strictEqual(isSupportedPlatform('linux', 'arm64'), false);
+		assert.strictEqual(isSupportedPlatform('freebsd', 'x64'), false);
 	});
 
 	test('a missing engine binary is an error, not a TypeScript fallback', async () => {
