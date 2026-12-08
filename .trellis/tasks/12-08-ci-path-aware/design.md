@@ -30,24 +30,41 @@ Rules:
 - ts/webview: `["ubuntu-latest","windows-latest","macos-15"]`
 - rust/full: all four
 
+## Consolidation and skip audit
+
+GitHub treats a **job** skipped by `if:` as success; a **workflow** that never runs leaves the required context missing. Neither behavior protects against a wrong skip, so the existing required consolidators audit it:
+
+- `Finalize Workflow` is the consolidation step for the unit/Rust/benchmark suite. It always runs, receives `Changes` and the three results, and applies:
+
+  | Job | Classification says | Accepted result |
+  |---|---|---|
+  | `UT_Test` | always required | `success` |
+  | `Rust` | `rust=true` | `success` |
+  | `Rust` | `rust=false` | `skipped` (a run is also accepted) |
+  | `Benchmarks` | `perf=true` | `success` |
+  | `Benchmarks` | `perf=false` | `skipped` (a run is also accepted) |
+
+  Anything else (failure, cancelled, or a skip when the classification required the job) fails the consolidation with the job name and the result in the log.
+- `Build VSIX` is the packaging consolidation: it always runs, knows the requested engine scope, and fails when the native result set does not match it.
+- No new required context is added; the ruleset's four contexts remain, and the existing two consolidators do the audit.
+
 ## Rust and Benchmarks
 
-- `Rust` job: `if: needs.Changes.outputs.rust == 'true' || needs.Changes.outputs.full == 'true'`.
-- `Benchmarks` job: `if: needs.Changes.outputs.perf == 'true' || needs.Changes.outputs.full == 'true'`.
-- `Finalize` currently treats any non-`success` as failure. Change it to accept `skipped` for `Benchmarks` and `Rust`, and keep `failure`/`cancelled` fatal. The result strings remain in the log.
+- `Rust` job: `needs: Changes`, `if: needs.Changes.outputs.rust == 'true' || needs.Changes.outputs.full == 'true'`.
+- `Benchmarks` job: `needs: Changes`, `if: needs.Changes.outputs.perf == 'true' || needs.Changes.outputs.full == 'true'`.
+- `Finalize` gets `needs: [Changes, UT_Test, Benchmarks, Rust]` and `if: always()`, then enforces the table above.
 
 ## Packaging
 
 `Package extension / Build VSIX` must exist on every PR, so `ci.yml` keeps calling `package.yml` after CT succeeds. Pass the engine scope:
 
-- `ci.yml`: `with: { engine_targets: <from CT output> }`.
+- `ct.yml`: expose `engines`, `rust` and `perf` from `Changes` through `workflow_call.outputs`.
+- `ci.yml`: `with: { engine_targets: needs.CT_After_Commit.outputs.engines }`.
 - `package.yml`: new input `engine_targets` (default `full`).
-  - `full`: current four-target `Native` matrix.
-  - `host`: `linux-x64` only (needed to package a valid VSIX in CI); no macOS/Windows engine runners.
-  - `none`: skip `Native`; `Build VSIX` runs without engine artifacts.
-- `Build VSIX` `needs: Native` would fail on a skipped job; use `if: always()` and guard the download when no artifacts exist.
-- The VSIX check is not a release; the Release workflow calls `package.yml` with `full` and unchanged behavior.
-- `engine_targets` comes from `Changes.engines`: docs → `none` (or `host` for a valid artifact), ts → `host`, rust → `full`. Default to `host` for docs so the check exercises packaging.
+  - A `Compute` job turns the input into a native matrix: `full` → four targets, `host` → `linux-x64`, `none` → `linux-x64` plus `if: false` on the native job (no empty matrix).
+  - `Build VSIX` uses `needs: [Compute, Native]`, `if: always()`, downloads whatever artifacts exist, and validates the scope: `full` requires four engine directories, `host` one, `none` zero. A mismatch fails the check.
+  - The VSIX check is not a release; the Release workflow calls `package.yml` with `full` and unchanged behavior.
+- `engine_targets` comes from `Changes.engines`: docs → `host` (still exercises packaging), TS → `host`, Rust/full → `full`.
 
 Alternative considered: cache the four engine binaries keyed by `hashFiles('rust/**','rust/Cargo.lock','scripts/build-engine.mjs')`. This keeps full VSIXes but still spins four runners and adds cache plumbing; the conditional matrix is simpler and cuts runner usage. Caching can be a later optimization if `host` packaging proves insufficient.
 

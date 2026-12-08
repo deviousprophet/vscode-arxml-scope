@@ -1,0 +1,6 @@
+{"file": ".trellis/tasks/12-08-ci-path-aware/prd.md", "reason": "requirements, required-context constraints and acceptance"}
+{"file": ".trellis/tasks/12-08-ci-path-aware/design.md", "reason": "classification, consolidation audit and packaging contract"}
+{"file": ".trellis/tasks/12-08-ci-path-aware/implement.md", "reason": "ordered workflow changes and validation probes"}
+{"file": ".trellis/spec/frontend/testing.md", "reason": "test plan and regression rules"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "no suppression, one owner"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "workflow/required-check boundary"}

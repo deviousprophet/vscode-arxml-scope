@@ -1,0 +1,5 @@
+{"file": ".trellis/tasks/12-08-ci-path-aware/prd.md", "reason": "acceptance and required contexts"}
+{"file": ".trellis/tasks/12-08-ci-path-aware/design.md", "reason": "skip audit and packaging scope"}
+{"file": ".trellis/tasks/12-08-ci-path-aware/implement.md", "reason": "validation probes and stop conditions"}
+{"file": ".trellis/spec/frontend/testing.md", "reason": "proof expectations"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "no suppression"}
