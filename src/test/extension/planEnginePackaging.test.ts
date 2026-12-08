@@ -300,12 +300,11 @@ suite('plan coverage: PKG', () => {
 
 	test('PKG-02 the verify step checks every platform engine in the VSIX', () => {
 		const workflow = read('.github/workflows/package.yml');
-		const matrix = [...workflow.matchAll(/^\s+target:\s*([a-z0-9]+-[a-z0-9]+)\s*$/gm)]
-			.map((match) => match[1])
-			.sort();
-		assert.deepStrictEqual(matrix, ['darwin-arm64', 'darwin-x64', 'linux-x64', 'win32-x64']);
-
-		for (const target of matrix) {
+		const full = workflow.split('\n').find((line) => line.includes('full) matrix='));
+		assert.ok(full, 'the compute step defines the full target set');
+		const targets = ['darwin-arm64', 'darwin-x64', 'linux-x64', 'win32-x64'];
+		for (const target of targets) {
+			assert.ok(full!.includes(`"target":"${target}"`), `full scope includes ${target}`);
 			const [platform, arch] = target.split('-');
 			const name = target.startsWith('win32-') ? 'arxml-engine.exe' : 'arxml-engine';
 			const binary = engineBinaryPath(repoRoot, platform, arch).replaceAll('\\', '/');
@@ -318,6 +317,9 @@ suite('plan coverage: PKG', () => {
 				'the VSIX verify loop looks for the same staged path'
 			);
 		}
+		const host = workflow.split('\n').find((line) => line.includes('host) matrix='));
+		assert.ok(host?.includes('"target":"linux-x64"'), 'the host scope builds one engine');
+		assert.ok(workflow.includes('needs.Compute.outputs.targets'), 'the verify step iterates the requested targets');
 		assert.ok(workflow.includes('unzip -l'), 'the step inspects the VSIX, not just dist/');
 		assert.ok(workflow.includes('path: dist/engine'), 'the native jobs upload into dist/engine');
 	});
