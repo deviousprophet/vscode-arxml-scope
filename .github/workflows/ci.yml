@@ -24,5 +24,7 @@ jobs:
     needs: [CT_After_Commit]
     if: ${{ needs.CT_After_Commit.result == 'success' }}
     uses: ./.github/workflows/package.yml
+    with:
+      engine_targets: ${{ needs.CT_After_Commit.outputs.engines }}
     permissions:
       contents: read

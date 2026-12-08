@@ -6,39 +6,83 @@ env:
 
 on:
   workflow_call:
+    outputs:
+      engines:
+        value: ${{ jobs.Changes.outputs.engines }}
+      rust:
+        value: ${{ jobs.Changes.outputs.rust }}
+      perf:
+        value: ${{ jobs.Changes.outputs.perf }}
 
 jobs:
   Changes:
     name: Changed paths
     runs-on: ubuntu-latest
     outputs:
-      os: ${{ steps.matrix.outputs.os }}
+      os: ${{ steps.classify.outputs.os }}
+      rust: ${{ steps.classify.outputs.rust }}
+      perf: ${{ steps.classify.outputs.perf }}
+      full: ${{ steps.classify.outputs.full }}
+      engines: ${{ steps.classify.outputs.engines }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Select test platforms
-        id: matrix
+      - name: Classify changes
+        id: classify
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.sha }}
         run: |
-          default='["ubuntu-latest","windows-latest","macos-15"]'
-          full='["ubuntu-latest","windows-latest","macos-15","macos-15-intel"]'
+          set -euo pipefail
           if [ "$EVENT" != "pull_request" ]; then
-            echo "os=$full" >> "$GITHUB_OUTPUT"
+            echo 'os=["ubuntu-latest","windows-latest","macos-15","macos-15-intel"]' >> "$GITHUB_OUTPUT"
+            echo 'rust=true' >> "$GITHUB_OUTPUT"
+            echo 'perf=true' >> "$GITHUB_OUTPUT"
+            echo 'full=true' >> "$GITHUB_OUTPUT"
+            echo 'engines=full' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           changed=$(git diff --name-only "$BASE...$HEAD" || true)
-          if echo "$changed" | grep -Eq '^(rust/|scripts/build-engine\.mjs|\.github/workflows/(ct|package)\.yml)'; then
-            echo "os=$full" >> "$GITHUB_OUTPUT"
-          else
-            echo "os=$default" >> "$GITHUB_OUTPUT"
+          rust=false
+          perf=false
+          full=false
+          docs_only=true
+          while IFS= read -r path; do
+            [ -z "$path" ] && continue
+            case "$path" in
+              *.md|docs/*|.trellis/*|.agents/*) ;;
+              *) docs_only=false ;;
+            esac
+            case "$path" in
+              rust/*|rust-toolchain.toml|scripts/build-engine.mjs|src/host/engine/*|src/webviewProtocol.ts) rust=true ;;
+            esac
+            case "$path" in
+              rust/*|src/core/ecuc/*|src/test/benchmarks/*) perf=true ;;
+            esac
+            case "$path" in
+              .github/workflows/*|scripts/*|package.json|package-lock.json|esbuild.js|tsconfig.json) full=true ;;
+            esac
+          done <<< "$changed"
+          if [ "$full" = "true" ]; then
+            rust=true
+            perf=true
           fi
-
+          if [ "$rust" = "true" ]; then
+            echo 'os=["ubuntu-latest","windows-latest","macos-15","macos-15-intel"]' >> "$GITHUB_OUTPUT"
+          elif [ "$docs_only" = "true" ]; then
+            echo 'os=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'os=["ubuntu-latest","windows-latest","macos-15"]' >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$rust" = "true" ]; then engines=full; else engines=host; fi
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "perf=$perf" >> "$GITHUB_OUTPUT"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "engines=$engines" >> "$GITHUB_OUTPUT"
   UT_Test:
     name: Unit Test Execution
     needs: Changes
@@ -103,6 +147,8 @@ jobs:
 
   Benchmarks:
     name: Benchmarks
+    needs: Changes
+    if: ${{ needs.Changes.outputs.perf == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -133,6 +179,8 @@ jobs:
 
   Rust:
     name: Rust Core
+    needs: Changes
+    if: ${{ needs.Changes.outputs.rust == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -176,7 +224,7 @@ jobs:
 
   Finalize:
     name: Finalize Workflow
-    needs: [UT_Test, Benchmarks, Rust]
+    needs: [Changes, UT_Test, Benchmarks, Rust]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -184,33 +232,35 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Check Job Results
+        if: always()
+        env:
+          UT_RESULT: ${{ needs.UT_Test.result }}
+          BENCH_RESULT: ${{ needs.Benchmarks.result }}
+          RUST_RESULT: ${{ needs.Rust.result }}
+          RUST_REQUIRED: ${{ needs.Changes.outputs.rust }}
+          PERF_REQUIRED: ${{ needs.Changes.outputs.perf }}
         run: |
-          UT_RESULT="${{ needs.UT_Test.result }}"
-          BENCHMARK_RESULT="${{ needs.Benchmarks.result }}"
-          RUST_RESULT="${{ needs.Rust.result }}"
+          set -euo pipefail
           FAILED=false
-          if [[ "$UT_RESULT" != "success" ]]; then
-            echo "Unit Test job: $UT_RESULT"
+          accept() {
+            name="$1"
+            result="$2"
+            required="$3"
+            if [ "$result" = "success" ]; then
+              echo "$name: success"
+              return
+            fi
+            if [ "$result" = "skipped" ] && [ "$required" != "true" ]; then
+              echo "$name: skipped (not required)"
+              return
+            fi
+            echo "$name: $result (required=$required)"
             FAILED=true
-          else
-            echo "Unit Test job: $UT_RESULT"
-          fi
-          if [[ "$BENCHMARK_RESULT" != "success" ]]; then
-            echo "Benchmarks job: $BENCHMARK_RESULT"
-            FAILED=true
-          else
-            echo "Benchmarks job: $BENCHMARK_RESULT"
-          fi
-          if [[ "$RUST_RESULT" != "success" ]]; then
-            echo "Rust job: $RUST_RESULT"
-            FAILED=true
-          else
-            echo "Rust job: $RUST_RESULT"
-          fi
-          if [[ "$FAILED" == "true" ]]; then
-            exit 1
-          fi
-
+          }
+          accept "Unit tests" "$UT_RESULT" "true"
+          accept "Rust" "$RUST_RESULT" "$RUST_REQUIRED"
+          accept "Benchmarks" "$BENCH_RESULT" "$PERF_REQUIRED"
+          [ "$FAILED" = "false" ] || exit 1
       - name: Download UT Test Log
         if: always()
         uses: actions/download-artifact@v8
