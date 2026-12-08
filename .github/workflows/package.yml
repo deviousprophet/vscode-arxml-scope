@@ -129,7 +129,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: dist/engine
-          pattern: '*'
+          pattern: '*-*64'
 
       - name: Compile Extension
         run: npm run compile
@@ -160,7 +160,7 @@ jobs:
         run: |
           set -euo pipefail
           expected="${{ needs.Compute.outputs.count }}"
-          actual=$(find dist/engine -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
+          actual=$(find dist/engine -mindepth 2 -maxdepth 2 -type f \( -name arxml-engine -o -name arxml-engine.exe \) 2>/dev/null | wc -l | tr -d ' ')
           if [ "$expected" = "0" ]; then
             test "$actual" = "0"
             echo "no native engines requested; VSIX has none"
