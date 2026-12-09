@@ -87,6 +87,15 @@ jobs:
       - name: Install Dependencies
         run: npm ci
 
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+          cache-workspaces: rust
+
+      - name: Build Engine
+        run: npm run engine:build
+
       - name: Run All Benchmarks
         id: run-benchmarks
         run: |
