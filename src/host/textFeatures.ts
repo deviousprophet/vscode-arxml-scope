@@ -1,31 +1,27 @@
 /**
  * Text-editor providers for ARXML: symbols, definition, references, links and
- * hover. They reuse the same scanner and workspace index as the custom editor;
- * the plain editor sees unsaved text because the document is the source here.
+ * hover. The engine owns the text scan and the reference answers; this file
+ * adapts them to the VS Code provider types.
  */
 import * as vscode from 'vscode';
-import { isEcucValues } from '../core/ecuc/detect';
-import { buildNodeIndex } from '../core/ecuc/nodeId';
-import type { NodeEntry } from '../core/ecuc/nodeId';
-import { scanEcucValues } from '../core/ecuc/scanner';
 import { positionAt } from '../core/validation/position';
-import { documentSymbols, refTokenAt, refTokens } from '../core/text/arxmlFeatures';
 import { IndexService, indexSettings, isIndexableUri } from './indexService';
-import { innermostNodeIdAt } from './navigation';
-import type { EcucDocumentModel, Range } from '../core/ecuc/model';
+import type {
+	CoreEngine,
+	EngineTextElement,
+	EngineTextHover,
+	EngineTextLink,
+	EngineTextSymbol,
+	EngineTextToken,
+	EngineTextTokenAnswer,
+} from './engine/coreEngine';
+import type { Range } from '../core/ecuc/model';
 import type { FileIndex, IndexDefinition, IndexElement } from '../core/index/indexModel';
-import type { RefToken, SymbolData } from '../core/text/arxmlFeatures';
 
-interface CachedDocument {
+interface CachedText {
 	version: number;
-	model?: EcucDocumentModel;
-	file?: FileIndex;
+	ecuc: boolean;
 	oversized?: boolean;
-	/** Derived scans, reused until the document version changes. */
-	symbols?: SymbolData[];
-	tokens?: RefToken[];
-	/** Resolved links, keyed by the workspace index revision as well as the document. */
-	links?: { revision: number; links: vscode.DocumentLink[] };
 }
 
 const SELECTOR: vscode.DocumentSelector = [{ pattern: '**/*.arxml' }];
@@ -38,43 +34,47 @@ class TextFeatures
 		vscode.DocumentLinkProvider,
 		vscode.HoverProvider
 {
-	private readonly cache = new Map<string, CachedDocument>();
+	private readonly cache = new Map<string, CachedText>();
+	/** One in-flight open per `uri@version`, so concurrent providers share a parse. */
+	private readonly opening = new Map<string, Promise<CachedText | undefined>>();
+	private loggedFailure = false;
 
-	constructor(private readonly index: IndexService) {}
+	constructor(
+		private readonly index: IndexService,
+		private readonly engine: CoreEngine
+	) {}
 
 	async provideDocumentSymbols(document: vscode.TextDocument): Promise<vscode.DocumentSymbol[]> {
-		if (!this.indexable(document)) {
+		const state = await this.ready(document);
+		if (state === undefined) {
 			return [];
 		}
-		const data = this.cached(document);
-		if (data.oversized === true) {
-			return [];
+		if (!state.ecuc) {
+			return this.fileSymbols(document);
 		}
-		return data.model === undefined
-			? await this.fileSymbols(document, data)
-			: this.modelSymbols(document, data, data.model);
+		const symbols = await this.ask(
+			() => this.engine.textSymbols(document.uri.toString(), state.version),
+			null
+		);
+		return this.toSymbols(document, symbols);
 	}
 
-	private modelSymbols(
+	private toSymbols(
 		document: vscode.TextDocument,
-		data: CachedDocument,
-		model: EcucDocumentModel
+		symbols: EngineTextSymbol[] | null
 	): vscode.DocumentSymbol[] {
-		const symbols = data.symbols ?? documentSymbols(model);
-		data.symbols = symbols;
-		return symbols.map((symbol) => this.toSymbol(document, symbol));
+		return symbols === null ? [] : symbols.map((symbol) => this.toSymbol(document, symbol));
 	}
 
-	private async fileSymbols(
-		document: vscode.TextDocument,
-		data: CachedDocument
-	): Promise<vscode.DocumentSymbol[]> {
-		const file = data.file ?? (await this.fileIndex(document));
-		data.file = file;
+	private async fileSymbols(document: vscode.TextDocument): Promise<vscode.DocumentSymbol[]> {
+		const file = await this.fileIndex(document);
 		return file.definitions.map((definition) => this.definitionSymbol(document, definition));
 	}
 
-	private definitionSymbol(document: vscode.TextDocument, definition: IndexDefinition): vscode.DocumentSymbol {
+	private definitionSymbol(
+		document: vscode.TextDocument,
+		definition: IndexDefinition
+	): vscode.DocumentSymbol {
 		const range = this.range(document, definition.range);
 		return new vscode.DocumentSymbol(
 			definition.shortName,
@@ -89,17 +89,24 @@ class TextFeatures
 		document: vscode.TextDocument,
 		position: vscode.Position
 	): Promise<vscode.Location | vscode.Location[] | undefined> {
-		if (!this.indexable(document)) {
+		const state = await this.ready(document);
+		if (state === undefined || !state.ecuc) {
 			return undefined;
 		}
-		const token = this.tokenAt(document, position);
+		const token = await this.tokenAt(document, position, state.version);
 		if (token === undefined) {
 			return undefined;
 		}
-		if (token.kind === 'definition') {
-			return this.definitionLocation(token.rawPath);
-		}
-		return this.targetLocations(document, token);
+		return this.tokenLocation(document, token);
+	}
+
+	private async tokenLocation(
+		document: vscode.TextDocument,
+		token: EngineTextToken
+	): Promise<vscode.Location | vscode.Location[] | undefined> {
+		return token.kind === 'definition'
+			? this.definitionLocation(token.rawPath)
+			: this.targetLocations(document, token);
 	}
 
 	private async definitionLocation(rawPath: string): Promise<vscode.Location | undefined> {
@@ -111,7 +118,7 @@ class TextFeatures
 
 	private async targetLocations(
 		document: vscode.TextDocument,
-		token: RefToken
+		token: EngineTextToken
 	): Promise<vscode.Location | vscode.Location[] | undefined> {
 		const resolution = await this.index.resolveTargetAsync(
 			token.rawPath,
@@ -127,38 +134,55 @@ class TextFeatures
 
 	async provideReferences(
 		document: vscode.TextDocument,
-		position: vscode.Position
+		position: vscode.Position,
+		context: vscode.ReferenceContext
 	): Promise<vscode.Location[]> {
-		if (!this.indexable(document)) {
+		const state = await this.ready(document);
+		if (state === undefined) {
 			return [];
 		}
-		const data = this.cached(document);
-		if (data.oversized === true) {
-			return [];
-		}
-		const offset = document.offsetAt(position);
-		if (data.model !== undefined) {
-			return this.modelReferences(document, data.model, offset);
-		}
-		return this.fileReferences(document, data, offset);
+		return state.ecuc
+			? this.engineReferences(document, position, state.version)
+			: this.fileReferencesFor(document, position);
 	}
 
-	private async modelReferences(
+	private async engineReferences(
 		document: vscode.TextDocument,
-		model: EcucDocumentModel,
-		offset: number
+		position: vscode.Position,
+		version: number
 	): Promise<vscode.Location[]> {
-		const token = refTokenAt(model, offset);
-		if (token === undefined) {
-			return this.entryReferences(document, model, offset);
+		const answer = await this.ask(
+			() => this.engine.textToken(document.uri.toString(), version, document.offsetAt(position)),
+			undefined
+		);
+		return answer === undefined ? [] : this.answerReferences(document, answer);
+	}
+
+	private async answerReferences(
+		document: vscode.TextDocument,
+		answer: EngineTextTokenAnswer
+	): Promise<vscode.Location[]> {
+		if (answer.token !== null) {
+			return this.tokenReferences(document, answer.token);
 		}
-		if (token.kind === 'definition') {
-			return this.definitionReferences(token.rawPath);
-		}
-		if (token.kind === 'target') {
-			return this.targetReferences(document, token);
-		}
-		return this.entryReferences(document, model, offset);
+		return answer.element === null ? [] : this.elementReferences(document, answer.element);
+	}
+
+	private async tokenReferences(
+		document: vscode.TextDocument,
+		token: EngineTextToken
+	): Promise<vscode.Location[]> {
+		return token.kind === 'definition'
+			? this.definitionReferences(token.rawPath)
+			: this.targetReferences(document, token);
+	}
+
+	private async fileReferencesFor(
+		document: vscode.TextDocument,
+		position: vscode.Position
+	): Promise<vscode.Location[]> {
+		const file = await this.fileIndex(document);
+		return this.fileReferences(file, document.offsetAt(position));
 	}
 
 	private async definitionReferences(rawPath: string): Promise<vscode.Location[]> {
@@ -169,14 +193,14 @@ class TextFeatures
 
 	private async targetReferences(
 		document: vscode.TextDocument,
-		token: RefToken
+		token: EngineTextToken
 	): Promise<vscode.Location[]> {
 		const resolution = await this.index.resolveTargetAsync(
 			token.rawPath,
 			token.dest,
 			document.uri.toString()
 		);
-		if (!resolution.ok) {
+		if (!resolution.ok || resolution.copies.length === 0) {
 			return [];
 		}
 		const perCopy = await Promise.all(
@@ -187,43 +211,22 @@ class TextFeatures
 		);
 	}
 
-	private async entryReferences(
-		document: vscode.TextDocument,
-		model: EcucDocumentModel,
-		offset: number
-	): Promise<vscode.Location[]> {
-		const nodeIndex = buildNodeIndex(model);
-		const entryId = innermostNodeIdAt(nodeIndex, offset);
-		const entry = entryId === undefined ? undefined : nodeIndex.byId.get(entryId);
-		if (entry === undefined || entry.path === undefined) {
-			return [];
-		}
-		return this.elementReferences(document, entry, entry.path);
-	}
-
 	private async elementReferences(
 		document: vscode.TextDocument,
-		entry: NodeEntry,
-		path: string
+		element: EngineTextElement
 	): Promise<vscode.Location[]> {
 		const target: IndexElement = {
-			kind: entry.kind === 'module' ? 'module' : 'container',
-			path,
+			kind: element.kind === 'module' ? 'module' : 'container',
+			path: element.path,
 			file: document.uri.toString(),
-			range: entry.range,
+			range: element.range,
 		};
 		return (await this.index.referencesForAsync(target)).map((reference) =>
 			this.locationFor(reference.file, reference.range)
 		);
 	}
 
-	private async fileReferences(
-		document: vscode.TextDocument,
-		data: CachedDocument,
-		offset: number
-	): Promise<vscode.Location[]> {
-		const file = data.file ?? (await this.fileIndex(document));
-		data.file = file;
+	private async fileReferences(file: FileIndex, offset: number): Promise<vscode.Location[]> {
 		const definition = definitionAt(file, offset);
 		if (definition !== undefined) {
 			return this.definitionReferences(definition.path);
@@ -236,157 +239,71 @@ class TextFeatures
 	}
 
 	async provideDocumentLinks(document: vscode.TextDocument): Promise<vscode.DocumentLink[]> {
-		if (!this.indexable(document)) {
+		const state = await this.ready(document);
+		if (state === undefined || !state.ecuc) {
 			return [];
 		}
-		const data = this.cached(document);
-		if (data.model === undefined) {
-			return [];
-		}
-		const revision = this.index.revision;
-		const cachedLinks = this.cachedLinks(data, revision);
-		return cachedLinks === undefined
-			? await this.buildLinks(document, data, data.model, revision)
-			: cachedLinks;
+		const links = await this.ask(
+			() => this.engine.textLinks(document.uri.toString(), state.version),
+			[]
+		);
+		return links.map((data) => this.toLink(document, data));
 	}
 
-	private cachedLinks(data: CachedDocument, revision: number): vscode.DocumentLink[] | undefined {
-		if (data.links === undefined) {
-			return undefined;
-		}
-		return data.links.revision === revision ? data.links.links : undefined;
+	private toLink(document: vscode.TextDocument, data: EngineTextLink): vscode.DocumentLink {
+		const link = new vscode.DocumentLink(
+			this.range(document, data.range),
+			this.uriWithLine(data.target.file, data.target.range.start)
+		);
+		link.tooltip = data.tooltip;
+		return link;
 	}
 
-	private async buildLinks(
+	async provideHover(
 		document: vscode.TextDocument,
-		data: CachedDocument,
-		model: EcucDocumentModel,
-		revision: number
-	): Promise<vscode.DocumentLink[]> {
-		const tokens = data.tokens ?? refTokens(model);
-		data.tokens = tokens;
-		const links: vscode.DocumentLink[] = [];
-		for (const token of tokens) {
-			await this.pushLink(links, token, document);
-		}
-		data.links = { revision, links };
-		return links;
-	}
-
-	private async pushLink(
-		links: vscode.DocumentLink[],
-		token: RefToken,
-		document: vscode.TextDocument
-	): Promise<void> {
-		const target = await this.targetFor(token, document.uri.toString());
-		if (target === undefined) {
-			return;
-		}
-		const link = new vscode.DocumentLink(this.range(document, token.range));
-		link.target = this.uriWithLine(target.file, target.range.start);
-		link.tooltip = token.rawPath;
-		links.push(link);
-	}
-
-	async provideHover(document: vscode.TextDocument, position: vscode.Position): Promise<vscode.Hover | undefined> {
-		if (!this.indexable(document)) {
+		position: vscode.Position
+	): Promise<vscode.Hover | undefined> {
+		const state = await this.ready(document);
+		if (state === undefined || !state.ecuc) {
 			return undefined;
 		}
-		const token = this.tokenAt(document, position);
-		if (token === undefined) {
-			return undefined;
-		}
-		const target = await this.tokenDescription(token, document.uri.toString());
-		if (target === undefined) {
-			return new vscode.Hover(new vscode.MarkdownString(`No indexed target for \`${token.rawPath}\`.`), this.range(document, token.range));
-		}
-		return new vscode.Hover(new vscode.MarkdownString(target), this.range(document, token.range));
+		const hover = await this.ask(
+			() =>
+				this.engine.textHover(
+					document.uri.toString(),
+					state.version,
+					document.offsetAt(position)
+				),
+			null
+		);
+		return hover === null ? undefined : this.toHover(document, hover);
 	}
 
-	private tokenAt(document: vscode.TextDocument, position: vscode.Position): RefToken | undefined {
-		const data = this.cached(document);
-		return data.model === undefined ? undefined : refTokenAt(data.model, document.offsetAt(position));
+	private toHover(document: vscode.TextDocument, hover: EngineTextHover): vscode.Hover {
+		return new vscode.Hover(
+			new vscode.MarkdownString(hover.markdown),
+			this.range(document, hover.range)
+		);
 	}
 
-	private async tokenDescription(token: RefToken, sourceFile: string): Promise<string | undefined> {
-		if (token.kind === 'definition') {
-			return this.definitionDescription(token.rawPath);
-		}
-		return this.targetDescription(token, sourceFile);
+	private async tokenAt(
+		document: vscode.TextDocument,
+		position: vscode.Position,
+		version: number
+	): Promise<EngineTextToken | undefined> {
+		const answer = await this.ask(
+			() =>
+				this.engine.textToken(
+					document.uri.toString(),
+					version,
+					document.offsetAt(position)
+				),
+			undefined
+		);
+		return answer?.token ?? undefined;
 	}
 
-	private async definitionDescription(rawPath: string): Promise<string | undefined> {
-		const info = await this.index.definitionAsync(rawPath);
-		if (info === undefined) {
-			return undefined;
-		}
-		const lines = [`**${info.type}** \`${rawPath}\``];
-		appendOptionalLine(lines, 'Range', info.range);
-		appendOptionalLine(lines, 'Multiplicity', info.multiplicity);
-		appendOptionalText(lines, info.description);
-		lines.push(`_${info.fileName}_`);
-		return lines.join('\n\n');
-	}
-
-	private async targetDescription(token: RefToken, sourceFile: string): Promise<string | undefined> {
-		const resolution = await this.index.resolveTargetAsync(token.rawPath, token.dest, sourceFile);
-		if (resolution === undefined) {
-			return undefined;
-		}
-		if (!resolution.ok) {
-			return undefined;
-		}
-		const element = resolution.element;
-		const lines = [`**Target** \`${elementPath(element, token.rawPath)}\``, `Kind: ${element.kind}`];
-		if (resolution.copies.length > 1) {
-			lines.push(`Copies: ${resolution.copies.map((copy) => copy.file.split('/').pop()).join(', ')}`);
-		}
-		await this.appendDefinitionDetails(lines, element);
-		return lines.join('\n\n');
-	}
-
-	private async appendDefinitionDetails(lines: string[], element: IndexElement): Promise<void> {
-		const definition =
-			element.definitionRef === undefined
-				? undefined
-				: await this.index.definitionAsync(element.definitionRef);
-		if (definition === undefined) {
-			return;
-		}
-		lines.push(`Type: ${definition.type}`);
-		appendOptionalLine(lines, 'Range', definition.range);
-		appendOptionalLine(lines, 'Multiplicity', definition.multiplicity);
-		appendOptionalText(lines, definition.description);
-	}
-
-	private async targetFor(
-		token: RefToken,
-		sourceFile: string
-	): Promise<{ file: string; range: Range } | undefined> {
-		return token.kind === 'definition'
-			? this.definitionTarget(token.rawPath)
-			: this.resolvedTarget(token, sourceFile);
-	}
-
-	private async definitionTarget(rawPath: string): Promise<{ file: string; range: Range } | undefined> {
-		if ((await this.index.definitionCandidateCountAsync(rawPath)) > 1) {
-			return undefined;
-		}
-		const definition = await this.index.definitionEntryAsync(rawPath);
-		return definition === undefined ? undefined : { file: definition.file, range: definition.range };
-	}
-
-	private async resolvedTarget(
-		token: RefToken,
-		sourceFile: string
-	): Promise<{ file: string; range: Range } | undefined> {
-		const resolution = await this.index.resolveTargetAsync(token.rawPath, token.dest, sourceFile);
-		return resolution !== undefined && resolution.ok && resolution.copies.length === 1
-			? { file: resolution.element.file, range: resolution.element.range }
-			: undefined;
-	}
-
-	private toSymbol(document: vscode.TextDocument, symbol: SymbolData): vscode.DocumentSymbol {
+	private toSymbol(document: vscode.TextDocument, symbol: EngineTextSymbol): vscode.DocumentSymbol {
 		const result = new vscode.DocumentSymbol(
 			symbol.name,
 			symbol.detail ?? '',
@@ -419,109 +336,148 @@ class TextFeatures
 		return indexSettings().enabled && isIndexableUri(document.uri);
 	}
 
-	private cached(document: vscode.TextDocument): CachedDocument {
+	/** Shared provider guard: indexable, not oversized and open in the engine. */
+	private async ready(document: vscode.TextDocument): Promise<CachedText | undefined> {
+		if (!this.indexable(document)) {
+			return undefined;
+		}
+		const state = await this.ensure(document);
+		return state?.oversized === true ? undefined : state;
+	}
+
+	/** Opens `document` in the engine once per version, or marks it oversized. */
+	private async ensure(document: vscode.TextDocument): Promise<CachedText | undefined> {
 		const key = document.uri.toString();
 		const existing = this.cache.get(key);
-		if (isFresh(existing, document)) {
-			// Keep recently used documents at the end of the LRU order.
-			this.cache.delete(key);
-			this.cache.set(key, existing);
+		if (existing?.version === document.version) {
 			return existing;
 		}
-		const next = this.scan(document);
-		this.store(key, next);
-		return next;
+		const openKey = `${key}@${document.version}`;
+		const pending = this.opening.get(openKey);
+		if (pending !== undefined) {
+			return pending;
+		}
+		const promise = this.reload(document, key, existing).finally(() => {
+			this.opening.delete(openKey);
+		});
+		this.opening.set(openKey, promise);
+		return promise;
 	}
 
-	private scan(document: vscode.TextDocument): CachedDocument {
+	private async reload(
+		document: vscode.TextDocument,
+		key: string,
+		existing: CachedText | undefined
+	): Promise<CachedText | undefined> {
 		const text = document.getText();
-		const settings = indexSettings();
-		if (text.length > settings.maxBytes) {
-			return { version: document.version, oversized: true };
-		}
-		return this.scanContent(document, text);
+		return text.length > indexSettings().maxBytes
+			? this.markOversized(document, key, existing)
+			: this.open(key, document.version, text);
 	}
 
-	private scanContent(document: vscode.TextDocument, text: string): CachedDocument {
-		const ecuc = isEcucValues(text, document.uri.fsPath);
-		return ecuc
-			? { version: document.version, model: scanEcucValues(text) }
-			: { version: document.version };
+	private async markOversized(
+		document: vscode.TextDocument,
+		key: string,
+		existing: CachedText | undefined
+	): Promise<CachedText> {
+		const state: CachedText = { version: document.version, ecuc: false, oversized: true };
+		this.cache.set(key, state);
+		await this.closeIfEcuc(key, existing);
+		return state;
 	}
 
-	private store(key: string, next: CachedDocument): void {
-		this.cache.delete(key);
-		this.cache.set(key, next);
-		while (this.cache.size > 8) {
-			const oldest = this.cache.keys().next().value;
-			if (oldest === undefined) {
-				break;
-			}
-			this.cache.delete(oldest);
+	private async closeIfEcuc(key: string, existing: CachedText | undefined): Promise<void> {
+		if (existing?.ecuc) {
+			await this.ask(() => this.engine.closeText(key));
 		}
 	}
 
-	/** Drops a closed document from the scan cache. */
-	forget(uri: string): void {
-		this.cache.delete(uri);
+	private async open(
+		key: string,
+		version: number,
+		text: string
+	): Promise<CachedText | undefined> {
+		try {
+			const opened = await this.engine.openText(key, version, text);
+			const state: CachedText = { version: opened.version, ecuc: opened.ecuc };
+			this.cache.set(key, state);
+			return state;
+		} catch (error) {
+			this.cache.delete(key);
+			await this.report(error);
+			return undefined;
+		}
 	}
 
-	/** The engine's projection of the document; the engine owns parsing. */
 	private async fileIndex(document: vscode.TextDocument): Promise<FileIndex> {
 		return this.index.fileIndexAsync(document.uri, document.getText());
+	}
+
+	private async ask<T>(run: () => Promise<T>): Promise<T | undefined>;
+	private async ask<T>(run: () => Promise<T>, fallback: T): Promise<T>;
+	private async ask<T>(run: () => Promise<T>, fallback?: T): Promise<T | undefined> {
+		try {
+			return await run();
+		} catch (error) {
+			await this.report(error);
+			return fallback;
+		}
+	}
+
+	private async report(error: unknown): Promise<void> {
+		// A failure can mean the engine restarted: drop every cached handle so the
+		// next request reopens the document in the current process. Log once.
+		this.cache.clear();
+		this.opening.clear();
+		if (this.loggedFailure) {
+			return;
+		}
+		this.loggedFailure = true;
+		const state = await this.engineState();
+		console.error(
+			`ARXML Scope: text features engine request failed (${state}): ${messageOf(error)}`
+		);
+	}
+
+	private async engineState(): Promise<string> {
+		if (this.engine.health === undefined) {
+			return 'unknown';
+		}
+		try {
+			return (await this.engine.health()).state;
+		} catch {
+			return 'unknown';
+		}
+	}
+
+	/** Drops the local and engine cache entry for a closed document. */
+	forget(uri: string): void {
+		this.cache.delete(uri);
+		void this.engine.closeText(uri).catch(() => undefined);
 	}
 }
 
 /** A definition whose own range contains `offset` (definition files). */
-function elementPath(element: { path?: string }, fallback: string): string {
-	return element.path ?? fallback;
-}
-
 function definitionAt(file: FileIndex, offset: number): IndexDefinition | undefined {
-	let best: IndexDefinition | undefined;
-	for (const definition of file.definitions) {
-		if (isNarrowerDefinition(definition, best, offset)) {
-			best = definition;
-		}
-	}
-	return best;
-}
-
-function isNarrowerDefinition(
-	definition: IndexDefinition,
-	best: IndexDefinition | undefined,
-	offset: number
-): boolean {
-	if (!containsOffset(definition, offset)) {
-		return false;
-	}
-	return best === undefined || definition.range.end - definition.range.start < best.range.end - best.range.start;
+	const hits = file.definitions.filter((definition) => containsOffset(definition, offset));
+	return hits.reduce<IndexDefinition | undefined>(
+		(best, definition) =>
+			best === undefined || definition.range.end - definition.range.start < best.range.end - best.range.start
+				? definition
+				: best,
+		undefined
+	);
 }
 
 function containsOffset(definition: IndexDefinition, offset: number): boolean {
 	return definition.range.start <= offset && offset <= definition.range.end;
 }
 
-/** Appends `Label: value` only when the value is present. */
-function appendOptionalLine(lines: string[], label: string, value: string | undefined): void {
-	if (value !== undefined) {
-		lines.push(`${label}: ${value}`);
-	}
+function messageOf(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
 }
 
-/** Appends a bare optional line only when the text is present. */
-function appendOptionalText(lines: string[], value: string | undefined): void {
-	if (value !== undefined) {
-		lines.push(value);
-	}
-}
-
-/** True when the cached scan still matches the document's version. */
-function isFresh(existing: CachedDocument | undefined, document: vscode.TextDocument): existing is CachedDocument {
-	return existing !== undefined && existing.version === document.version;
-}
-
-function symbolKind(kind: SymbolData['kind']): vscode.SymbolKind {
+function symbolKind(kind: EngineTextSymbol['kind']): vscode.SymbolKind {
 	switch (kind) {
 		case 'module':
 			return vscode.SymbolKind.Module;
@@ -548,8 +504,12 @@ function symbolKindFor(definitionKind: string): vscode.SymbolKind {
 }
 
 /** Registers the text-editor providers; every subscription is owned by `context`. */
-export function registerTextFeatures(context: vscode.ExtensionContext, index: IndexService): void {
-	const features = new TextFeatures(index);
+export function registerTextFeatures(
+	context: vscode.ExtensionContext,
+	index: IndexService,
+	engine: CoreEngine
+): void {
+	const features = new TextFeatures(index, engine);
 	context.subscriptions.push(
 		vscode.workspace.onDidCloseTextDocument((document) => features.forget(document.uri.toString())),
 		vscode.languages.registerDocumentSymbolProvider(SELECTOR, features),

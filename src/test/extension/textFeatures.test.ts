@@ -48,6 +48,29 @@ suite('text features (extension)', function () {
 		assert.ok(symbols[0].children.length > 0);
 	});
 
+	test('an unsaved buffer edit reaches the engine before save', async () => {
+		const document = await vscode.workspace.openTextDocument(valuesUri);
+		await vscode.window.showTextDocument(document);
+		const model = scanEcucValues(document.getText());
+		const range = model.modules[0].shortNameRange!;
+		const start = document.positionAt(range.start);
+		const end = document.positionAt(range.end);
+		const edit = new vscode.WorkspaceEdit();
+		edit.replace(valuesUri, new vscode.Range(start, end), 'SampleModulX');
+		assert.ok(await vscode.workspace.applyEdit(edit));
+		try {
+			const symbols = (await vscode.commands.executeCommand<vscode.DocumentSymbol[]>(
+				'vscode.executeDocumentSymbolProvider',
+				valuesUri
+			)) ?? [];
+			assert.strictEqual(symbols[0]?.name, 'SampleModulX');
+		} finally {
+			const revert = new vscode.WorkspaceEdit();
+			revert.replace(valuesUri, new vscode.Range(start, document.positionAt(range.start + 'SampleModulX'.length)), 'SampleModule');
+			assert.ok(await vscode.workspace.applyEdit(revert));
+		}
+	});
+
 	test('definition resolves a parameter definition across files', async () => {
 		const document = await vscode.workspace.openTextDocument(valuesUri);
 		const model = scanEcucValues(document.getText());

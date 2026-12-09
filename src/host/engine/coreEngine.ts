@@ -27,6 +27,7 @@ import type {
 	IndexStats
 } from '../../core/index/indexModel';
 import type { ElementResolution } from '../../core/index/workspaceView';
+import type { Range } from '../../core/ecuc/model';
 import { EXPECTED_PROTOCOL, EngineError, type EngineClient } from './engineClient';
 import type { EngineHealth, EngineStateListener } from './engineHealth';
 
@@ -140,6 +141,52 @@ export interface EngineQuarantine {
  */
 export type EngineTextSource = () => string;
 
+/** The engine's acknowledgement of one `text.open` version. */
+export interface EngineTextDocument {
+	version: number;
+	ecuc: boolean;
+}
+
+/** One reference token as the engine reports it. */
+export interface EngineTextToken {
+	kind: 'definition' | 'target';
+	rawPath: string;
+	dest?: string;
+	range: Range;
+}
+
+/** The tightest ECUC node at an offset, used for references on an element name. */
+export interface EngineTextElement {
+	kind: string;
+	path?: string;
+	range: Range;
+}
+
+export interface EngineTextTokenAnswer {
+	token: EngineTextToken | null;
+	element: EngineTextElement | null;
+}
+
+export interface EngineTextSymbol {
+	name: string;
+	detail?: string;
+	kind: 'module' | 'container' | 'parameter' | 'reference';
+	range: Range;
+	selectionRange: Range;
+	children: EngineTextSymbol[];
+}
+
+export interface EngineTextLink {
+	range: Range;
+	target: { file: string; range: Range };
+	tooltip: string;
+}
+
+export interface EngineTextHover {
+	markdown: string;
+	range: Range;
+}
+
 export interface CoreEngine {
 	readonly kind: EngineKind;
 	/** The protocol version the running engine reported during the handshake. */
@@ -190,6 +237,18 @@ export interface CoreEngine {
 	workspaceDefinitionUsers(
 		definitionPath: string
 	): Promise<Array<IndexElement | IndexReference>>;
+	/** Opens (or replaces) the engine's cached text document for one version. */
+	openText(uri: string, version: number, text: string): Promise<EngineTextDocument>;
+	/** Drops the cached text document for `uri`. */
+	closeText(uri: string): Promise<void>;
+	/** The document-symbol tree, or `null` when the text is not ECUC-Values. */
+	textSymbols(uri: string, version: number): Promise<EngineTextSymbol[] | null>;
+	/** The reference token or element at one UTF-16 offset. */
+	textToken(uri: string, version: number, offset: number): Promise<EngineTextTokenAnswer>;
+	/** Resolvable reference-token links for the cached document. */
+	textLinks(uri: string, version: number): Promise<EngineTextLink[]>;
+	/** The hover for one UTF-16 offset, or `null` when no token contains it. */
+	textHover(uri: string, version: number, offset: number): Promise<EngineTextHover | null>;
 	/** The whole diff document: row chunks assembled, headers and summary from the last frame. */
 	computeDiff(
 		left: EngineDiffSide,
@@ -412,6 +471,29 @@ export function createEngine(client: EngineClient, version: string): CoreEngine 
 			parseJson<Array<IndexElement | IndexReference>>(
 				await client.request('index.definitionUsers', { definitionPath })
 			),
+		openText: async (uri, version, text) =>
+			parseJson<EngineTextDocument>(await client.request('text.open', { uri, version }, text)),
+		closeText: async (uri) => {
+			await client.request('text.close', { uri });
+		},
+		textSymbols: async (uri, version) => {
+			const symbols = parseNullable<EngineTextSymbol[]>(
+				await client.request('text.symbols', { uri, version })
+			);
+			return symbols ?? null;
+		},
+		textToken: async (uri, version, offset) =>
+			parseJson<EngineTextTokenAnswer>(
+				await client.request('text.token', { uri, version, offset })
+			),
+		textLinks: async (uri, version) =>
+			parseJson<EngineTextLink[]>(await client.request('text.links', { uri, version })),
+		textHover: async (uri, version, offset) => {
+			const hover = parseNullable<EngineTextHover>(
+				await client.request('text.hover', { uri, version, offset })
+			);
+			return hover ?? null;
+		},
 		computeDiff: async (left, right, options = {}) => {
 			const chunks = await client.requestStream('diff.compute', { left, right, options }, undefined, 60_000);
 			const envelope = chunks.map((chunk) => chunk.header.document).find((found) => found !== undefined);

@@ -280,6 +280,37 @@ suite('engine workspace files (extension)', function () {
 		}
 	});
 
+	test('the engine text family answers every command shape', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-engine-text-'));
+		const client = await EngineClient.start({ binary: enginePath(ROOT), root: dir });
+		const engine = createEngine(client, 'test');
+		const text = fixtureText('index/values.arxml');
+		const uri = 'file:///values/values.arxml';
+		const offset = text.indexOf('>', text.indexOf('DEFINITION-REF')) + 1;
+		try {
+			await engine.loadWorkspace('file:///defs/module-def.arxml', fixtureText('index/module-def.arxml'));
+			const opened = await engine.openText(uri, 1, text);
+			assert.deepStrictEqual(opened, { version: 1, ecuc: true });
+			const symbols = await engine.textSymbols(uri, 1);
+			assert.ok(symbols !== null && symbols.length > 0, 'the values fixture has symbols');
+			const answer = await engine.textToken(uri, 1, offset);
+			assert.ok(answer.token !== null, 'the first definition ref is a token');
+			assert.strictEqual(answer.token!.kind, 'definition');
+			const links = await engine.textLinks(uri, 1);
+			assert.ok(links.length > 0, 'definitions produce links');
+			assert.ok(links.every((link) => link.tooltip.length > 0 && link.target.file.length > 0));
+			const hover = await engine.textHover(uri, 1, offset);
+			assert.ok(hover !== null && hover.markdown.length > 0);
+			await engine.closeText(uri);
+			await assert.rejects(() => engine.textSymbols(uri, 1), /not open/);
+			await engine.openText('file:///defs/plain.arxml', 1, '<AUTOSAR/>');
+			assert.strictEqual(await engine.textSymbols('file:///defs/plain.arxml', 1), null);
+		} finally {
+			client.dispose();
+			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
+
 	test('IndexService stops answering while the engine is down and recovers after restart', async () => {
 		const folder = vscode.workspace.workspaceFolders?.[0];
 		assert.ok(folder, 'the test host has a workspace folder');

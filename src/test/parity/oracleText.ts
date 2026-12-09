@@ -1,8 +1,7 @@
 /**
- * Pure ARXML text features: reference tokens and a document-symbol tree.
- *
- * These helpers let the plain text editor reuse the scanner's ranges instead of
- * regex-matching XML. No `vscode` import.
+ * Test-only oracle for the engine text features: reference tokens and a
+ * document-symbol tree. Moved verbatim from `src/core/text/arxmlFeatures.ts`;
+ * no product module imports this file.
  */
 import type {
 	ContainerNode,
@@ -11,7 +10,7 @@ import type {
 	ParameterNode,
 	Range,
 	ReferenceNode,
-} from '../ecuc/model';
+} from '../../core/ecuc/model';
 
 export type RefTokenKind = 'definition' | 'target';
 

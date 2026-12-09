@@ -38,7 +38,13 @@ import {
 	type EngineRowOptions,
 	type EngineRowPatch,
 	type EngineTextChange,
-	type EngineTextSource
+	type EngineTextDocument,
+	type EngineTextHover,
+	type EngineTextLink,
+	type EngineTextSource,
+	type EngineTextSymbol,
+	type EngineTextToken,
+	type EngineTextTokenAnswer
 } from './coreEngine';
 import type {
 	DiffFindResult,
@@ -361,6 +367,38 @@ export class EngineSupervisor implements CoreEngine {
 		definitionPath: string
 	): Promise<Array<IndexElement | IndexReference>> {
 		return this.withEngine((engine) => engine.workspaceDefinitionUsers(definitionPath));
+	}
+
+	public async openText(uri: string, version: number, text: string): Promise<EngineTextDocument> {
+		return this.withEngine((engine) => engine.openText(uri, version, text));
+	}
+
+	public async closeText(uri: string): Promise<void> {
+		return this.withEngine((engine) => engine.closeText(uri));
+	}
+
+	public async textSymbols(uri: string, version: number): Promise<EngineTextSymbol[] | null> {
+		return this.withEngine((engine) => engine.textSymbols(uri, version));
+	}
+
+	public async textToken(
+		uri: string,
+		version: number,
+		offset: number
+	): Promise<EngineTextTokenAnswer> {
+		return this.withEngine((engine) => engine.textToken(uri, version, offset));
+	}
+
+	public async textLinks(uri: string, version: number): Promise<EngineTextLink[]> {
+		return this.withEngine((engine) => engine.textLinks(uri, version));
+	}
+
+	public async textHover(
+		uri: string,
+		version: number,
+		offset: number
+	): Promise<EngineTextHover | null> {
+		return this.withEngine((engine) => engine.textHover(uri, version, offset));
 	}
 
 	public async searchDocument(docId: number, query: string, options: FindOptions): Promise<FindResult> {		return this.withDocument(docId, (_document, engine, processId) => {
@@ -840,6 +878,12 @@ export async function createEngineSupervisor(options: EngineSupervisorOptions): 
 				supervisor.workspaceDefinitionCandidateCount(rawPath),
 			workspaceDefinitionUsers: (definitionPath) =>
 				supervisor.workspaceDefinitionUsers(definitionPath),
+			openText: (uri, version, text) => supervisor.openText(uri, version, text),
+			closeText: (uri) => supervisor.closeText(uri),
+			textSymbols: (uri, version) => supervisor.textSymbols(uri, version),
+			textToken: (uri, version, offset) => supervisor.textToken(uri, version, offset),
+			textLinks: (uri, version) => supervisor.textLinks(uri, version),
+			textHover: (uri, version, offset) => supervisor.textHover(uri, version, offset),
 			searchDocument: (docId, query, options) => supervisor.searchDocument(docId, query, options),
 			replaceDocument: (docId, request) => supervisor.replaceDocument(docId, request),
 			searchDiff: (left, right, query, options, changesOnly) =>

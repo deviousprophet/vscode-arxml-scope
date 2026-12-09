@@ -603,3 +603,91 @@ postToHost({ type: 'reveal', side: swapped ? 'left' : 'right', key });
 const side = displayLeft(row) ? hostSide('left') : hostSide('right');
 postToHost({ type: 'reveal', side, key });
 ```
+
+## Scenario: Answer text-editor providers from the engine
+
+### 1. Scope / Trigger
+
+`src/host/textFeatures.ts` registers the document-symbol, definition, reference,
+document-link and hover providers for `**/*.arxml`. All five answers come from the
+engine `text.*` family; no provider imports `scanEcucValues`, `buildNodeIndex`,
+`innermostNodeIdAt` or the retired `src/core/text/arxmlFeatures.ts`.
+
+### 2. Signatures
+
+```ts
+openText(uri: string, version: number, text: string): Promise<{ version: number; ecuc: boolean }>;
+closeText(uri: string): Promise<void>;
+textSymbols(uri: string, version: number): Promise<SymbolData[] | null>;
+textToken(uri: string, version: number, offset: number): Promise<{ token: RefToken | null; element: ElementSpan | null }>;
+textLinks(uri: string, version: number): Promise<LinkSpan[]>;
+textHover(uri: string, version: number, offset: number): Promise<HoverData | null>;
+```
+
+### 3. Contracts
+
+- `text.open` is lazy and replaces the cache for `uri`. The host compares
+  `document.version` with its local entry and sends the text once per version.
+- Ranges and offsets on the wire are **UTF-16 code units**, the same convention as
+  `FileIndex.range`; the host converts them with `document.positionAt` and its
+  line-start table.
+- `textSymbols` returns `null` when the text is not ECUC-Values; only that branch
+  falls back to `index.file` definitions. All other text is engine-only.
+- `textToken` returns the element span when no reference token contains the offset,
+  so references on a module, container, parameter or reference short name still
+  answer through `index.referencesFor`.
+- `text.close` is sent from `onDidCloseTextDocument`; the local cache entry is
+  dropped at the same time.
+- A failed request returns `undefined`/`[]` to the provider, clears the local cache
+  so the next request reopens after an engine restart, and logs once with the engine
+  health state. There is no TypeScript fallback for text features.
+- A document above `indexSettings().maxBytes` is never opened in the engine and
+  keeps the previous empty/oversized answers.
+
+### 4. Validation & Error Matrix
+
+| Condition | Answer |
+|---|---|
+| index disabled or URI excluded | `[]` / `undefined` with no engine call |
+| text not ECUC-Values | `symbols` uses definitions; links/hover/token stay empty |
+| engine returns a stale version | request fails; the local cache is cleared |
+| engine process restarted | next provider call reopens the document |
+| `text.open` body is not UTF-8 | engine protocol error, host logs once |
+
+### 5. Good/Base/Bad Cases
+
+```ts
+// Wrong: scan the buffer in the host and keep a second text implementation.
+const model = scanEcucValues(document.getText());
+
+// Correct: one lazy versioned open, then engine answers.
+const state = await this.ensure(document); // openText(uri, version, text)
+const symbols = await this.engine.textSymbols(uri, state.version);
+```
+
+### 6. Tests Required
+
+- `src/test/parity/textParity.test.ts`: symbols and tokens on every fixture, links
+  and hover formatting, UTF-16 offsets on BOM/CRLF/entity/multi-byte text.
+- `src/test/extension/indexEngineWorkspace.test.ts`: the six command shapes through
+  `CoreEngine`.
+- `src/test/extension/textFeatures.test.ts`: the five providers, an unsaved buffer
+  edit before save, and references on a container short name.
+
+### 7. Wrong vs Correct
+
+```ts
+// Wrong: infer freshness from the saved file.
+if (document.isDirty) return [];
+
+// Correct: key the engine cache on document.version.
+if (entry?.version === document.version) return entry;
+```
+
+```ts
+// Wrong: assume a non-ECUC document has an engine symbol tree.
+return (await engine.textSymbols(uri, version)) ?? [];
+
+// Correct: null means the definitions fallback owns the answer.
+return symbols === null ? fileSymbols(document) : symbols.map(toSymbol);
+```

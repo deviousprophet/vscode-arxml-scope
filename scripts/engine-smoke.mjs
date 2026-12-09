@@ -92,6 +92,16 @@ if (opened.header.ecuc !== true) {
 	process.exit(1);
 }
 const docId = opened.header.docId;
+const [textOpened] = await request('text.open', { uri: fixture, version: 1 }, text);
+const tokenOffset = text.indexOf('>', text.indexOf('DEFINITION-REF')) + 1;
+const [tokenAnswer] = await request('text.token', { uri: fixture, version: 1, offset: tokenOffset });
+const tokenAt = JSON.parse(tokenAnswer.body.toString('utf8'));
+const textDocument = JSON.parse(textOpened.body.toString('utf8'));
+const textOk =
+	textDocument.ecuc === true &&
+	tokenAt.token !== null &&
+	typeof tokenAt.token.rawPath === 'string' &&
+	tokenAt.token.rawPath.length > 0;
 const [searched] = await request('doc.search', {
 	docId,
 	query: 'M',
@@ -192,6 +202,7 @@ console.log(
 		planned,
 		searchOk,
 		chunkedOk,
+		textOk,
 		diffRows: diffRows.length,
 		diffOk,
 		diffSearchOk,
@@ -202,4 +213,4 @@ console.log(
 		loadMs: Math.round(performance.now() - started)
 	})
 );
-process.exit(exitCode === 0 && planned === 1 && searchOk && chunkedOk && diffOk && diffSearchOk && patchOk ? 0 : 1);
+process.exit(exitCode === 0 && planned === 1 && searchOk && chunkedOk && textOk && diffOk && diffSearchOk && patchOk ? 0 : 1);

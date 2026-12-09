@@ -257,6 +257,21 @@ Covered: symbols order, definition cross-file, hover, links, index disabled/excl
 | FEAT-01 | definition ref into an excluded file | no definition, no crash |
 | FEAT-02 | hover on a value token | shows the documented text, not markup |
 
+## TEXT — text features in the engine
+
+Covered: the engine `text.*` family, the oracle parity suite, UTF-16 offsets on
+BOM/CRLF/entity/multi-byte input, unsaved-buffer versioning and engine-only providers.
+
+| ID | Case | Expected |
+|---|---|---|
+| TEXT-01 | `text features parity: symbols and tokens match on every fixture` | identical symbol trees and token ranges for every committed fixture |
+| TEXT-02 | `text features parity: links and hover match the oracle formatting` | identical links and hover markdown, including the unresolved fallback |
+| TEXT-03 | `text features parity: offsets survive BOM, CRLF, entities and multi-byte text` | token and symbol ranges stay in UTF-16 units for all variants |
+| TEXT-04 | `the engine text family answers every command shape` | `text.open`, `text.symbols`, `text.token`, `text.links`, `text.hover` and `text.close` answer through `CoreEngine` |
+| TEXT-05 | `an unsaved buffer edit reaches the engine before save` | the provider sees the new symbol name from the dirty buffer |
+| TEXT-06 | `find references on a container short name lists the reference value` | `text.token` returns the element span and `index.referencesFor` answers it |
+
+
 ## DIFF — semantic diff
 
 Covered: 43 model tests, pairing, renames, duplicates, word diff, contexts, hidden

@@ -160,3 +160,25 @@ edited â€” a parameter's `<VALUE>` or a container's `<SHORT-NAME>` / `<DEFINITIO
 source. No script reads a local sample directory: the preview harness and sample generator were
 removed, and the committed benchmark generates its synthetic input in memory, so no CI step depends on
 a developer's disk.
+
+## Text feature state
+
+Text features have two owners and no third cache:
+
+- **Engine cache**: `TextCache` in `rust/arxml-core/src/text/mod.rs`, keyed by URI.
+  One entry holds `version`, `ecuc` and — for ECUC-Values text — the
+  `EcucDocumentModel` plus its `NodeIndex`. `text.open` replaces the entry,
+  `text.close` removes it.
+- **Host guard**: `TextFeatures.cache` in `src/host/textFeatures.ts`, keyed by URI,
+  holding only `{ version, ecuc, oversized? }`. It decides whether `text.open` must
+  be sent before a provider call; it stores no model, tokens, links or hover.
+
+The host sends the text again only when `document.version` differs from the guard or
+after a failed request clears the cache. Unsaved edits and saved edits follow the same
+path, so a dirty buffer is answered from its current text. An engine restart loses the
+engine cache; the next request reports "not open", the host clears the guard and
+reopens.
+
+Offsets are UTF-16 code units throughout: `document.offsetAt`, `document.positionAt`
+and every `text.*` range use the same unit as `FileIndex.range`, so no byte/UTF-16
+conversion happens in the provider.

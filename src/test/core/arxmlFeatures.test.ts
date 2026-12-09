@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 
-import { documentSymbols, refTokenAt, refTokens } from '../../core/text/arxmlFeatures';
+import { documentSymbols, refTokenAt, refTokens } from '../parity/oracleText';
 import { buildNodeIndex } from '../../core/ecuc/nodeId';
 import { scanFixture } from './modelTestUtils';
 
