@@ -72,7 +72,12 @@ Host.
    `@vscode/test-electron`, attaches Playwright over CDP to the nested `active-frame`, and drives
    commands, clicks, focus and keyboard. Set `HOST_OUT` to the task research directory for
    evidence. Do not copy the runner into the task; the skill is the reusable home. The spike
-   decision is in `.agents/skills/ux-review/references/WEBVIEW_PREVIEW_STACK.md`.
+   decision is in `.agents/skills/ux-review/references/WEBVIEW_PREVIEW_STACK.md`. When the runner
+   cannot start — Playwright missing, or you only need a quick "does the host come up" pass — drive
+   the window instead with the skill's
+   [`references/HOST_VIA_AGENT_DESKTOP.md`](../../.agents/skills/ux-review/references/HOST_VIA_AGENT_DESKTOP.md)
+   path. It needs agent-desktop started with `--headed` and it reuses the user's profile, so it
+   cannot stand in for the runner's DOM evidence.
 6. **Continuity probe after every host round-trip.** Before and after every action that can
    rebuild or replace the page model — save, copy, undo/redo, rename, settings/theme change,
    refresh, document patch, compare/reload — snapshot and compare the continuity state below.
