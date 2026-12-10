@@ -35,7 +35,7 @@ re-scans and refuses if the bytes moved.
 | `windowRange`, `main.scrollTop` | page script + browser | yes where possible; the scroll offset is restored and clamped by the new total |
 | `displayRows`, `expandedIds`, `subtreeIds`, `guideLevels` | page script | derived from the rows, collapsed set and selected subtree |
 | type-ahead buffer | page script | yes; it is a transient 2 s window |
-| `detailsEdits` / `pendingMove` / `pendingFieldFocus` / `flashId` | details editor | no; the re-scan message clears stale state and rebuilds the details inputs |
+| `detailsEdits` (per-field lifecycle in `core/stateMachine`) | details editor | no; the re-scan message clears stale state and rebuilds the details inputs |
 | `uiState.tab / sidebarWidth / panes / collapsed / hidden` | page + host state | yes, through `getState()/setState()` |
 
 The collapsed set is the only state that must not be re-derived from the rendered order. Node ids

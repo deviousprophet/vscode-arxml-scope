@@ -34,12 +34,15 @@ transition primitive plus a written inventory the rest can be migrated onto late
 ### R3. Migrate the details-editor field lifecycle
 
 - Replace the field edit state in `src/webview/components/detailsEditor/detailsEditor.ts` with
-  the primitive: a field is `clean`, `draft`, `pending` or `refused`, and the transitions are
-  `edit`, `save`, `accept`, `refuse`, `discard`.
-- The one-shot intents (`pendingMove`, `pendingFieldFocus`, `flashId`) must stop competing as
-  independent nullable slots; their ordering becomes explicit events on the same machine.
-- `pending: boolean` on `DetailsEdit` must go away as a second source of truth, not be kept
-  alongside the machine.
+  the primitive: a field is `clean`, `draft` or `refused`, and the transitions are `edit`,
+  `refuse`, `discard`.
+- Do not model a `pending` state. The panel never owns an in-flight write: edits reach the
+  document through `host.previewEdit` into the shared draft, and the editor page's Ctrl+S writes
+  it. The removed `DetailsEdit.pending` flag was only ever assigned `false`, so a `pending` state
+  is one the app cannot enter.
+- The one-shot intents (`pendingMove`, `pendingFieldFocus`, `flashId`) turned out to be write-only
+  nullable slots with no producer that ever set them. Delete them rather than fold them into the
+  machine; deleting them must change no observable behaviour.
 - Refusal that survives a re-scan must still survive, and cancel must still restore the value.
 
 ### R4. Make the state observable
@@ -52,7 +55,7 @@ transition primitive plus a written inventory the rest can be migrated onto late
 ### R5. No behaviour change
 
 - The existing suite must keep passing unmodified except where a test asserts the removed
-  `pending` flag.
+  `pending` flag or provides a removed host hook.
 - Editor geometry, copy, keyboard behaviour, focus order and persistence format are unchanged.
 
 ## Non-goals
@@ -68,8 +71,8 @@ transition primitive plus a written inventory the rest can be migrated onto late
   transition on every state, and exhaustive handling of the state union.
 - `src/webview/components/detailsEditor/detailsEditor.ts` no longer carries `pending` as its own
   field of truth for a field's lifecycle.
-- `data-field-state` is asserted in a webview test for at least `clean`, `draft`, `pending` and
-  `refused`.
+- `data-field-state` is asserted in a webview test for `clean`, `draft` and `refused` through real
+  interactions.
 - `docs/agents/STATE_MACHINES.md` lists every machine found, and each row's follow-up status is
   either "migrated in this task" or an explicit remaining target.
 - `npm run check-types`, `npm run lint`, `npm test`, `npm run engine:smoke`, `npm run rust:test`

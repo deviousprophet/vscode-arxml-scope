@@ -19,6 +19,7 @@
 | [Components](./components/index.md) | Reusable webview component folders, contracts and per-component specs | Filled |
 | [Hook Guidelines](./hook-guidelines.md) | Custom hooks; not applicable — the pages use component classes and imported helpers | Not applicable — no web framework |
 | [State Management](./state-management.md) | Host/webview split, re-scan survival, persistence | Filled |
+| [Implicit state machines](../../../docs/agents/STATE_MACHINES.md) | Every lifecycle the app models, its owner, and which are explicit machines | Filled |
 | [Editor Lifecycle](./editor-lifecycle.md) | ECUC editor and diff panel sessions, protocol contracts, error matrix | Filled |
 | [Monaco](./monaco.md) | Synthetic ECUC documents, native find bridge, diff editor ownership, gutter actions, the intentional folding deviation | Filled |
 | [Diff Matching](./diff-matching.md) | Semantic rename pairing: candidate blocking, scores, deterministic budget, fallback, benchmark guards | Filled |

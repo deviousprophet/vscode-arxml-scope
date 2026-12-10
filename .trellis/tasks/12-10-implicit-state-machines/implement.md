@@ -11,26 +11,27 @@ Ordered. Each slice leaves the tree green, so a revert point exists after every 
 
 ## 2. Details field machine
 
-- [ ] Declare the machine next to the type it governs in `detailsEditor.ts`:
-      states `clean | draft | pending | refused`, events `edit | save | accept | refuse | discard`.
-- [ ] Replace `DetailsEdit.pending` with the state value; keep `original` as the baseline the
+- [x] Declare the machine next to the type it governs in `detailsEditor.ts`:
+      states `clean | draft | refused`, events `edit | refuse | discard`. No `pending` — the
+      panel owns no in-flight write (correction recorded in `design.md`).
+- [x] Replace `DetailsEdit.pending` with the state value; keep `original` as the baseline the
       `clean` state is derived from.
-- [ ] Route `detailsPreview`, the save path, the accept path, `restoreDetailsError` and
-      `cancelDetailsEdit` through `dispatch`. No `if` may set the field's state directly.
-- [ ] Preserve: a refusal surviving a re-scan, Escape restoring the value, Enter not committing.
+- [x] Route the edit, accept and refusal paths through `dispatch`. No `if` may set the field's
+      state directly.
+- [x] Preserve: a refusal surviving a re-scan, Escape restoring the value, Enter not committing.
 
 ## 3. One-shot intents
 
-- [ ] Fold `pendingMove`, `pendingFieldFocus` and `flashId` into the same module as explicit
-      events consumed on the next render, so their relative order is stated once rather than
-      implied by assignment order.
-- [ ] Delete the module-level nullable variables once nothing reads them.
+- [x] Audit `pendingMove`, `pendingFieldFocus` and `flashId`. All nine assignment sites set
+      `null`, so none had a producer and the consuming chain was a no-op. Deleted instead of
+      folded into the machine.
+- [x] Remove `focusAdjacentParameter` from `DetailsEditorHost`, `editorMonaco.ts` and the test
+      fixture, since its only consumer was the deleted chain.
 
 ## 4. Observability
 
-- [ ] Set `data-field-state` on the field row as a pure function of the machine state.
-- [ ] Webview test asserting `clean`, `draft`, `pending`, `refused` through real interactions,
-      not by poking the attribute.
+- [x] Set `data-field-state` on the field row as a pure function of the machine state.
+- [x] Webview test asserting `clean`, `draft` and `refused` through real interactions.
 
 ## 5. Inventory
 

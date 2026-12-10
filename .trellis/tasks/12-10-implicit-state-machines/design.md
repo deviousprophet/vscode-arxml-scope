@@ -17,15 +17,15 @@ Three options were on the table:
 
 `detailsEditor.ts` is the only lifecycle where one state has three competing representations:
 
-- `DetailsEdit.pending: boolean` — "is a host write in flight"
+- `DetailsEdit.pending: boolean` — "is a host write in flight" (never true; see the correction below)
 - `error.textContent` — "was the last write refused" (`restoreDetailsError` rebuilds this across
   a re-scan by copying the old span's text)
 - `input.value !== original` — "is there anything to save"
 
-Nothing in the type system stops `pending === true` while an error is shown, and the render path
-has to re-derive the real state on every rebuild. It is also the machine a user touches most
-(`npm test` alone has CPANEL/checkbox/refusal paths over it), so the proof is meaningful rather
-than cosmetic.
+The render path has to re-derive the real state from those signals on every rebuild, and
+`restoreDetailsError` reconstructs a refusal by copying DOM text. It is also the machine a user
+touches most (`npm test` alone has checkbox, refusal and container-draft paths over it), so the
+proof is meaningful rather than cosmetic.
 
 ## Boundaries
 
@@ -68,23 +68,33 @@ export function dispatch<S extends string, E extends string>(
 ## Details field machine
 
 ```
-clean ──edit──▶ draft ──save──▶ pending ──accept──▶ clean
-  ▲               │  ▲              │
-  │               │  └──refuse──────┘
-  └───discard─────┘        ▼
-                       refused ──edit──▶ draft
+clean ──edit──▶ draft
+  ▲               │
+  └───discard─────┘
+
+either state ──refuse──▶ refused ──edit──▶ draft
 ```
 
-- `clean`: `input.value === original`, no error, not pending.
+- `clean`: `input.value === original`, no error.
 - `draft`: differs from `original`, nothing in flight.
-- `pending`: a host write is in flight; the input is locked so the state cannot be edited mid-save.
 - `refused`: the host refused; the error span is populated and the draft is preserved.
 
 `data-field-state` carries the state name verbatim.
 
-The one-shot intents become events rather than parallel slots: `move` and `focus` are emitted at
-the moment a save is accepted and consumed by the next render, instead of living in module-level
-nullable variables whose order against `flashId` is decided by line position.
+### Correction found during execution
+
+The first draft of this design declared a `pending` state (`save` into it, `accept` out of it) on
+the assumption that the panel owns a write round-trip. It does not. `host.commitEdit` is declared
+on the interface but never called; edits flow through `host.previewEdit` into the shared draft and
+the editor page writes them on Ctrl+S. In the original code `DetailsEdit.pending` was only ever
+assigned `false` — `previous?.pending ?? false` on rebuilds and `edit.pending = false` on reset, no
+producer. A `pending` state would therefore be unreachable, so it is not modelled. Adding it back
+is one table row the day a save affordance exists.
+
+The same audit found `pendingMove`, `pendingFieldFocus` and `flashId` were also write-only: all
+nine assignment sites set `null`, so the whole `applyDetailsDocumentMessage` chain was a no-op.
+They are deleted, not folded into the machine, and `focusAdjacentParameter` — the hook whose only
+consumer was that chain — is removed with them.
 
 ## Compatibility and rollback
 
