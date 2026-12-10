@@ -1,6 +1,6 @@
 ---
 name: ux-review
-description: "Run the ARXML Scope UX review: capture seeded webview states in headless Chrome/Edge with geometry audits, drive the real VS Code Extension Development Host with Playwright over CDP for commands, keyboard, dialogs, capture metrics and continuity, and apply a VS Code-adapted design-review lens for tokens, states, focus, density and recovery. Use for UX audits, layout checks and real-host journeys."
+description: "Run the ARXML Scope UX review: capture seeded webview states in headless Chrome/Edge with geometry audits, drive the real VS Code Extension Development Host with Playwright over CDP for commands, keyboard, dialogs, capture metrics and continuity, or bring the host up with agent-desktop (headed) for a quick script-free pass, and apply a VS Code-adapted design-review lens for tokens, states, focus, density and recovery. Use for UX audits, layout checks and real-host journeys."
 ---
 
 # UX Review
@@ -141,6 +141,17 @@ Remove-Item Env:HOST_OUT, Env:UX_HOST_ONLY, Env:UX_HOST_MODE
 ```
 
 Default output: `artifacts/host/` under this skill (ignored by git).
+
+## Host via agent-desktop
+
+A script-free alternative for a quick pass: agent-desktop launches the host and drives the real
+window with accessibility input plus physical clicks. Needs the agent-desktop MCP started with
+`--headed`; see [references/HOST_VIA_AGENT_DESKTOP.md](references/HOST_VIA_AGENT_DESKTOP.md) for the
+launch call, the palette recipe and the two input traps (`desktop_type` fails on VS Code textfields,
+`desktop_set_value` reports success while the filter never runs).
+
+It reads native chrome — window title, tabs, side-bar tree, status bar — but **not** the webview
+DOM. Keep content assertions in `run.mjs`; do not add a second CDP client for this path.
 
 ## Host scenarios
 
