@@ -1,4 +1,0 @@
-{"file": ".trellis/spec/frontend/state-management.md", "reason": "The details field lifecycle and every existing state rule this task must preserve"}
-{"file": ".trellis/spec/frontend/components/component-details-editor.md", "reason": "The component being migrated: its contracts, keyboard rules and refusal behaviour"}
-{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "Why the primitive belongs in src/core and which imports are legal"}
-{"file": ".trellis/spec/frontend/type-safety.md", "reason": "Discriminated union and exhaustive-check rules the primitive must follow"}
