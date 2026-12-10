@@ -2622,20 +2622,6 @@ function unfoldAll(): void {
 	editor?.trigger('toolbar', 'editor.unfoldAll', null);
 }
 
-function focusAdjacentParameter(fromId: string, direction: string): string | undefined {
-	const parameters = rows.filter((row) => row.kind === 'parameter');
-	const at = parameters.findIndex((row) => row.id === fromId);
-	if (at < 0) {
-		return undefined;
-	}
-	const next = parameters[direction === 'next' ? at + 1 : at - 1];
-	if (next === undefined) {
-		return undefined;
-	}
-	revealRow(next.id);
-	return next.id;
-}
-
 interface MultiEdit {
 	span: FieldSpan;
 	lineText: SyntheticLine;
@@ -3559,8 +3545,7 @@ function mountDetails(): void {
 		},
 		commitEdit: function (message) {
 			postToHost(message);
-		},
-		focusAdjacentParameter
+		}
 	});
 }
 
