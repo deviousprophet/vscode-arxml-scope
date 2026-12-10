@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/testing.md", "reason": "How webview state is asserted and what the suite expects"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Forbidden patterns to check the diff against"}
