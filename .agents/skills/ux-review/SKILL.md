@@ -116,7 +116,8 @@ node scripts/build-engine.mjs --debug
 ```
 
 `@vscode/test-electron` is at the repo root. The runner uses the installed VS Code and a fresh
-temporary profile; it never touches the user's settings or workspace.
+temporary profile; it never touches the user's settings or workspace. Any manual path below that
+launches VS Code itself does not get that isolation.
 
 ## Host commands
 
@@ -146,12 +147,13 @@ Default output: `artifacts/host/` under this skill (ignored by git).
 
 A script-free alternative for a quick pass: agent-desktop launches the host and drives the real
 window with accessibility input plus physical clicks. Needs the agent-desktop MCP started with
-`--headed`; see [references/HOST_VIA_AGENT_DESKTOP.md](references/HOST_VIA_AGENT_DESKTOP.md) for the
-launch call, the palette recipe and the two input traps (`desktop_type` fails on VS Code textfields,
-`desktop_set_value` reports success while the filter never runs).
+`--headed`, and it attaches to the user's own VS Code profile rather than a throwaway one. See
+[references/HOST_VIA_AGENT_DESKTOP.md](references/HOST_VIA_AGENT_DESKTOP.md) for the launch call, the
+palette recipe and the input traps.
 
 It reads native chrome — window title, tabs, side-bar tree, status bar — but **not** the webview
-DOM. Keep content assertions in `run.mjs`; do not add a second CDP client for this path.
+DOM, so it answers "does it render and respond", not "is the markup right". Content assertions stay
+with `run.mjs`.
 
 ## Host scenarios
 
