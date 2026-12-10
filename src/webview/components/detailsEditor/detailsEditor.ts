@@ -10,7 +10,7 @@ import './detailsEditor.css';
 import { inspectorElement } from '../../render/dom';
 import type { EditorProviderToWebview } from '../../../webviewProtocol';
 import type { DefinitionInfo } from '../../../core/index/indexModel';
-import { dispatch, type Machine } from '../../../core/stateMachine';
+import { assertNever, dispatch, type Machine } from '../../../core/stateMachine';
 import { getSidebarState, showSidebarSection, showSidebarTab } from '../sidebar/sidebar';
 
 /**
@@ -209,24 +209,26 @@ function setDetailsError(edit: DetailsEdit | null, reason: string): void {
  * An event the table does not accept leaves the field exactly where it is; the
  * caller keeps its own effects (preview, focus) either way.
  */
-function detailsFieldEvent(edit: DetailsEdit, event: DetailsFieldEvent): void {
+function applyTransition(edit: DetailsEdit, event: DetailsFieldEvent, reason?: string): void {
 	const next = dispatch(detailsFieldMachine, edit.lifecycle.state, event);
-	if (!next.ok || next.state === 'refused') {
-		// Entering `refused` needs the host's reason, so `refuseDetailsField` owns it.
+	if (!next.ok) {
 		return;
 	}
-	edit.lifecycle = { state: next.state };
+	// Only `refused` carries a reason, and only the host can supply one.
+	if (next.state === 'refused') {
+		if (reason === undefined) {
+			return;
+		}
+		edit.lifecycle = { state: 'refused', reason: reason };
+	} else {
+		edit.lifecycle = { state: next.state };
+	}
 	renderDetailsFieldState(edit);
 }
 
 /** The host refused the displayed value; the reason now rides with the state. */
 function refuseDetailsField(edit: DetailsEdit, reason: string): void {
-	const next = dispatch(detailsFieldMachine, edit.lifecycle.state, 'refuse');
-	if (!next.ok || next.state !== 'refused') {
-		return;
-	}
-	edit.lifecycle = { state: 'refused', reason: reason };
-	renderDetailsFieldState(edit);
+	applyTransition(edit, 'refuse', reason);
 }
 
 /** The event the control's text implies: back at the host value, or away from it. */
@@ -242,10 +244,17 @@ function detailsTextEvent(edit: DetailsEdit, value: string): DetailsFieldEvent {
 function renderDetailsFieldState(edit: DetailsEdit): void {
 	const lifecycle = edit.lifecycle;
 	edit.row.setAttribute('data-field-state', lifecycle.state);
-	if (lifecycle.state === 'refused') {
-		setDetailsError(edit, lifecycle.reason);
-	} else {
-		clearDetailsError(edit);
+	switch (lifecycle.state) {
+		case 'refused':
+			setDetailsError(edit, lifecycle.reason);
+			break;
+		case 'clean':
+		case 'draft':
+			clearDetailsError(edit);
+			break;
+		default:
+			// A new state must decide what it renders before this compiles.
+			assertNever(lifecycle);
 	}
 }
 
@@ -295,7 +304,7 @@ function detailsRegisterKeydown(input: HTMLInputElement | HTMLSelectElement, edi
 
 /** Feed the live Details value into the shared draft without committing a host write. */
 function detailsPreview(edit: DetailsEdit): void {
-	detailsFieldEvent(edit, detailsTextEvent(edit, edit.input.value));
+	applyTransition(edit, detailsTextEvent(edit, edit.input.value));
 	detailsEditorHost.previewEdit?.({
 		type: 'edit',
 		nodeId: edit.rowId,
@@ -664,7 +673,7 @@ export function syncDetailsField(nodeId: string, field: string, value: string, e
 	if (error !== undefined && error !== '') {
 		refuseDetailsField(edit, error);
 	} else {
-		detailsFieldEvent(edit, detailsTextEvent(edit, value));
+		applyTransition(edit, detailsTextEvent(edit, value));
 	}
 	// A Boolean select has no option for an invalid draft; keep its last real
 	// option and let the inline error carry the invalid text. An enum select keeps

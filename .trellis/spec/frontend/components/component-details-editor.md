@@ -39,7 +39,6 @@ interface DetailsEditorHost {
     /** Route a live Details value into the page's shared draft. */
     previewEdit?(message: { type: 'edit'; nodeId: string; value: string; field?: string }): void;
     commitEdit(message: { type: 'edit'; nodeId: string; value: string; field?: string }): void;
-    focusAdjacentParameter(fromId: string, direction: string): string | undefined;
 }
 export function setDetailsEditorHost(host: DetailsEditorHost): void;
 export function resetDetailsEditorState(): void;
@@ -75,12 +74,32 @@ export function handleDetailsEditorMessage(message: EditorProviderToWebview): vo
 
 ## Validation & Error Matrix
 
+Each field's lifecycle is an explicit machine in `detailsEditor.ts` (`detailsFieldMachine`), read
+through `core/stateMachine.dispatch`:
+
+```
+clean ──edit──▶ draft
+  ▲               │
+  └───discard─────┘
+
+clean or draft ──refuse──▶ refused ──edit──▶ draft
+```
+
+There is no `pending` state: this panel never owns an in-flight write. Edits reach the shared draft
+through `host.previewEdit` and the editor page commits them on `Ctrl+S`. `host.commitEdit` stays on
+the interface for callers that need it but is not used here.
+
+The state is published on the field's `.inspector-row` as `data-field-state` (the state name
+verbatim), so a test or an agent can read it instead of inferring it from the error span or the
+input value. `renderDetailsFieldState` is the single writer of that attribute, `aria-invalid` and
+the inline error text.
+
 | Condition | Behaviour |
 |---|---|
 | Invalid character typed | `beforeinput` is prevented |
-| Host refuses | Input keeps text and focus, error shown inline |
+| Host refuses | Input keeps text and focus, error shown inline; state is `refused` |
 | Tab with no sibling | Focus leaves the panel; nothing is committed |
-| Re-scan while pending | The rebuilt control is seeded from the shared draft and keeps focus/caret |
+| Re-scan while a draft is open | The rebuilt control is seeded from the shared draft and keeps focus/caret |
 | Offscreen selected row | Field builders read the row data, never a rendered row |
 
 ## Tests Required

@@ -1,8 +1,11 @@
 # Implicit state machines
 
-Every lifecycle the editor models today, where the state actually lives, and who
+Every lifecycle this audit found, where the state actually lives, and who
 should own it. The point of this file is to stop the answer to "where is that
 state machine?" from being a verbal one.
+
+This is a survey, not a proof of completeness: a lifecycle is listed when reading the code found it
+spread over separable flags. If you add state to a surface that is not listed here, add the row.
 
 The only transition primitive is `src/core/stateMachine.ts`: a pure table plus
 `dispatch(table, state, event)`, which is total — an edge the table does not
@@ -10,8 +13,10 @@ declare returns `{ ok: false, from, event }` instead of throwing. It has no
 imports, so both the host and the webview may use it.
 
 Status is `migrated` when the states, the events and the transitions are declared
-in one table that the effects are driven from, and `follow-up` when the state is
-still spread across variables, DOM attributes or if-chains.
+in one table that the effects are driven from, `follow-up` when the state is
+still spread across variables, DOM attributes or if-chains, and `removed` when
+this file's own audit found the lifecycle had no producer and it was deleted
+rather than modelled.
 
 | Machine | Evidence | States | Owner that should hold it | Status |
 | --- | --- | --- | --- | --- |
@@ -22,10 +27,11 @@ still spread across variables, DOM attributes or if-chains.
 | Editor find widget | `src/webview/monaco/findBridge.ts:23` — `FindControllerState` | open, query, matches, current | `monaco/findBridge.ts` | follow-up |
 | Diff find | `src/webview/diffMonaco.ts:86` — `DiffFindState` | snapshot returned by the controller's `getState()` | `diffMonaco.ts` | follow-up |
 | Conditions panel row editor | `src/webview/components/sidebar/conditionsPanel/conditionsPanel.ts:88` — `editingConditionRow` plus the row's `data-editing` attribute | idle, editing an existing row, editing a new row, refused | `conditionsPanel.ts` | follow-up |
+| Row context menu | `src/webview/components/contextMenu/contextMenu.ts:32` — `rowMenu` plus `menuNodeId` at `:34` | closed, open for a row; dismissal differs by whether focus returns | `components/contextMenu/contextMenu.ts` | follow-up |
 | Engine process health | `src/host/engine/engineHealth.ts:8` — `EngineProcessState`, `EngineStateChange` | `starting`, `running`, `restarting`, `failed`, `disposed` | `host/engine/engineSupervisor.ts:132` (the field) and `:803` (`setState`) | follow-up |
 | Host panel registry | `src/host/ecucCustomEditorProvider.ts:198` — `panels` | open, hidden, disposed, per document | `ecucCustomEditorProvider.ts` | follow-up |
 | Diff panel session | `src/host/diffPanel.ts:473` — `DiffPanel`; save verdict is `DiffSaveOutcome` at `src/host/diffPanel.ts:239` | idle, loading, ready, saving, closed; per side `saved` / `clean` / `missing` / `refused` | `host/diffPanel.ts` | follow-up |
-| Copied-row dirty marker | `src/core/copy/copyDirty.ts` — `CopyDirtyStore`, bound in `src/host/copyDirty.ts:12` | clean, copied-dirty, saved | `core/copy/copyDirty.ts` (already pure and testable) | follow-up |
+| Copied-row dirty marker | `src/core/copy/copyDirty.ts:130` — `CopyDirtyStore`, bound in `src/host/copyDirty.ts:12` | clean, copied-dirty, saved | `core/copy/copyDirty.ts` (already pure and testable) | follow-up |
 | Edit request → applied or refused | `src/host/ecucEdit.ts:47` — `EditPlan`, `ApplyResult` | planned, applied, refused | `core` edit planner; refusal is already a return value | follow-up |
 
 ## Details field machine

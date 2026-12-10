@@ -21,9 +21,17 @@ export interface Machine<S extends string, E extends string> {
 	readonly transitions: Readonly<Record<S, Readonly<Partial<Record<E, S>>>>>;
 }
 
-export type Transition<S extends string> =
+export type Transition<S extends string, E extends string = string> =
 	| { readonly ok: true; readonly state: S }
-	| { readonly ok: false; readonly from: S; readonly event: string };
+	| { readonly ok: false; readonly from: S; readonly event: E };
+
+/**
+ * Compile-time exhaustiveness guard: a `switch` or `if` chain that leaves a
+ * member of a union unhandled cannot pass this call without a type error.
+ */
+export function assertNever(value: never): never {
+	throw new Error('Unhandled union member: ' + JSON.stringify(value));
+}
 
 /**
  * The state `machine` moves to from `state` on `event`, or a refusal naming the
@@ -33,7 +41,7 @@ export function dispatch<S extends string, E extends string>(
 	machine: Machine<S, E>,
 	state: S,
 	event: E
-): Transition<S> {
+): Transition<S, E> {
 	const row: Readonly<Partial<Record<E, S>>> | undefined = machine.transitions[state];
 	const next: S | undefined = row === undefined ? undefined : row[event];
 	if (next === undefined) {

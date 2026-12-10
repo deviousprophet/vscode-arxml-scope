@@ -48,7 +48,6 @@ function host(overrides: Record<string, unknown> = {}): any {
     focusRow: () => true,
     updateInspector: () => undefined,
     commitEdit: () => undefined,
-    focusAdjacentParameter: () => undefined,
     ...overrides,
   };
 }
