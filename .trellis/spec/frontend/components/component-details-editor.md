@@ -39,7 +39,6 @@ interface DetailsEditorHost {
     /** Route a live Details value into the page's shared draft. */
     previewEdit?(message: { type: 'edit'; nodeId: string; value: string; field?: string }): void;
     commitEdit(message: { type: 'edit'; nodeId: string; value: string; field?: string }): void;
-    focusAdjacentParameter(fromId: string, direction: string): string | undefined;
 }
 export function setDetailsEditorHost(host: DetailsEditorHost): void;
 export function resetDetailsEditorState(): void;
@@ -75,18 +74,55 @@ export function handleDetailsEditorMessage(message: EditorProviderToWebview): vo
 
 ## Validation & Error Matrix
 
+Each field's lifecycle is an explicit machine in `detailsEditor.ts` (`detailsFieldMachine`), read
+through `core/stateMachine.dispatch`:
+
+```
+clean ──edit──▶ draft
+  ▲               │
+  └───discard─────┘
+
+clean or draft ──refuse──▶ refused ──edit──▶ draft
+```
+
+There is no `pending` state: this panel never owns an in-flight write. Edits reach the shared draft
+through `host.previewEdit` and the editor page commits them on `Ctrl+S`. `host.commitEdit` stays on
+the interface for callers that need it but is not used here.
+
+`Ctrl+S` therefore already saves from a focused Details field, and no commit path is missing. The
+binding lives on `document` in the capture phase (`editorMonaco.ts`, `handleSaveShortcut`), so it
+runs before this component's own `input` keydown listener can see the chord; it flushes the shared
+draft and posts the save. Do not add a second save route here — that would give the page two writers
+for one draft. The Details editor is mounted only by the editor page; the diff page has no Details
+panel, so its `saveTargetSide` fallback is not a gap in this gesture.
+
+The state is published on the field's `.inspector-row` as `data-field-state` (the state name
+verbatim), so a test or an agent can read it instead of inferring it from the error span or the
+input value. `renderDetailsFieldState` is the single writer of that attribute, `aria-invalid` and
+the inline error text.
+
 | Condition | Behaviour |
 |---|---|
 | Invalid character typed | `beforeinput` is prevented |
-| Host refuses | Input keeps text and focus, error shown inline |
+| Host refuses | Input keeps text and focus, error shown inline; state is `refused` |
 | Tab with no sibling | Focus leaves the panel; nothing is committed |
-| Re-scan while pending | The rebuilt control is seeded from the shared draft and keeps focus/caret |
+| Re-scan while a draft is open | The rebuilt control is seeded from the shared draft and keeps focus/caret |
 | Offscreen selected row | Field builders read the row data, never a rendered row |
 
 ## Tests Required
 
 `src/test/webview/components/detailsEditor.test.ts`: guards, CSS ownership, callback-only host
 access, key model and no `vscode`/`rowById` reads.
+
+`src/test/webview/detailsFieldState.test.ts`: `data-field-state` through real typing, host verdicts,
+re-scan survival and container drafts.
+
+`src/test/webview/detailsSaveGesture.test.ts`: the real field input must let a document-capture
+`Ctrl+S` through, and must not claim the chord itself when no page listener is present.
+
+`src/test/webview/detailsSaveWiring.test.ts`: the editor page binds `Ctrl+S` on `document` in the
+capture phase and reaches `requestSave` without a focus guard; the Details editor is mounted by the
+editor page only.
 
 ## Anti-patterns
 

@@ -1,0 +1,67 @@
+# Implicit state machines
+
+Every lifecycle this audit found, where the state actually lives, and who
+should own it. The point of this file is to stop the answer to "where is that
+state machine?" from being a verbal one.
+
+This is a survey, not a proof of completeness: a lifecycle is listed when reading the code found it
+spread over separable flags. If you add state to a surface that is not listed here, add the row.
+
+The only transition primitive is `src/core/stateMachine.ts`: a pure table plus
+`dispatch(table, state, event)`, which is total — an edge the table does not
+declare returns `{ ok: false, from, event }` instead of throwing. It has no
+imports, so both the host and the webview may use it.
+
+Status is `migrated` when the states, the events and the transitions are declared
+in one table that the effects are driven from, `follow-up` when the state is
+still spread across variables, DOM attributes or if-chains, and `removed` when
+this file's own audit found the lifecycle had no producer and it was deleted
+rather than modelled.
+
+| Machine | Evidence | States | Owner that should hold it | Status |
+| --- | --- | --- | --- | --- |
+| Details field lifecycle | `src/webview/components/detailsEditor/detailsEditor.ts` — `detailsFieldMachine` | `clean`, `draft`, `refused` | `detailsEditor.ts`, table read through `core/stateMachine.dispatch` | migrated |
+| Details post-save intents (move to the next parameter, focus a field, flash the row) | `src/webview/components/detailsEditor/detailsEditor.ts` — was `pendingMove` / `pendingFieldFocus` / `flashId` | none of their own: three nullable slots whose nine assignment sites all wrote `null` | deleted; the consumer chain was a no-op, and `focusAdjacentParameter` went with it | removed |
+| Sidebar chrome | `src/webview/components/sidebar/sidebar.ts:49` — `SidebarUiState` | `tab`, section, `visible`, widths, pane sizes | `sidebar.ts` (persisted through `vscode.setState`; the persistence shape must not change) | follow-up |
+| Search bar | `src/webview/render/searchState.ts:13` — `SearchBarState` | query, matches, index, mode | `render/searchState.ts` | follow-up |
+| Editor find widget | `src/webview/monaco/findBridge.ts:23` — `FindControllerState` | open, query, matches, current | `monaco/findBridge.ts` | follow-up |
+| Diff find | `src/webview/diffMonaco.ts:86` — `DiffFindState` | snapshot returned by the controller's `getState()` | `diffMonaco.ts` | follow-up |
+| Conditions panel row editor | `src/webview/components/sidebar/conditionsPanel/conditionsPanel.ts:88` — `editingConditionRow` plus the row's `data-editing` attribute | idle, editing an existing row, editing a new row, refused | `conditionsPanel.ts` | follow-up |
+| Row context menu | `src/webview/components/contextMenu/contextMenu.ts:32` — `rowMenu` plus `menuNodeId` at `:34` | closed, open for a row; dismissal differs by whether focus returns | `components/contextMenu/contextMenu.ts` | follow-up |
+| Engine process health | `src/host/engine/engineHealth.ts:8` — `EngineProcessState`, `EngineStateChange` | `starting`, `running`, `restarting`, `failed`, `disposed` | `host/engine/engineSupervisor.ts:132` (the field) and `:803` (`setState`) | follow-up |
+| Host panel registry | `src/host/ecucCustomEditorProvider.ts:198` — `panels` | open, hidden, disposed, per document | `ecucCustomEditorProvider.ts` | follow-up |
+| Diff panel session | `src/host/diffPanel.ts:473` — `DiffPanel`; save verdict is `DiffSaveOutcome` at `src/host/diffPanel.ts:239` | idle, loading, ready, saving, closed; per side `saved` / `clean` / `missing` / `refused` | `host/diffPanel.ts` | follow-up |
+| Copied-row dirty marker | `src/core/copy/copyDirty.ts:130` — `CopyDirtyStore`, bound in `src/host/copyDirty.ts:12` | clean, copied-dirty, saved | `core/copy/copyDirty.ts` (already pure and testable) | follow-up |
+| Edit request → applied or refused | `src/host/ecucEdit.ts:47` — `EditPlan`, `ApplyResult` | planned, applied, refused | `core` edit planner; refusal is already a return value | follow-up |
+
+## Details field machine
+
+```
+clean ──edit──▶ draft
+  ▲               │
+  └───discard─────┘
+
+clean or draft ──refuse──▶ refused ──edit──▶ draft
+```
+
+| From | `edit` | `discard` | `refuse` |
+| --- | --- | --- | --- |
+| `clean` | `draft` | `clean` | `refused` |
+| `draft` | `draft` | `clean` | `refused` |
+| `refused` | `draft` | `clean` | `refused` |
+
+Notes on the edges the diagram does not draw:
+
+- `refuse` is legal from `clean` because the host can refuse a value it re-scanned
+  in, before the user typed anything.
+- `discard` also covers "the text is back at the host-accepted value", which is
+  how a control returns to `clean` without a key press.
+
+There is no `pending` state. The panel has no save command of its own — Ctrl+S
+belongs to the editor page, and `host.commitEdit` is deliberately never called
+from the details module (it exists so the tests can prove Enter does not commit).
+A state nothing can enter is not modelled.
+
+`data-field-state` on the field row is the machine state, written verbatim, so a
+test or a screen reader can read the state instead of inferring it from the error
+span and the input value.

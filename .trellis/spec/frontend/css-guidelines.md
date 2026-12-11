@@ -78,6 +78,9 @@ Rules:
   `[data-word-side="left|right"]`, `[data-level]`, `[aria-expanded]`,
   `[aria-invalid="true"]`. Do not add a class whose only purpose is to mirror state the DOM already
   carries.
+- **`[data-field-state]` is the Details field's machine state,** one of `clean`, `draft`, `refused`.
+  It is the read hook for tests and agents; no CSS depends on it and none should, because the visual
+  treatment of a refusal already rides on `[aria-invalid="true"]` and the inline error text.
 - **Classes name structure.** `.row`, `.label`, `.value`, `.value-text`, `.row-meta`, `.twisty`,
   `.guide`, `.condition`, `.annotation`, `.comment`, `.virtual-scroll-vscroll`, `.virtual-scroll-content`,
   `.virtual-scroll-pane`, `.document-tree-window`, `.monaco-diff-editor`, `.gutter`, `.gutterItem`,

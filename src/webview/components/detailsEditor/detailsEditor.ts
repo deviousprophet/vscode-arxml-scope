@@ -10,6 +10,7 @@ import './detailsEditor.css';
 import { inspectorElement } from '../../render/dom';
 import type { EditorProviderToWebview } from '../../../webviewProtocol';
 import type { DefinitionInfo } from '../../../core/index/indexModel';
+import { assertNever, dispatch, type Machine } from '../../../core/stateMachine';
 import { getSidebarState, showSidebarSection, showSidebarTab } from '../sidebar/sidebar';
 
 /**
@@ -46,8 +47,14 @@ interface DetailsEditorHost {
 	updateInspector(): void;
 	/** Route a live Details value into the shared local draft. */
 	previewEdit?(message: { type: 'edit'; nodeId: string; value: string; field?: string }): void;
+	/**
+	 * Deliberately never called from this module. Details edits reach the document
+	 * through `previewEdit` into the page's shared draft, and the editor page writes
+	 * it on Ctrl+S (editor-lifecycle.md rule 7); Enter must not commit. This member is
+	 * the seam the webview tests spy on to prove that, so removing it as "unused"
+	 * deletes the guard rather than the dead code.
+	 */
 	commitEdit(message: { type: 'edit'; nodeId: string; value: string; field?: string }): void;
-	focusAdjacentParameter(fromId: string, direction: string): string | undefined;
 }
 
 interface DetailsEdit {
@@ -55,27 +62,61 @@ interface DetailsEdit {
 	field: string;
 	input: HTMLInputElement | HTMLSelectElement;
 	error: HTMLSpanElement;
-	pending: boolean;
+	/** The field row the state attribute is published on. */
+	row: HTMLElement;
+	lifecycle: DetailsFieldLifecycle;
 	type?: string;
 	/** The host-accepted value, restored by Escape. */
 	original: string;
 }
 
+/**
+ * The host lifecycle of one field.
+ *
+ * The state is the single source of truth for "does this value differ from the
+ * host's" and "was the last write refused"; the refusal reason rides with the
+ * state that owns it, so a reason cannot exist without `refused`. The inline
+ * error text and the row's `data-field-state` attribute are both rendered from it.
+ */
+type DetailsFieldLifecycle =
+	| { readonly state: DetailsFieldCleanState }
+	| { readonly state: 'refused'; readonly reason: string };
+
+type DetailsFieldCleanState = 'clean' | 'draft';
+
+type DetailsFieldState = DetailsFieldLifecycle['state'];
+
+type DetailsFieldEvent = 'edit' | 'refuse' | 'discard';
+
+/**
+ * clean ──edit──▶ draft
+ *   ▲                │
+ *   └────discard─────┘
+ *
+ * `discard` also covers "the text is back at the host value", and `refuse` is
+ * legal from either state: the host can refuse a value it re-scanned in before
+ * the user typed anything.
+ *
+ * There is deliberately no `pending`. Details edits reach the document through
+ * `host.previewEdit` into the shared draft and are written by the editor page's
+ * Ctrl+S; this panel never owns an in-flight write. The old `DetailsEdit.pending`
+ * flag had no producer that set it true, so a `pending` state would be a state
+ * the app can never enter.
+ */
+const detailsFieldMachine: Machine<DetailsFieldState, DetailsFieldEvent> = {
+	initial: 'clean',
+	states: ['clean', 'draft', 'refused'],
+	transitions: {
+		clean: { edit: 'draft', refuse: 'refused', discard: 'clean' },
+		draft: { edit: 'draft', refuse: 'refused', discard: 'clean' },
+		refused: { edit: 'draft', refuse: 'refused', discard: 'clean' },
+	},
+};
+
 /** A local draft the shared editor model already holds for a container row. */
 interface DetailsContainerDraft {
 	shortName?: string;
 	definitionRef?: string;
-}
-
-interface PendingMove {
-	dir: 'prev' | 'next';
-	from: string;
-}
-
-interface PendingFieldFocus {
-	rowId: string;
-	field: string;
-	dir: 'prev' | 'next';
 }
 
 /** The fields the container edit target reads. */
@@ -97,9 +138,6 @@ interface DetailsKeyEvent {
 type DetailsNotice = Extract<EditorProviderToWebview, { type: 'notice' }>;
 
 let detailsEdits: Record<string, DetailsEdit> = {};
-let pendingMove: PendingMove | null = null;
-let pendingFieldFocus: PendingFieldFocus | null = null;
-let flashId: string | null = null;
 let detailsEditorHost: DetailsEditorHost = {
 	getRow: function () { return undefined; },
 	getSelectedId: function () { return undefined; },
@@ -114,8 +152,7 @@ let detailsEditorHost: DetailsEditorHost = {
 	focusRow: function () { return false; },
 	updateInspector: function () {},
 	previewEdit: function () {},
-	commitEdit: function () {},
-	focusAdjacentParameter: function () { return undefined; }
+	commitEdit: function () {}
 };
 
 export function setDetailsEditorHost(host: DetailsEditorHost): void {
@@ -174,6 +211,60 @@ function setDetailsError(edit: DetailsEdit | null, reason: string): void {
 	edit.error.textContent = '/* ' + reason + ' */';
 }
 
+/**
+ * Take one event through the table, then re-render everything the state owns.
+ * An event the table does not accept leaves the field exactly where it is; the
+ * caller keeps its own effects (preview, focus) either way.
+ */
+function applyTransition(edit: DetailsEdit, event: DetailsFieldEvent, reason?: string): void {
+	const next = dispatch(detailsFieldMachine, edit.lifecycle.state, event);
+	if (!next.ok) {
+		return;
+	}
+	// Only `refused` carries a reason, and only the host can supply one.
+	if (next.state === 'refused') {
+		if (reason === undefined) {
+			return;
+		}
+		edit.lifecycle = { state: 'refused', reason: reason };
+	} else {
+		edit.lifecycle = { state: next.state };
+	}
+	renderDetailsFieldState(edit);
+}
+
+/** The host refused the displayed value; the reason now rides with the state. */
+function refuseDetailsField(edit: DetailsEdit, reason: string): void {
+	applyTransition(edit, 'refuse', reason);
+}
+
+/** The event the control's text implies: back at the host value, or away from it. */
+function detailsTextEvent(edit: DetailsEdit, value: string): DetailsFieldEvent {
+	return value === edit.original ? 'discard' : 'edit';
+}
+
+/**
+ * Publish the state on the field row and redraw the signals it owns. The inline
+ * reason, the `aria-invalid` flag and `data-field-state` all come from here, so
+ * they cannot drift apart.
+ */
+function renderDetailsFieldState(edit: DetailsEdit): void {
+	const lifecycle = edit.lifecycle;
+	edit.row.setAttribute('data-field-state', lifecycle.state);
+	switch (lifecycle.state) {
+		case 'refused':
+			setDetailsError(edit, lifecycle.reason);
+			break;
+		case 'clean':
+		case 'draft':
+			clearDetailsError(edit);
+			break;
+		default:
+			// A new state must decide what it renders before this compiles.
+			assertNever(lifecycle);
+	}
+}
+
 function detailsSelectionChanged(rowId: string | undefined): void {
 	for (const field of Object.keys(detailsEdits)) {
 		if (detailsEdits[field].rowId !== rowId) {
@@ -206,34 +297,21 @@ function detailsErrorSpan(): HTMLSpanElement {
 	return error;
 }
 
-/** The two container fields in Tab order. */
-const detailsFieldOrder = ['shortName', 'definitionRef'];
-
-/** The container field a Tab moves to, or undefined at either end of the pair. */
-function detailsFieldSibling(field: string, dir: string): string | undefined {
-	const at = detailsFieldOrder.indexOf(field);
-	if (at < 0) {
-		return undefined;
-	}
-	return dir === 'prev' ? detailsFieldOrder[at - 1] : detailsFieldOrder[at + 1];
-}
-
 function detailsRegisterKeydown(input: HTMLInputElement | HTMLSelectElement, edit: DetailsEdit): void {
 	input.addEventListener('keydown', function (event) {
 		detailsKeydown(edit, event);
 	});
 	input.addEventListener('input', function () {
-		clearDetailsError(edit);
 		detailsPreview(edit);
 	});
 	input.addEventListener('change', function () {
-		clearDetailsError(edit);
 		detailsPreview(edit);
 	});
 }
 
 /** Feed the live Details value into the shared draft without committing a host write. */
 function detailsPreview(edit: DetailsEdit): void {
+	applyTransition(edit, detailsTextEvent(edit, edit.input.value));
 	detailsEditorHost.previewEdit?.({
 		type: 'edit',
 		nodeId: edit.rowId,
@@ -262,18 +340,17 @@ function detailsCancelKey(edit: DetailsEdit, event: DetailsKeyEvent): void {
 /** A page reload starts from a clean draft state. */
 export function resetDetailsEditorState(): void {
 	detailsEdits = {};
-	pendingMove = null;
-	pendingFieldFocus = null;
-	flashId = null;
 }
 
 /**
  * Stores one field's draft bindings and wires the shared key handling.
  *
- * The text itself is seeded by the caller from the shared draft; only the
- * host-accepted `original` and a refusal that is still open survive a rebuild.
+ * The text itself is seeded by the caller from the shared draft; the state is
+ * rebuilt from the host value, the displayed text and a refusal that is still
+ * open.
  */
 function detailsDraft(
+	rowElement: HTMLElement,
 	row: { id: string },
 	field: string,
 	input: HTMLInputElement | HTMLSelectElement,
@@ -287,23 +364,33 @@ function detailsDraft(
 		field: field,
 		input: input,
 		error: error,
-		pending: previous?.pending ?? false,
+		row: rowElement,
+		lifecycle: restoredDetailsLifecycle(previous, input.value, original),
 		...(type === undefined ? {} : { type }),
 		original: original
 	};
 	detailsEdits[field] = edit;
-	restoreDetailsError(edit, previous);
+	renderDetailsFieldState(edit);
 	detailsRegisterKeydown(input, edit);
 	return edit;
 }
 
-/** Carries a refusal that survived the re-scan onto the new control. */
-function restoreDetailsError(edit: DetailsEdit, previous: DetailsEdit | null): void {
-	if (previous === null || !previous.error || !previous.error.textContent) {
-		return;
+/**
+ * The state a rebuilt control starts in.
+ *
+ * A refusal that survived the re-scan is still the host's verdict on the draft, so
+ * it comes back with its reason; otherwise the displayed text decides between a
+ * clean field and an open draft.
+ */
+function restoredDetailsLifecycle(
+	previous: DetailsEdit | null,
+	value: string,
+	original: string
+): DetailsFieldLifecycle {
+	if (previous !== null && previous.lifecycle.state === 'refused') {
+		return { state: 'refused', reason: previous.lifecycle.reason };
 	}
-	edit.error.textContent = previous.error.textContent;
-	edit.input.setAttribute('aria-invalid', 'true');
+	return { state: value === original ? 'clean' : 'draft' };
 }
 
 /** The details value control for one parameter row (input or select). */
@@ -323,7 +410,7 @@ export function detailsValueInput(row: any, data: any, draft?: string): HTMLDivE
 	const error = detailsErrorSpan();
 	rowElement.appendChild(input);
 	rowElement.appendChild(error);
-	detailsDraft(row, 'value', input, error, original, type);
+	detailsDraft(rowElement, row, 'value', input, error, original, type);
 	input.addEventListener('beforeinput', function (event) {
 		// The project's DOM lib types `beforeinput` as a plain Event; the browser
 		// passes an InputEvent whose `data` is the inserted text.
@@ -516,7 +603,7 @@ function detailsFieldInput(
 	const error = detailsErrorSpan();
 	rowElement.appendChild(input);
 	rowElement.appendChild(error);
-	detailsDraft(row, field, input, error, value);
+	detailsDraft(rowElement, row, field, input, error, value);
 	return rowElement;
 }
 
@@ -588,9 +675,13 @@ export function syncDetailsField(nodeId: string, field: string, value: string, e
 	if (edit === undefined) {
 		return;
 	}
-	// The error follows the draft, so correcting the text clears it even when the
-	// displayed characters did not change (a refusal, a re-scan, a redundant edit).
-	syncDetailsError(edit, error);
+	// The verdict follows the draft, so correcting the text clears the refusal even
+	// when the displayed characters did not change (a re-scan, a redundant edit).
+	if (error !== undefined && error !== '') {
+		refuseDetailsField(edit, error);
+	} else {
+		applyTransition(edit, detailsTextEvent(edit, value));
+	}
 	// A Boolean select has no option for an invalid draft; keep its last real
 	// option and let the inline error carry the invalid text. An enum select keeps
 	// an unknown value visible as its own option.
@@ -628,14 +719,6 @@ function selectRejectsValue(input: HTMLInputElement | HTMLSelectElement, value: 
 		return false;
 	}
 	return !selectHasOption(input, value);
-}
-
-function syncDetailsError(edit: DetailsEdit, error?: string): void {
-	if (error !== undefined && error !== '') {
-		setDetailsError(edit, error);
-	} else {
-		clearDetailsError(edit);
-	}
 }
 
 function selectHasOption(select: HTMLSelectElement, value: string): boolean {
@@ -742,104 +825,24 @@ function detailsSelectUnselectedRow(rowId: string): void {
 
 function cancelDetailsEdit(field: string): void {
 	const edit = detailsEdits[field];
-	if (!edit || edit.pending) {
+	if (!edit) {
 		return;
 	}
 	edit.input.value = edit.original;
-	clearDetailsError(edit);
 	detailsPreview(edit);
 	edit.input.focus();
 }
 
-function flashRow(nodeId: string | undefined): void {
-	const item = nodeId === undefined ? undefined : detailsEditorHost.renderedItem(nodeId);
-	if (!item) {
-		return;
-	}
-	item.classList.add('flash');
-	setTimeout(() => item.classList.remove('flash'), 1000);
-}
-
-function beginAdjacentDetailsEdit(move: PendingMove): void {
-	const id = detailsEditorHost.focusAdjacentParameter(move.from, move.dir);
-	if (id) {
-		beginDetailsEdit(id);
-	}
-}
-
-function beginFieldDetailsEdit(focus: PendingFieldFocus): void {
-	const next = detailsFieldSibling(focus.field, focus.dir);
-	if (!next) {
-		return;
-	}
-	const row = detailsFocusRow(focus.rowId);
-	if (!detailsContainerHasField(row, next)) {
-		return;
-	}
-	beginDetailsEdit(row.id, next);
-}
-
-function detailsFocusRow(fromId: string): DetailsRowFields | undefined {
-	// A committed rename renumbers the row, so the row the field was left from may be
-	// gone; the host keeps the renamed container selected under its new id.
-	const selectedId = detailsEditorHost.getSelectedId();
-	const rowId = detailsEditorHost.getRow(fromId) ? fromId : selectedId;
-	return rowId === undefined ? undefined : detailsEditorHost.getRow(rowId);
-}
-
-function detailsContainerHasField(row: DetailsRowFields | undefined, field: string): row is DetailsRowFields {
-	if (!row || row.kind !== 'container') {
-		return false;
-	}
-	return field === 'shortName' ? !!row.shortName : !!row.definitionRef;
-}
-
 /**
- * The page's protocol handler for the Details editor. A re-scan clears every
- * draft (the row may have moved or been removed); a pending move/focus runs
- * after the new row store has painted.
+ * The page's protocol handler for the Details editor. A re-scan rebuilds every
+ * draft from the shared one, and an open refusal is carried onto the new control.
  */
 export function handleDetailsEditorMessage(message: EditorProviderToWebview): void {
 	if (!message) {
 		return;
 	}
-	if (message.type === 'document') {
-		applyDetailsDocumentMessage();
-	} else if (message.type === 'notice') {
+	if (message.type === 'notice') {
 		applyDetailsNotice(message);
-	}
-}
-
-interface PendingDetailsRun {
-	flash: string | null;
-	move: PendingMove | null;
-	focus: PendingFieldFocus | null;
-}
-
-function takePendingDetailsRun(): PendingDetailsRun {
-	const flash = flashId;
-	const move = pendingMove;
-	const focus = pendingFieldFocus;
-	flashId = null;
-	pendingMove = null;
-	pendingFieldFocus = null;
-	return { flash: flash, move: move, focus: focus };
-}
-
-function applyDetailsDocumentMessage(): void {
-	const pending = takePendingDetailsRun();
-	const flash = pending.flash;
-	if (flash) {
-		// A renamed container has a new id, so the row to flash follows the selection.
-		setTimeout(() => flashRow(detailsEditorHost.getRow(flash) ? flash : detailsEditorHost.getSelectedId()), 0);
-	}
-	const move = pending.move;
-	if (move) {
-		setTimeout(() => beginAdjacentDetailsEdit(move), 0);
-	}
-	const focus = pending.focus;
-	if (focus) {
-		setTimeout(() => beginFieldDetailsEdit(focus), 0);
 	}
 }
 
@@ -855,7 +858,7 @@ function applyDetailsNotice(message: DetailsNotice): void {
 }
 
 function noticeTargetEdit(): DetailsEdit | undefined {
-	return pendingDetailsEdit() ?? focusedDetailsEdit() ?? firstDetailsEdit();
+	return focusedDetailsEdit() ?? firstDetailsEdit();
 }
 
 function focusedDetailsEdit(): DetailsEdit | undefined {
@@ -866,23 +869,10 @@ function firstDetailsEdit(): DetailsEdit | undefined {
 	return Object.values(detailsEdits)[0];
 }
 
-function pendingDetailsEdit(): DetailsEdit | undefined {
-	for (const field of Object.keys(detailsEdits)) {
-		const edit = detailsEdits[field];
-		if (edit && edit.pending) {
-			return edit;
-		}
-	}
-	return undefined;
-}
-
+/** The host refused the field's draft: the state carries the reason and the focus. */
 function rejectDetailsEdit(edit: DetailsEdit, messageText: string): void {
-	edit.pending = false;
-	pendingMove = null;
-	pendingFieldFocus = null;
-	flashId = null;
 	const reason = typeof messageText === 'string' && messageText !== '' ? messageText : 'The value was refused.';
-	setDetailsError(edit, reason);
+	refuseDetailsField(edit, reason);
 	edit.input.focus();
 }
 
