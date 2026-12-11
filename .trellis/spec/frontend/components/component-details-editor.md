@@ -114,6 +114,16 @@ the inline error text.
 `src/test/webview/components/detailsEditor.test.ts`: guards, CSS ownership, callback-only host
 access, key model and no `vscode`/`rowById` reads.
 
+`src/test/webview/detailsFieldState.test.ts`: `data-field-state` through real typing, host verdicts,
+re-scan survival and container drafts.
+
+`src/test/webview/detailsSaveGesture.test.ts`: the real field input must let a document-capture
+`Ctrl+S` through, and must not claim the chord itself when no page listener is present.
+
+`src/test/webview/detailsSaveWiring.test.ts`: the editor page binds `Ctrl+S` on `document` in the
+capture phase and reaches `requestSave` without a focus guard; the Details editor is mounted by the
+editor page only.
+
 ## Anti-patterns
 
 - Calling `vscode.postMessage` or mutating the row model in the component.
