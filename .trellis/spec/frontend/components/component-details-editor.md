@@ -89,6 +89,13 @@ There is no `pending` state: this panel never owns an in-flight write. Edits rea
 through `host.previewEdit` and the editor page commits them on `Ctrl+S`. `host.commitEdit` stays on
 the interface for callers that need it but is not used here.
 
+`Ctrl+S` therefore already saves from a focused Details field, and no commit path is missing. The
+binding lives on `document` in the capture phase (`editorMonaco.ts`, `handleSaveShortcut`), so it
+runs before this component's own `input` keydown listener can see the chord; it flushes the shared
+draft and posts the save. Do not add a second save route here — that would give the page two writers
+for one draft. The Details editor is mounted only by the editor page; the diff page has no Details
+panel, so its `saveTargetSide` fallback is not a gap in this gesture.
+
 The state is published on the field's `.inspector-row` as `data-field-state` (the state name
 verbatim), so a test or an agent can read it instead of inferring it from the error span or the
 input value. `renderDetailsFieldState` is the single writer of that attribute, `aria-invalid` and
