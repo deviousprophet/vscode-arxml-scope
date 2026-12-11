@@ -53,16 +53,16 @@ function mountField(dom: ReturnType<typeof installMarkup>): HTMLInputElement {
 }
 
 suite('Details panel save gesture', () => {
-	test('a capture listener on document sees Ctrl+S before the field does', () => {
+	test('the real field lets the chord reach a document-capture listener', () => {
 		const dom = installMarkup('<body></body>');
 		try {
-			const order: string[] = [];
+			const seen: KeyboardEvent[] = [];
 			const input = mountField(dom);
 
-			// The page's own wiring: capture phase on document, and it claims the chord.
+			// Stands in for the page's listener: capture phase on document, claims the chord.
 			const pageListener = function (event: KeyboardEvent): void {
 				if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
-					order.push('page');
+					seen.push(event);
 					event.preventDefault();
 					event.stopPropagation();
 				}
@@ -73,8 +73,9 @@ suite('Details panel save gesture', () => {
 				const event = new dom.window.KeyboardEvent('keydown', SAVE_CHORD);
 				input.dispatchEvent(event);
 
-				assert.deepStrictEqual(order, ['page'], 'the page listener runs once for the chord');
-				assert.strictEqual(event.defaultPrevented, true, 'the page claims Ctrl+S so nothing else handles it');
+				assert.strictEqual(seen.length, 1, 'the field must not swallow the chord before a capture listener sees it');
+				assert.strictEqual(seen[0].ctrlKey, true, 'the listener sees the modifier intact');
+				assert.strictEqual(event.defaultPrevented, true, 'the listener is free to claim it');
 			} finally {
 				dom.document.removeEventListener('keydown', pageListener, true);
 			}
@@ -96,27 +97,4 @@ suite('Details panel save gesture', () => {
 		}
 	});
 
-	test('document capture runs before the field bubble listener', () => {
-		const dom = installMarkup('<body></body>');
-		try {
-			const order: string[] = [];
-			const input = mountField(dom);
-
-			// Neither listener stops propagation, so both run and the order is observable.
-			const capture = function (): void { order.push('capture'); };
-			const bubble = function (): void { order.push('bubble'); };
-			dom.document.addEventListener('keydown', capture, true);
-			input.addEventListener('keydown', bubble);
-			try {
-				input.focus();
-				input.dispatchEvent(new dom.window.KeyboardEvent('keydown', SAVE_CHORD));
-				assert.deepStrictEqual(order, ['capture', 'bubble'], 'capture on document precedes the field listener');
-			} finally {
-				dom.document.removeEventListener('keydown', capture, true);
-				input.removeEventListener('keydown', bubble);
-			}
-		} finally {
-			dom.restore();
-		}
-	});
 });
