@@ -1,2 +1,0 @@
-{"file": ".trellis/spec/frontend/components/component-details-editor.md", "reason": "The shared-draft rule and the document-capture save binding this test pins"}
-{"file": ".trellis/spec/frontend/testing.md", "reason": "Fixture, assertion and gate conventions for webview tests"}
