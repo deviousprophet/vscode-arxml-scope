@@ -58,8 +58,9 @@ Notes on the edges the diagram does not draw:
   how a control returns to `clean` without a key press.
 
 There is no `pending` state. The panel has no save command of its own — Ctrl+S
-belongs to the editor page — and the `pending: boolean` this replaced was only
-ever assigned `false`. A state nothing can enter is not modelled.
+belongs to the editor page, and `host.commitEdit` is deliberately never called
+from the details module (it exists so the tests can prove Enter does not commit).
+A state nothing can enter is not modelled.
 
 `data-field-state` on the field row is the machine state, written verbatim, so a
 test or a screen reader can read the state instead of inferring it from the error

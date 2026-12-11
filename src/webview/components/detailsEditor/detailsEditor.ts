@@ -47,6 +47,13 @@ interface DetailsEditorHost {
 	updateInspector(): void;
 	/** Route a live Details value into the shared local draft. */
 	previewEdit?(message: { type: 'edit'; nodeId: string; value: string; field?: string }): void;
+	/**
+	 * Deliberately never called from this module. Details edits reach the document
+	 * through `previewEdit` into the page's shared draft, and the editor page writes
+	 * it on Ctrl+S (editor-lifecycle.md rule 7); Enter must not commit. This member is
+	 * the seam the webview tests spy on to prove that, so removing it as "unused"
+	 * deletes the guard rather than the dead code.
+	 */
 	commitEdit(message: { type: 'edit'; nodeId: string; value: string; field?: string }): void;
 }
 
