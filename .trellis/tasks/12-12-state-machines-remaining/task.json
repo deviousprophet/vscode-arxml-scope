@@ -1,0 +1,30 @@
+{
+  "id": "state-machines-remaining",
+  "name": "state-machines-remaining",
+  "title": "Make the remaining implicit state machines explicit",
+  "description": "Parent for migrating the 11 lifecycles that docs/agents/STATE_MACHINES.md still marks as follow-up. Split by risk class: pure logic, webview UI, cross-layer lifecycle. The fallow dead-code findings are explicitly out of scope.",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "deviousprophet",
+  "assignee": "deviousprophet",
+  "createdAt": "2026-12-12",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-12-state-machines-core",
+    "12-12-state-machines-webview",
+    "12-12-state-machines-host"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
