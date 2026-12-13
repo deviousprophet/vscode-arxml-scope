@@ -85,7 +85,20 @@ let conditionsCount: any;
 let conditionsValuesBadge: any;
 let conditionsStatus: any;
 let conditionsRows: any[] = [];
-let editingConditionRow: any = null;
+type ConditionDraft =
+	| { readonly state: 'idle' }
+	| { readonly state: 'open'; readonly row: HTMLElement; readonly kind: 'new' | 'existing' };
+
+/** The one open draft. At most one row is editable at a time. */
+let conditionDraft: ConditionDraft = { state: 'idle' };
+
+function draftRow(): HTMLElement | null {
+	return conditionDraft.state === 'idle' ? null : conditionDraft.row;
+}
+
+function isDraftRow(row: HTMLElement): boolean {
+return conditionDraft.state === 'open' && conditionDraft.row === row;
+}
 let onConditionsChange: (entries: ConditionEntry[]) => void = function () {};
 let reportConditionsError: (text: string) => void = function () {};
 
@@ -579,7 +592,7 @@ export function renderConditionEntries(entries: unknown): void {
 }
 
 function canReplaceConditionRows(): boolean {
-	return !!conditionsList && !editingConditionRow;
+	return !!conditionsList && conditionDraft.state === 'idle';
 }
 
 function appendConditionEntries(entries: unknown): void {
@@ -616,18 +629,19 @@ function focusAndSelect(input: HTMLInputElement | null): void {
 }
 
 function isEditingConditionRow(row: HTMLElement): boolean {
-	return editingConditionRow === row && row.dataset.editing === 'true';
+	return conditionDraft.state === 'open' && conditionDraft.row === row;
 }
 
 function cancelOtherConditionEdit(row: HTMLElement): void {
 	// One draft at a time: cancel the previous row before opening this one.
-	if (editingConditionRow && editingConditionRow !== row) {
-		cancelConditionEdit(editingConditionRow);
+	const open = draftRow();
+	if (open !== null && open !== row) {
+		cancelConditionEdit(open);
 	}
 }
 
 function openConditionEdit(row: HTMLElement): void {
-	editingConditionRow = row;
+	conditionDraft = { state: 'open', row, kind: row.dataset.new === 'true' ? 'new' : 'existing' };
 	row.dataset.editing = 'true';
 	renderConditionRow(row);
 	focusConditionEditor(row);
@@ -690,7 +704,7 @@ function commitConditionEdit(row: HTMLElement, name: string, value: string): voi
 	row.dataset.value = value;
 	row.dataset.new = 'false';
 	row.dataset.editing = 'false';
-	editingConditionRow = null;
+	conditionDraft = { state: 'idle' };
 	showConditionsStatus('');
 	renderConditionRow(row);
 	focusConditionEditAction(row);
@@ -731,10 +745,12 @@ function cancelConditionEdit(row: any): void {
 	if (!row) {
 		return;
 	}
-	if (editingConditionRow === row) {
-		editingConditionRow = null;
+	const wasNew =
+		conditionDraft.state === 'open' && conditionDraft.row === row && conditionDraft.kind === 'new';
+	if (isDraftRow(row)) {
+		conditionDraft = { state: 'idle' };
 	}
-	if (row.dataset.new === 'true') {
+	if (wasNew) {
 		detachConditionRow(row);
 	} else {
 		restoreConditionRow(row);
@@ -744,14 +760,14 @@ function cancelConditionEdit(row: any): void {
 }
 
 function focusExistingConditionDraft(): boolean {
-	if (!editingConditionRow) {
+	const open = draftRow();
+	if (open === null) {
 		return false;
 	}
-	if (editingConditionRow.dataset.new === 'true') {
-		focusConditionEditor(editingConditionRow);
+	if (conditionDraft.state === 'open' && conditionDraft.kind === 'new') {
+		focusConditionEditor(open);
 		return true;
 	}
-	cancelConditionEdit(editingConditionRow);
 	return false;
 }
 
@@ -782,8 +798,8 @@ function removeConditionRow(row: any): void {
 		// Scanned rows are owned by the document and have no Remove control.
 		return;
 	}
-	if (editingConditionRow === row) {
-		editingConditionRow = null;
+	if (isDraftRow(row)) {
+		conditionDraft = { state: 'idle' };
 	}
 	detachConditionRow(row);
 	showConditionsStatus('');
@@ -796,7 +812,7 @@ function clearConditionEntries(): void {
 		const list = conditionsList.querySelectorAll('.condition-row');
 		for (let at = 0; at < list.length; at++) {
 			// An open draft is not a committed value: clearing keeps its typed text.
-			if (list[at] === editingConditionRow) {
+			if (isDraftRow(list[at])) {
 				continue;
 			}
 			list[at].dataset.value = '';
@@ -916,7 +932,7 @@ function handleConditionPanelKeydown(event: KeyboardEvent): void {
 }
 
 export function mountConditionsPanel(): void {
-	editingConditionRow = null;
+	conditionDraft = { state: 'idle' };
 	conditionsRows = [];
 	conditionsPanel = document.getElementById('conditions-panel');
 	conditionsList = document.getElementById('conditions-list');
