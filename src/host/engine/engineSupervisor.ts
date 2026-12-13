@@ -53,6 +53,7 @@ import type {
 	ReplaceRequest,
 	ReplaceResult
 } from '../../core/searchModel';
+import { engineProcessMachine } from './engineHealth';
 import type {
 	EngineHealth,
 	EngineProcessState,
@@ -60,6 +61,7 @@ import type {
 	EngineStateListener
 } from './engineHealth';
 import { validateHandshake } from './engineHandshake';
+import { dispatch } from '../../core/stateMachine';
 
 const DEFAULT_MAX_RESTARTS = 5;
 const BASE_RESTART_DELAY_MS = 100;
@@ -801,6 +803,11 @@ export class EngineSupervisor implements CoreEngine {
 	}
 
 	private setState(state: EngineProcessState, error?: string): void {
+		const next = dispatch(engineProcessMachine, this.state, state);
+		if (!next.ok) {
+			// A transition the table does not declare is refused, not applied.
+			return;
+		}
 		const changed = this.state !== state || error !== undefined;
 		this.state = state;
 		if (changed) {
