@@ -14,9 +14,10 @@ imports, so both the host and the webview may use it.
 
 Status is `migrated` when the states, the events and the transitions are declared
 in one table that the effects are driven from, `follow-up` when the state is
-still spread across variables, DOM attributes or if-chains, and `removed` when
-this file's own audit found the lifecycle had no producer and it was deleted
-rather than modelled.
+still spread across variables, DOM attributes or if-chains, `explicit` when the
+lifecycle is already carried by a data structure that cannot disagree with
+itself, and `removed` when this file's own audit found the lifecycle had no
+producer and it was deleted rather than modelled.
 
 | Machine | Evidence | States | Owner that should hold it | Status |
 | --- | --- | --- | --- | --- |
@@ -31,8 +32,8 @@ rather than modelled.
 | Engine process health | `src/host/engine/engineHealth.ts:8` — `EngineProcessState`, `EngineStateChange` | `starting`, `running`, `restarting`, `failed`, `disposed` | `host/engine/engineSupervisor.ts:132` (the field) and `:803` (`setState`) | follow-up |
 | Host panel registry | `src/host/ecucCustomEditorProvider.ts:198` — `panels` | open, hidden, disposed, per document | `ecucCustomEditorProvider.ts` | follow-up |
 | Diff panel session | `src/host/diffPanel.ts:473` — `DiffPanel`; save verdict is `DiffSaveOutcome` at `src/host/diffPanel.ts:239` | idle, loading, ready, saving, closed; per side `saved` / `clean` / `missing` / `refused` | `host/diffPanel.ts` | follow-up |
-| Copied-row dirty marker | `src/core/copy/copyDirty.ts:130` — `CopyDirtyStore`, bound in `src/host/copyDirty.ts:12` | clean, copied-dirty, saved | `core/copy/copyDirty.ts` (already pure and testable) | follow-up |
-| Edit request → applied or refused | `src/host/ecucEdit.ts:47` — `EditPlan`, `ApplyResult` | planned, applied, refused | `core` edit planner; refusal is already a return value | follow-up |
+| Copied-row dirty marker | `src/core/copy/copyDirty.ts:130` — `CopyDirtyStore`, bound in `src/host/copyDirty.ts:12` | clean, copied-dirty, saved | `core/copy/copyDirty.ts` | explicit — dirty is set membership, not flags |
+| Edit request → applied or refused | `src/host/ecucEdit.ts:47` — `EditPlan`, `ApplyResult` | planned, applied, refused | `core` edit planner | explicit — already a discriminated result, not a lifecycle |
 
 ## Details field machine
 
