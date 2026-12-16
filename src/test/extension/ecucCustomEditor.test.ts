@@ -14,6 +14,8 @@ import { buildRows } from '../../core/ecuc/renderRows';
 import { scanEcucValues } from '../../core/ecuc/scanner';
 import { EcucCustomEditorProvider, type DefinitionSource } from '../../host/ecucCustomEditorProvider';
 import { EcucDocument } from '../../host/ecucDocument';
+import { EngineError } from '../../host/engine/engineClient';
+import type { CoreEngine } from '../../host/engine/coreEngine';
 import { repoRoot, sleep } from './testUtils';
 
 interface StubPanel {
@@ -108,7 +110,7 @@ interface Fixture {
 	document: EcucDocument;
 }
 
-async function openFixture(source?: DefinitionSource, base?: string): Promise<Fixture> {
+async function openFixture(source?: DefinitionSource, base?: string, engine?: CoreEngine): Promise<Fixture> {
 	// Workspace files use the VS Code watcher; files outside a workspace use the
 	// Node polling watcher. Both fixtures are removed in `suiteTeardown`.
 	const workspace = base ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.tmpdir();
@@ -117,7 +119,7 @@ async function openFixture(source?: DefinitionSource, base?: string): Promise<Fi
 	const uri = vscode.Uri.file(path.join(dir, 'numeric.arxml'));
 	fs.copyFileSync(path.join(repoRoot, 'src', 'test', 'fixtures', 'editing', 'numeric.arxml'), uri.fsPath);
 	const token = new vscode.CancellationTokenSource().token;
-	const provider = new EcucCustomEditorProvider(undefined, undefined, source);
+	const provider = new EcucCustomEditorProvider(undefined, undefined, source, engine);
 	const document = await provider.openCustomDocument(
 		uri,
 		{ backupId: undefined, untitledDocumentData: undefined },
@@ -350,5 +352,173 @@ suite('ECUC custom editor lifecycle', () => {
 
 		backup.delete();
 		restored.dispose();
+	});
+
+	test('disposing the panel during an in-flight engine open closes the produced document once', async () => {
+		let resolveOpen: ((docId: number) => void) | undefined;
+		let openCalls = 0;
+		const closed: number[] = [];
+		const rowsRead: number[] = [];
+		const engine = {
+			openDocument: () => {
+				openCalls += 1;
+				if (openCalls === 1) {
+					return new Promise<number>((resolve) => {
+						resolveOpen = resolve;
+					});
+				}
+				return Promise.resolve(10 + openCalls);
+			},
+			closeDocument: async (docId: number) => {
+				closed.push(docId);
+			},
+			documentRows: async (docId: number) => {
+				rowsRead.push(docId);
+				return [];
+			}
+		} as unknown as CoreEngine;
+		const { stub } = await openFixture(undefined, undefined, engine);
+		await waitFor('the engine open to start', () => openCalls === 1);
+		assert.ok(resolveOpen !== undefined);
+		stub.dispose();
+		resolveOpen(7);
+		await waitFor('the late open id to close', () => closed.length === 1);
+		await sleep(25);
+		assert.deepStrictEqual(closed, [7], 'the id produced after disposal is closed exactly once');
+		assert.deepStrictEqual(rowsRead, [], 'the disposed panel never reads engine rows');
+	});
+
+	test('disposing the document releases its engine document and leaves no duplicate close', async () => {
+		const closed: number[] = [];
+		const rowsRead: number[] = [];
+		let nextId = 20;
+		const engine = {
+			openDocument: async () => nextId++,
+			closeDocument: async (docId: number) => {
+				closed.push(docId);
+			},
+			documentRows: async (docId: number) => {
+				rowsRead.push(docId);
+				return [];
+			}
+		} as unknown as CoreEngine;
+		const { stub, document } = await openFixture(undefined, undefined, engine);
+		await waitFor('the engine document to open', () => rowsRead.includes(20));
+		document.dispose();
+		await waitFor('the document disposal to close its engine document', () => closed.includes(20));
+		stub.dispose();
+		await sleep(25);
+		assert.deepStrictEqual(closed, [20], 'the panel and document disposal close the id once');
+	});
+
+	test('disposing the panel releases the engine id and a reopen gets a fresh id', async () => {
+		const closed: number[] = [];
+		const rowsRead: number[] = [];
+		let nextId = 30;
+		const engine = {
+			openDocument: async () => nextId++,
+			closeDocument: async (docId: number) => {
+				closed.push(docId);
+			},
+			documentRows: async (docId: number) => {
+				rowsRead.push(docId);
+				return [];
+			}
+		} as unknown as CoreEngine;
+		const { provider, stub, document } = await openFixture(undefined, undefined, engine);
+		await waitFor('the first engine document', () => rowsRead.includes(30));
+		stub.dispose();
+		await waitFor('the panel to close its engine document', () => closed.includes(30));
+
+		const reopened = stubPanel();
+		provider.resolveCustomEditor(document, reopened.panel, new vscode.CancellationTokenSource().token);
+		await waitFor('the reopened engine document', () => rowsRead.includes(31));
+		assert.deepStrictEqual(closed, [30], 'the released id is not closed again');
+		reopened.dispose();
+		await waitFor('the reopened engine document to close', () => closed.includes(31));
+		assert.deepStrictEqual(closed, [30, 31]);
+	});
+
+	test('opening a document restarts a failed engine once and retries', async () => {
+		let state: 'failed' | 'running' = 'failed';
+		let restarts = 0;
+		const transitions: string[] = [];
+		const rowsRead: number[] = [];
+		const engine = {
+			openDocument: async () => {
+				if (state === 'failed') {
+					throw new EngineError('The Rust engine is unavailable after 5 attempts: exited', 'unavailable');
+				}
+				return 41;
+			},
+			closeDocument: async () => undefined,
+			documentRows: async (docId: number) => {
+				rowsRead.push(docId);
+				return [];
+			},
+			health: async () => ({ state }),
+			restart: async () => {
+				restarts += 1;
+				transitions.push('restarting');
+				state = 'running';
+				transitions.push('running');
+			}
+		} as unknown as CoreEngine;
+		await openFixture(undefined, undefined, engine);
+		await waitFor('the retried engine open', () => rowsRead.includes(41));
+		assert.strictEqual(restarts, 1, 'the unavailable open retries after one restart');
+		assert.deepStrictEqual(transitions, ['restarting', 'running']);
+	});
+
+	test('the panel Reload action restarts a failed engine before reopening', async () => {
+		let state: 'running' | 'failed' = 'running';
+		let nextId = 50;
+		let restarts = 0;
+		let cleared = false;
+		const events: string[] = [];
+		const rowsRead: number[] = [];
+		const engine = {
+			openDocument: async () => nextId++,
+			searchDocument: async () => {
+				throw new EngineError('engine exited (1, crash)', 'exited');
+			},
+			quarantineFor: (uri: string) => ({ uri, reason: 'engine exited (1, crash)' }),
+			clearQuarantine: () => {
+				cleared = true;
+			},
+			closeDocument: async () => undefined,
+			documentRows: async (docId: number) => {
+				rowsRead.push(docId);
+				return [];
+			},
+			health: async () => ({ state }),
+			restart: async () => {
+				restarts += 1;
+				events.push('restarting');
+				state = 'running';
+				events.push('ready');
+			}
+		} as unknown as CoreEngine;
+		const savedWarning = warningApi.showWarningMessage;
+		warningApi.showWarningMessage = (async () => {
+			state = 'failed';
+			return 'Reload';
+		}) as typeof vscode.window.showWarningMessage;
+		try {
+			const { stub } = await openFixture(undefined, undefined, engine);
+			await waitFor('the first engine document', () => rowsRead.includes(50));
+			await stub.send({
+				type: 'find',
+				requestId: 1,
+				query: 'Count',
+				options: { caseSensitive: false, wholeWord: false, regex: false }
+			});
+			await waitFor('the reloaded engine document', () => rowsRead.includes(51));
+			assert.strictEqual(cleared, true, 'the Reload action clears the quarantine');
+			assert.strictEqual(restarts, 1, 'the failed state restarts before reopening');
+			assert.deepStrictEqual(events, ['restarting', 'ready']);
+		} finally {
+			warningApi.showWarningMessage = savedWarning;
+		}
 	});
 });
