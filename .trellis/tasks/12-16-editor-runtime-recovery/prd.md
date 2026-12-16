@@ -55,15 +55,25 @@ progress"; "incremental parsing and incremental search"):
 - `12-16-incremental-parse-resync` — range reparse and `doc.change`, full path
   as the fallback (P3).
 
-Execution order across both waves (see `HANDOFF.md` for the full plan):
+Wave 3 — workspace scale (source: "the workspace of my project will be very large
+with big number of files and configs from many SW packages"; "it must be working,
+maybe it takes longer, but it should be incremental"):
+
+- `12-16-workspace-scale-index` — per-file stamps so build #2 costs the change,
+  windowed reads so host memory is bounded, persisted `FileIndex` cache so a
+  restart does not re-read the world, cancellation-as-resume, progress.
+
+Execution order across all waves (see `HANDOFF.md` for the full plan):
 
 ```
 engine-doc-lifecycle  ─┐
-find-reliability ──────┼─▶ index-validation-liveness ─▶ progressive-first-paint
+find-reliability ──────┼─▶ index-validation-liveness ─┬─▶ progressive-first-paint
+                       │                              └─▶ workspace-scale-index
 index-validation-liveness (interactive lane) ─────────▶ find-reliability re-measure
 progressive-first-paint ─────────────▶ incremental-search-freshness
 progressive-first-paint + search ────▶ incremental-parse-resync
 diff-semantic-parity (independent, can run in parallel at any point)
+workspace-scale-index (independent of waves 2, touches indexService only)
 ```
 
 Dependency notes: `find-reliability` needs `index-validation-liveness` only for
@@ -71,7 +81,10 @@ its *measurement* (the lane makes first search fast); it can land before it.
 `incremental-search-freshness` needs `find-reliability`'s settled-request
 contract and `progressive-first-paint`'s stream-complete signal.
 `incremental-parse-resync` needs both wave-2 predecessors because it changes what
-"revision" means for a row set.
+"revision" means for a row set. `workspace-scale-index` needs
+`index-validation-liveness`'s single-publish-per-build contract, nothing else;
+it is the only child that makes a many-file workspace cheap instead of merely
+less amplified.
 
 ## Scale target (decided by the reporter, 2026-12-16)
 
@@ -118,8 +131,12 @@ Index memory | `WorkspaceIndex` keeps elements/definitions per file + reverse ma
 What this changes in the plan: `12-16-index-validation-liveness` only stops the
 *amplification* (notify-per-file, validation storms, head-of-line blocking). It
 does **not** make a large workspace build incremental, and it does not bound
-host/engine memory. That is a separate deliverable — see the scale question at the
-end of `HANDOFF.md`.
+host/engine memory. That is `12-16-workspace-scale-index` — per-file stamps,
+windowed reads, and a persisted projection cache so a restart does not re-read
+the world.
+
+Product rule for that child, from the reporter: **long run time is acceptable,
+repeated work is not.** The gate is monotonic progress, not latency.
 
 ## Cross-child acceptance criteria
 
@@ -136,7 +153,11 @@ end of `HANDOFF.md`.
 5. The diff page reports *why* pairing degraded when it degrades, and the engine
    and TypeScript implementations agree on the semantic pairing for the parity
    fixtures.
-6. Gates stay green: `npm run check-types`, `npm run lint`, `npm test`,
+6. At the reporter's workspace scale, a second build after one file changed
+   reads and parses one file, and an engine restart reads no unchanged file from
+   disk; host memory during a build is bounded by the window size. Long absolute
+   run time is allowed — repeated work is not.
+7. Gates stay green: `npm run check-types`, `npm run lint`, `npm test`,
    `npm run engine:smoke`, `npm run rust:test`.
 
 ## Out of scope

@@ -43,20 +43,28 @@ interactive VS Code host. That is why
 ## Execution order
 
 ```
-1  engine-doc-lifecycle        P0  root cause + repro of "dead after close"
-2  index-validation-liveness  P0  interactive lane + publish-once (unblocks 3's number)
-3  find-reliability           P0  settle-once contract, then re-measure first query
-4  progressive-first-paint    P0  stream rows, progress message, prefix install
+1  engine-doc-lifecycle         P0  root cause + repro of "dead after close"
+2  index-validation-liveness   P0  interactive lane + publish-once (unblocks 3's number)
+8  workspace-scale-index       P0  per-file stamps, windowed reads, persisted cache
+3  find-reliability            P0  settle-once contract, then re-measure first query
+4  progressive-first-paint     P0  stream rows, progress message, prefix install
 5  incremental-search-freshness P1 revision fence + haystack + result cache
-6  incremental-parse-resync   P1  range reparse behind full-path fallback
-7  diff-semantic-parity       P1  independent; run in parallel any time
+6  incremental-parse-resync    P1  range reparse behind full-path fallback
+7  diff-semantic-parity        P1  independent; run in parallel any time
 ```
 
 Rules:
 - 1, 2 and 7 touch disjoint files and can run concurrently in separate worktrees.
+- 8 follows 2 (it needs the single-publish-per-build contract) and can run in
+  parallel with 3-7; it touches `indexService.ts` only.
 - 3 depends on 2 only for its latency number; it may land first.
 - 5 depends on 3 (settled requests) and 4 (stream-complete signal).
 - 6 depends on 4 and 5 (revision semantics for a partially built row set).
+
+Product rule for 8, from the reporter: **long run time at 100 MB files and a very
+large workspace is acceptable; doing the same work twice is not.** The gate is
+monotonic progress (build #2 costs the change, restart costs nothing), not
+latency.
 - Do not start a task before its artifacts are reviewed;
   `python ./.trellis/scripts/task.py start .trellis/tasks/<dir>` flips it to
   `in_progress` and is the only approval to edit source.
@@ -75,6 +83,7 @@ with "feels faster":
 | incremental-search-freshness | engine search time cold / repeat / after one-row edit |
 | incremental-parse-resync | single-edit cost / full-open cost ratio |
 | diff-semantic-parity | the mismatch table (pairs, onlyEngine, onlyReference, reason) |
+| workspace-scale-index | reads and engine loads per build (1 changed file of N); text reads after restart (must be 0) |
 
 ## Known open questions (decide, then write the answer into the task)
 

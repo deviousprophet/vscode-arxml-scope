@@ -25,7 +25,8 @@
     "12-16-diff-semantic-parity",
     "12-16-progressive-first-paint",
     "12-16-incremental-search-freshness",
-    "12-16-incremental-parse-resync"
+    "12-16-incremental-parse-resync",
+    "12-16-workspace-scale-index"
   ],
   "parent": null,
   "relatedFiles": [],
