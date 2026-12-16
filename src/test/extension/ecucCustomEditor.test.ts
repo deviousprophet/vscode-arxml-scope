@@ -432,6 +432,131 @@ suite('ECUC custom editor lifecycle', () => {
 		}
 	});
 
+	test('find answers are cached by revision and query until the document changes', async () => {
+		const options = { caseSensitive: false, wholeWord: false, regex: false };
+		const searches: Array<{ query: string; options: unknown }> = [];
+		let rowsRead = 0;
+		const engine = {
+			openDocument: async () => 60,
+			closeDocument: async () => undefined,
+			documentRows: async () => {
+				rowsRead += 1;
+				return [];
+			},
+			searchDocument: async (_docId: number, query: string, opts: unknown) => {
+				searches.push({ query, options: opts });
+				return {
+					matches: [{ rowId: 'row-1', field: 'value', start: 0, end: 1, replaceable: true }],
+					total: 1,
+					limited: false
+				};
+			}
+		} as unknown as CoreEngine;
+		const { stub, document } = await openFixture(undefined, undefined, engine);
+		const answer = (requestId: number) =>
+			stub.posted.find(
+				(message) =>
+					(message as { type?: string; requestId?: number }).type === 'findResult' &&
+					(message as { requestId?: number }).requestId === requestId
+			) as { result: { revision?: number; partial?: boolean; total: number } } | undefined;
+		try {
+			await waitFor('the engine rows read', () => rowsRead === 1);
+			await stub.send({ type: 'find', requestId: 1, query: 'alpha', options });
+			await waitFor('the first findResult', () => answer(1) !== undefined);
+			assert.strictEqual(answer(1)!.result.revision, document.version);
+			assert.strictEqual(answer(1)!.result.partial, undefined);
+			assert.strictEqual(searches.length, 1);
+
+			await stub.send({ type: 'find', requestId: 2, query: 'alpha', options });
+			await waitFor('the repeat findResult', () => answer(2) !== undefined);
+			assert.strictEqual(searches.length, 1, 'an identical query is served from the host cache');
+			assert.deepStrictEqual(answer(2)!.result, answer(1)!.result);
+
+			await stub.send({ type: 'find', requestId: 3, query: 'beta', options });
+			await waitFor('the changed-query findResult', () => answer(3) !== undefined);
+			assert.strictEqual(searches.length, 2, 'a different query scans the engine');
+
+			await stub.send({
+				type: 'find',
+				requestId: 4,
+				query: 'alpha',
+				options: { ...options, caseSensitive: true }
+			});
+			await waitFor('the changed-options findResult', () => answer(4) !== undefined);
+			assert.strictEqual(searches.length, 3, 'different options scan the engine');
+
+			document.applyEdits([{ start: 0, end: 0, text: ' ' }]);
+			assert.ok(document.version > answer(1)!.result.revision!, 'the edit advanced the document version');
+			await stub.send({ type: 'find', requestId: 5, query: 'alpha', options });
+			await waitFor('the post-edit findResult', () => answer(5) !== undefined);
+			assert.strictEqual(searches.length, 4, 'a document version change drops the cache');
+			assert.strictEqual(answer(5)!.result.revision, document.version);
+		} finally {
+			stub.dispose();
+		}
+	});
+
+	test('find answers while rows stream are partial and never cached as final', async () => {
+		const options = { caseSensitive: false, wholeWord: false, regex: false };
+		const searches: Array<{ query: string; options: unknown }> = [];
+		let rowsRead = 0;
+		let resolveRows: (() => void) | undefined;
+		let onChunk: ((chunk: { rows: never[]; last: boolean; total?: number }) => void) | undefined;
+		const engine = {
+			openDocument: async () => 61,
+			closeDocument: async () => undefined,
+			documentRows: (
+				_docId: number,
+				_options: unknown,
+				chunk: (value: { rows: never[]; last: boolean; total?: number }) => void
+			) => {
+				rowsRead += 1;
+				onChunk = chunk;
+				return new Promise<never[]>((resolve) => {
+					resolveRows = () => resolve([]);
+				});
+			},
+			searchDocument: async (_docId: number, query: string, opts: unknown) => {
+				searches.push({ query, options: opts });
+				return { matches: [], total: 0, limited: false };
+			}
+		} as unknown as CoreEngine;
+		const { stub, document } = await openFixture(undefined, undefined, engine);
+		const answer = (requestId: number) =>
+			stub.posted.find(
+				(message) =>
+					(message as { type?: string; requestId?: number }).type === 'findResult' &&
+					(message as { requestId?: number }).requestId === requestId
+			) as { result: { revision?: number; partial?: boolean } } | undefined;
+		try {
+			await waitFor('the row stream to start', () => rowsRead === 1);
+			await stub.send({ type: 'find', requestId: 1, query: 'alpha', options });
+			await waitFor('the streaming findResult', () => answer(1) !== undefined);
+			assert.strictEqual(answer(1)!.result.partial, true);
+			assert.strictEqual(answer(1)!.result.revision, document.version);
+
+			await stub.send({ type: 'find', requestId: 2, query: 'alpha', options });
+			await waitFor('the second streaming findResult', () => answer(2) !== undefined);
+			assert.strictEqual(searches.length, 2, 'a partial answer is not cached');
+
+			onChunk!({ rows: [], last: true, total: 0 });
+			resolveRows!();
+			await sleep(30);
+
+			await stub.send({ type: 'find', requestId: 3, query: 'alpha', options });
+			await waitFor('the settled findResult', () => answer(3) !== undefined);
+			assert.strictEqual(answer(3)!.result.partial, undefined);
+			assert.strictEqual(answer(3)!.result.revision, document.version);
+			assert.strictEqual(searches.length, 3, 'the completed stream scans once more');
+
+			await stub.send({ type: 'find', requestId: 4, query: 'alpha', options });
+			await waitFor('the cached final findResult', () => answer(4) !== undefined);
+			assert.strictEqual(searches.length, 3, 'a final answer is cached');
+		} finally {
+			stub.dispose();
+		}
+	});
+
 	test('disposing the panel during an in-flight engine open closes the produced document once', async () => {
 		let resolveOpen: ((docId: number) => void) | undefined;
 		let openCalls = 0;

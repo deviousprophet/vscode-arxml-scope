@@ -6,8 +6,14 @@ find-reliability.
 
 ## 1. Measure
 
-- [ ] Record engine `doc.search` duration on the 100 MB fixture for: cold,
+- [x] Record engine `doc.search` duration on the 100 MB fixture for: cold,
       repeat, after a one-row edit. Store the numbers here.
+      Measured with `buildEcucArxml('left', { moduleCount: 47 })` = 107,014,362 bytes (102.06 MiB),
+      query `value_13`, release engine, chunked open; one-row edit `doc.update` `<VALUE>0</VALUE>` -> `<VALUE>1</VALUE>`:
+      - pre-change matcher path (same release binary, `regex: true`, 1668 matches): cold 25.8 ms, repeat 25.9 ms, after-edit 25.0 ms.
+      - new plain haystack path (1668 matches): cold 43.3–58.2 ms, repeat 15.5–16.3 ms, after-edit 45.9–47.6 ms.
+      - pre-change debug binary before edits (absent-token query): cold 106.0 ms, repeat 107.2 ms, after-edit 167.8 ms.
+      All paths returned `total: 1668, limited: false`; host repeat cache test asserts no extra engine `searchDocument` call.
 
 ## 2. Revision on the wire
 
@@ -64,3 +70,50 @@ Files: `src/webview/editorMonaco.ts`
 
 Steps 2/5 are protocol/UX; step 3 provider cache; step 4 engine optimization.
 Each reverts alone with no persisted state.
+
+## Implementation record
+
+### Summary
+
+- Added `FindResult.revision?: number` / `partial?: boolean`; host `handleFind` stamps host `document.version` and `partial` while `rowsInFlight > 0`.
+- Added per-session revised host cache (`findCache`, key `query+options`, cap 32, cleared on version advance/release); partial results are never cached.
+- Page `FindRequestLifecycle` stores `{ matches, revision }`, drops stale answers/entries older than `currentRevision()`, refreshes revealed query to re-ask; stream completion invalidation + `refreshRevealedFind` re-asks revealed partials.
+- Rust engine document owns lazily built ASCII-lowercased per-row haystack with field spans; plain ASCII case-insensitive literal path uses it; regex/whole-word/case-sensitive/non-ASCII fall back to existing matcher; invalidated on rescan/options/apply_changes.
+- Added Rust parity/fallback/edit/cap tests, webview lifecycle tests, extension host cache/partial tests.
+
+### Files
+
+- `rust/arxml-core/src/search.rs`
+- `rust/arxml-core/src/ecuc/mod.rs`
+- `rust/arxml-engine/src/main.rs`
+- `src/core/searchModel.ts`
+- `src/host/ecucCustomEditorProvider.ts`
+- `src/webview/monaco/findRequestLifecycle.ts`
+- `src/webview/editorMonaco.ts`
+- `src/test/extension/ecucCustomEditor.test.ts`
+- `src/test/webview/findRequestLifecycle.test.ts`
+- `.trellis/tasks/12-16-incremental-search-freshness/research/report.md`
+
+### Commands and results
+
+- `npm run check-types` — exit 0
+- `npm run lint` — exit 0 (0 errors, 0 warnings)
+- `node esbuild.js` — exit 0
+- `cargo test --manifest-path rust/Cargo.toml --workspace` — exit 0 (116 + 2 + 7 + 12 passed, 0 failed)
+- `npm run engine:build` — exit 0
+- `npm run engine:smoke` — exit 0 (`searchOk:true, chunkedOk:true, diffSearchOk:true, patchOk:true`)
+- Measurement fixture: `src/test/benchmarks/ecucLargeFixture.ts` `buildEcucArxml('left', { moduleCount: 47 })` = 107,014,362 bytes (102.06 MiB), bundled with esbuild and driven through `rust/target/release/arxml-engine.exe --stdio` chunked protocol; temporary `.tmp-measure` removed.
+
+### Acceptance mapping
+
+- One host-owned revision: `FindResult.revision`/`partial` host-stamped from `document.version`; no Rust revision field; page cache entries `{matches, revision}`; stale result/cache dropped and re-asked (lifecycle test).
+- Repeat query no second scan: host cache serves identical `query+options` at same `document.version`; extension test asserts engine `searchDocument` count unchanged on repeat, increments for new query/options and after edit version change. (Host test compiled but not run locally per gate instruction.)
+- Partial stream freshness: host stamps partial while rows stream and never caches partial; page invalidation on row/completion clears cache and calls `refreshRevealedFind`; lifecycle partial test and host streaming-partial test added.
+- Semantics preserved: Rust parity tests compare plain haystack vs existing matcher including non-ASCII fallback, edits, and match cap `limited`; engine smoke search passes.
+- Measured numbers: see section 1 above.
+
+### Unresolved risks
+
+- Full host/webview `npm test` not run in this worktree by instruction; orchestrator must run it. The new extension and webview tests only compiled/typechecked here.
+- On the 102 MiB fixture, engine cold and after-edit timings are slower than the pre-change matcher path (43–58/46–48 ms vs 25–29/24–26 ms) because the mandated lazy haystack build copies/lowercases the searched fields; same-document repeat engine query is faster (15–16 vs 26–28 ms) and host repeat costs zero engine ops. If gates require no cold/after-edit regression, revisit build timing/trigger.
+- New engine haystack retains a lowercased copy of searched fields while open; dropped on changes/rescan/options.

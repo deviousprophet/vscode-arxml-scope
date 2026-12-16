@@ -29,6 +29,10 @@ export interface FindResult {
 	matches: FindMatch[];
 	total: number;
 	limited: boolean;
+	/** Host document version searched; stamped by the host, not the engine. */
+	revision?: number;
+	/** True when rows were still streaming when the host answered. */
+	partial?: boolean;
 }
 
 export interface DiffFindMatch {
