@@ -7,7 +7,18 @@
  * answers. Nothing is written to disk; the engine is rebuilt from the workspace
  * on activation.
  */
-import { createReadStream, promises as fs } from 'fs';
+import {
+	closeSync,
+	createReadStream,
+	mkdirSync,
+	openSync,
+	promises as fs,
+	renameSync,
+	writeSync
+} from 'fs';
+import { createHash } from 'crypto';
+import * as path from 'path';
+import * as readline from 'readline';
 import * as vscode from 'vscode';
 import { compileExcludes } from '../core/index/glob';
 import { RebuildGuard } from '../core/index/rebuildGuard';
@@ -27,6 +38,20 @@ import type { DefinitionSource } from './ecucCustomEditorProvider';
 const DEBOUNCE_MS = 250;
 /** How long a save may claim its index projection is unchanged; the watcher fire is ~250 ms. */
 const STABLE_SAVE_MS = 2000;
+/** Text budget for one background workspace read/load window. */
+export const WINDOW_BYTES = 32 * 1024 * 1024;
+const CACHE_VERSION = 1;
+const RESTORE_BATCH_FILES = 32;
+
+/** Cheap file identity; `hash` is reserved for explicit verification sets. */
+export interface FileStamp {
+	mtimeMs: number;
+	size: number;
+	hash?: string;
+}
+
+/** Sentinel stamp for open buffers: never matches a disk stat, never persisted. */
+const OPEN_BUFFER_STAMP: FileStamp = { mtimeMs: 0, size: -1 };
 
 /** One indexed file's metadata, mirrored from the engine's `FileIndex` answer. */
 interface IndexedFile {
@@ -35,6 +60,39 @@ interface IndexedFile {
 	references: number;
 	definitions: number;
 	packages: readonly string[];
+	/** Full projection kept for stamp reuse and the persisted cache. */
+	file: FileIndex;
+	stamp: FileStamp;
+	/** Restored from the persisted cache and not yet stamp-verified. */
+	restored: boolean;
+}
+
+export interface IndexServiceOptions {
+	/** Extension storage root; cache lives under `workspace-index/<setHash>.jsonl`. */
+	cacheDir?: string;
+	/** Override the workspace-folder-set key (tests). */
+	cacheKey?: string;
+	cacheDebounceMs?: number;
+	/** Text budget per window; defaults to `WINDOW_BYTES`. */
+	windowBytes?: number;
+}
+
+interface CachedRecord {
+	version: number;
+	uri: string;
+	stamp: FileStamp;
+	file: FileIndex;
+}
+
+function sameStamp(left: FileStamp, right: FileStamp): boolean {
+	return left.mtimeMs === right.mtimeMs && left.size === right.size;
+}
+
+function workspaceSetKey(): string {
+	const folders = (vscode.workspace.workspaceFolders ?? [])
+		.map((folder) => folder.uri.toString())
+		.sort();
+	return createHash('sha1').update(folders.join('\n')).digest('hex').slice(0, 16);
 }
 
 interface IndexSettings {
@@ -206,8 +264,22 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	private rebuildPromise?: Promise<void>;
 	private rebuildQueued = false;
 	private readonly stableUntil = new Map<string, number>();
+	private readonly cacheDir?: string;
+	private readonly cacheKey?: string;
+	private readonly cacheDebounceMs: number;
+	private readonly windowBytes: number;
+	private cacheWriteTimer?: ReturnType<typeof setTimeout>;
+	private cacheWriteDirty = false;
+	private cacheWriteQueue: Promise<void> = Promise.resolve();
+	private restoreAttempted = false;
+	private buildGeneration = 0;
+	private lastBuildIncomplete = false;
 
-	constructor(engine: WorkspaceEngine) {
+	constructor(engine: WorkspaceEngine, options: IndexServiceOptions = {}) {
+		this.cacheDir = options.cacheDir;
+		this.cacheKey = options.cacheKey;
+		this.cacheDebounceMs = options.cacheDebounceMs ?? DEBOUNCE_MS;
+		this.windowBytes = options.windowBytes ?? WINDOW_BYTES;
 		this.engineWorkspace = new EngineWorkspace(engine, (uris) => this.reloadTexts(uris));
 		this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
 		this.status.command = 'vscode-arxml-scope.cycleCrossFileRules';
@@ -345,6 +417,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		const timeoutMs = options?.timeoutMs;
 		if (timeoutMs === undefined) {
 			await idle;
+			await this.flushCache();
 			return true;
 		}
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -352,7 +425,11 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 			timer = setTimeout(() => resolve(false), timeoutMs);
 		});
 		try {
-			return await Promise.race([idle.then(() => true), timedOut]);
+			const synced = await Promise.race([idle.then(() => true), timedOut]);
+			if (synced) {
+				await this.flushCache();
+			}
+			return synced;
 		} finally {
 			if (timer !== undefined) {
 				clearTimeout(timer);
@@ -360,17 +437,22 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		}
 	}
 
-	/** Rebuilds every file. Concurrent calls share one build chain. */
+	/** Rebuilds every file. Concurrent calls supersede the active build between windows. */
 	async rebuild(): Promise<void> {
+		this.buildGeneration++;
+		this.rebuildQueued = true;
 		if (this.rebuildPromise !== undefined) {
-			this.rebuildQueued = true;
 			return this.rebuildPromise;
 		}
 		this.rebuildPromise = (async () => {
-			do {
+			let ran: number | undefined;
+			while (this.rebuildQueued || ran !== this.buildGeneration) {
 				this.rebuildQueued = false;
-				await this.runRebuild();
-			} while (this.rebuildQueued);
+				const generation = this.buildGeneration;
+				ran = generation;
+				await this.runRebuild(generation);
+			}
+			await this.flushCache();
 		})().finally(() => {
 			this.rebuildPromise = undefined;
 		});
@@ -409,8 +491,8 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		this.latestRead.set(key, readToken);
 		let completed = false;
 		try {
-			const file = await this.readIndex(uri, settings.maxBytes);
-			completed = this.applyReadResult(uri, file, readGeneration, publish, key, readToken);
+			const { file, stamp } = await this.readIndex(uri, settings.maxBytes);
+			completed = this.applyReadResult(uri, file, stamp, readGeneration, publish, key, readToken);
 		} catch (error) {
 			completed = this.applyReadFailure(uri, error, readGeneration, publish, key, readToken);
 		} finally {
@@ -424,9 +506,35 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	}
 
 	/** The open document's text, else the file read from disk. */
-	private async readIndex(uri: vscode.Uri, maxBytes: number): Promise<FileIndex> {
+	private async readIndex(
+		uri: vscode.Uri,
+		maxBytes: number
+	): Promise<{ file: FileIndex; stamp: FileStamp }> {
+		const stamp = (await this.stampFor(uri)) ?? OPEN_BUFFER_STAMP;
 		const text = await this.readText(uri, maxBytes);
-		return this.engineWorkspace.load(uri.toString(), text);
+		const file = await this.engineWorkspace.load(uri.toString(), text);
+		return { file, stamp };
+	}
+
+	/** Disk identity, or the open-buffer sentinel so a buffer is never stamp-reused. */
+	private async stampFor(uri: vscode.Uri): Promise<FileStamp | undefined> {
+		const key = uri.toString();
+		if (this.isOpenBuffer(key)) {
+			return OPEN_BUFFER_STAMP;
+		}
+		try {
+			const stat = await fs.stat(uri.fsPath);
+			return { mtimeMs: stat.mtimeMs, size: stat.size };
+		} catch {
+			return undefined;
+		}
+	}
+
+	private isOpenBuffer(key: string): boolean {
+		if (this.openDocuments.has(key)) {
+			return true;
+		}
+		return vscode.workspace.textDocuments.some((document) => document.uri.toString() === key);
 	}
 
 	/** Reads one indexed file's text; an open document wins over the saved copy. */
@@ -487,6 +595,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	private applyReadResult(
 		uri: vscode.Uri,
 		file: FileIndex,
+		stamp: FileStamp,
 		generation: number,
 		publish: boolean,
 		key: string,
@@ -496,7 +605,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 			this.deferStaleRead(uri, publish, key, readToken);
 			return false;
 		}
-		this.storeReadResult(uri, file);
+		this.storeReadResult(uri, file, stamp);
 		return true;
 	}
 
@@ -533,9 +642,9 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		}
 	}
 
-	private storeReadResult(uri: vscode.Uri, file: FileIndex): void {
+	private storeReadResult(uri: vscode.Uri, file: FileIndex, stamp: FileStamp): void {
 		this.skipped.delete(uri.toString());
-		this.recordFile(file);
+		this.recordFile(file, stamp, false);
 		this.notify();
 	}
 
@@ -556,6 +665,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 
 	private finishReindex(publish: boolean): void {
 		this.lastIndexedAt = Date.now();
+		this.scheduleCacheWrite();
 		if (publish) {
 			this.publish();
 		}
@@ -572,6 +682,14 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 			clearTimeout(timer);
 		}
 		this.pending.clear();
+		if (this.cacheWriteTimer !== undefined) {
+			clearTimeout(this.cacheWriteTimer);
+			this.cacheWriteTimer = undefined;
+		}
+		if (this.cacheWriteDirty) {
+			this.cacheWriteDirty = false;
+			this.writeCacheSync();
+		}
 		this.engineWorkspace.dispose();
 		for (const disposable of this.disposables) {
 			disposable.dispose();
@@ -579,19 +697,24 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		this.disposables.length = 0;
 	}
 
-	private async rebuildWith(settings: IndexSettings): Promise<void> {
-		const snapshot = await this.collectRebuildFiles(settings);
+	private async rebuildWith(settings: IndexSettings, generation: number): Promise<boolean> {
+		const snapshot = await this.collectRebuildFiles(settings, generation);
 		if (!indexSettings().enabled) {
 			// A disable that landed while discovery was running owns the final state.
 			await this.clearDisabledIndex();
-			return;
+			return false;
 		}
-		this.applyRebuildSnapshot(snapshot);
+		if (!snapshot.completed) {
+			return false;
+		}
+		await this.applyRebuildSnapshot(snapshot);
 		await this.drainDirtyDuringBuild(false);
 		this.lastBuildError = undefined;
+		this.scheduleCacheWrite();
+		return true;
 	}
 
-	private async runRebuild(): Promise<void> {
+	private async runRebuild(generation: number): Promise<void> {
 		const settings = indexSettings();
 		if (!settings.enabled) {
 			await this.clearDisabledIndex();
@@ -600,7 +723,19 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		const startedAt = Date.now();
 		this.beginBuilding();
 		try {
-			await this.rebuildWith(settings);
+			if (!this.restoreAttempted) {
+				this.restoreAttempted = true;
+				await this.restoreCache();
+			}
+			if (!indexSettings().enabled) {
+				await this.clearDisabledIndex();
+				return;
+			}
+			const completed = await this.rebuildWith(indexSettings(), generation);
+			this.lastBuildIncomplete = !completed || this.buildGeneration !== generation;
+			if (this.lastBuildIncomplete) {
+				this.publish();
+			}
 		} catch (error) {
 			// Discovery or an engine read failure keeps the previous index and reports
 			// the outage; the finally block clears the busy state and publishes it.
@@ -622,7 +757,21 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		this.resetIndex();
 		this.building = false;
 		this.publish();
+		await this.clearCacheFile();
 		await this.engineWorkspace.loadMany([]);
+	}
+
+	private async clearCacheFile(): Promise<void> {
+		const target = this.cachePath();
+		if (target === undefined) {
+			return;
+		}
+		if (this.cacheWriteTimer !== undefined) {
+			clearTimeout(this.cacheWriteTimer);
+			this.cacheWriteTimer = undefined;
+		}
+		this.cacheWriteDirty = false;
+		await fs.rm(target, { force: true }).catch(() => undefined);
 	}
 
 	private beginBuilding(): void {
@@ -632,56 +781,159 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	}
 
 	/** Discovers and reads every indexable file without touching the live index. */
-	private async collectRebuildFiles(settings: IndexSettings): Promise<{
-		files: FileIndex[];
+	private async collectRebuildFiles(
+		settings: IndexSettings,
+		generation: number
+	): Promise<{
+		valid: Set<string>;
 		skipped: Map<string, IndexSkipReason>;
 		excluded: number;
+		completed: boolean;
 	}> {
 		const uris = await vscode.workspace.findFiles('**/*.arxml');
 		uris.sort((left, right) => left.toString().localeCompare(right.toString()));
 		const skipped = new Map<string, IndexSkipReason>();
+		const valid = new Set<string>();
 		const exclude = compileExcludes(settings.exclude);
 		let excluded = 0;
-		const readable: vscode.Uri[] = [];
+		const pending: Array<{ uri: vscode.Uri; key: string; stamp: FileStamp }> = [];
 		for (const uri of uris) {
 			if (isExcludedUri(uri, exclude)) {
 				excluded++;
 				continue;
 			}
-			readable.push(uri);
+			const key = uri.toString();
+			valid.add(key);
+			const open = this.isOpenBuffer(key);
+			const stamp = open ? OPEN_BUFFER_STAMP : await this.stampFor(uri);
+			if (stamp === undefined) {
+				skipped.set(key, 'unreadable');
+				continue;
+			}
+			if (!open && stamp.size > settings.maxBytes) {
+				skipped.set(key, 'too-large');
+				continue;
+			}
+			const cached = this.indexedFiles.get(key);
+			if (!open && cached !== undefined && sameStamp(cached.stamp, stamp)) {
+				if (cached.restored) {
+					this.indexedFiles.set(key, { ...cached, restored: false });
+				}
+				continue;
+			}
+			pending.push({ uri, key, stamp });
 		}
-		const texts = await this.readRebuildTexts(readable, settings.maxBytes, skipped);
-		const files = await this.engineWorkspace.loadMany(texts);
-		return { files, skipped, excluded };
-	}
 
-	/** Reads the discovery hits as text; unreadable files stay skipped. */
-	private async readRebuildTexts(
-		uris: readonly vscode.Uri[],
-		maxBytes: number,
-		skipped: Map<string, IndexSkipReason>
-	): Promise<Array<{ uri: string; text: string }>> {
-		const texts: Array<{ uri: string; text: string }> = [];
-		for (const uri of uris) {
+		// Only a build with no existing workspace entries needs to reset the engine;
+		// an incremental build keeps unchanged projections and appends/overwrites.
+		let resetPending = this.indexedFiles.size === 0;
+		if (pending.length === 0 && resetPending) {
+			await this.engineWorkspace.loadMany([], true);
+			resetPending = false;
+		}
+
+		let completed = true;
+		let window: Array<{ uri: vscode.Uri; key: string; stamp: FileStamp; text: string }> = [];
+		let windowChars = 0;
+		const flushWindow = async (): Promise<boolean> => {
+			if (window.length === 0) {
+				return true;
+			}
+			if (this.buildGeneration !== generation) {
+				return false;
+			}
+			const entries = window;
+			window = [];
+			windowChars = 0;
+			let loaded: FileIndex[];
 			try {
-				texts.push({ uri: uri.toString(), text: await this.readText(uri, maxBytes) });
+				loaded = await this.engineWorkspace.loadMany(
+					entries.map((entry) => ({ uri: entry.key, text: entry.text })),
+					resetPending
+				);
+				resetPending = false;
 			} catch (error) {
-				skipped.set(uri.toString(), skipReasonOf(error));
+				for (const entry of entries) {
+					skipped.set(entry.key, skipReasonOf(error));
+				}
+				return this.buildGeneration === generation;
+			}
+			const byUri = new Map(loaded.map((file) => [file.uri, file]));
+			for (const entry of entries) {
+				const file = byUri.get(entry.key);
+				if (file === undefined) {
+					skipped.set(entry.key, 'unreadable');
+					continue;
+				}
+				this.skipped.delete(entry.key);
+				this.recordFile(file, entry.stamp, false);
+			}
+			// A completed window is immediately queryable; its stamps let a later
+			// build skip these files even if this build is superseded.
+			this.publish();
+			this.notify();
+			return this.buildGeneration === generation;
+		};
+
+		for (const item of pending) {
+			if (this.buildGeneration !== generation) {
+				completed = false;
+				break;
+			}
+			let text: string;
+			try {
+				text = await this.readText(item.uri, settings.maxBytes);
+			} catch (error) {
+				skipped.set(item.key, skipReasonOf(error));
+				continue;
+			}
+			const size = text.length;
+			if (window.length > 0 && windowChars + size > this.windowBytes) {
+				if (!(await flushWindow())) {
+					completed = false;
+					break;
+				}
+			}
+			window.push({ ...item, text });
+			windowChars += size;
+			if (windowChars >= this.windowBytes) {
+				if (!(await flushWindow())) {
+					completed = false;
+					break;
+				}
 			}
 		}
-		return texts;
+		if (completed && window.length > 0) {
+			if (!(await flushWindow())) {
+				completed = false;
+			}
+		}
+		return {
+			valid,
+			skipped,
+			excluded,
+			completed: completed && this.buildGeneration === generation
+		};
 	}
 
-	/** Swaps in the collected snapshot, then reports exactly its skipped files. */
-	private applyRebuildSnapshot(snapshot: {
-		files: FileIndex[];
+	/** Drops removed/excluded/skipped entries after a complete build and reports skips. */
+	private async applyRebuildSnapshot(snapshot: {
+		valid: ReadonlySet<string>;
 		skipped: Map<string, IndexSkipReason>;
 		excluded: number;
-	}): void {
+	}): Promise<void> {
 		this.excludedCount = snapshot.excluded;
-		this.indexedFiles.clear();
-		for (const file of snapshot.files) {
-			this.recordFile(file);
+		const removed: string[] = [];
+		for (const key of this.indexedFiles.keys()) {
+			if (!snapshot.valid.has(key) || snapshot.skipped.has(key)) {
+				removed.push(key);
+			}
+		}
+		for (const key of removed) {
+			this.indexedFiles.delete(key);
+		}
+		for (const key of removed) {
+			await this.engineWorkspace.remove(key);
 		}
 		this.revisionValue++;
 		this.skipped.clear();
@@ -833,15 +1085,221 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		this.notify();
 	}
 
-	private recordFile(file: FileIndex): void {
+	private recordFile(file: FileIndex, stamp: FileStamp, restored = false): void {
 		this.indexedFiles.set(file.uri, {
 			lineStarts: file.lineStarts ?? [],
 			elements: file.elements.length,
 			references: file.references.length,
 			definitions: file.definitions.length,
-			packages: file.packages
+			packages: file.packages,
+			file,
+			stamp,
+			restored
 		});
 		this.revisionValue++;
+	}
+
+	/** Test/API view: whether the last rebuild was superseded before all windows. */
+	get lastIncomplete(): boolean {
+		return this.lastBuildIncomplete;
+	}
+
+	/** Flush the persisted projection cache now instead of waiting for the debounce. */
+	flushCache(): Promise<void> {
+		if (this.cacheWriteTimer !== undefined) {
+			clearTimeout(this.cacheWriteTimer);
+			this.cacheWriteTimer = undefined;
+		}
+		if (this.cachePath() === undefined || !this.cacheWriteDirty) {
+			return this.cacheWriteQueue;
+		}
+		this.cacheWriteDirty = false;
+		this.cacheWriteQueue = this.cacheWriteQueue
+			.then(() => this.writeCache())
+			.catch(() => {
+				this.cacheWriteDirty = true;
+			});
+		return this.cacheWriteQueue;
+	}
+
+	private cachePath(): string | undefined {
+		if (this.cacheDir === undefined) {
+			return undefined;
+		}
+		const key = this.cacheKey ?? workspaceSetKey();
+		return path.join(this.cacheDir, 'workspace-index', `${key}.jsonl`);
+	}
+
+	private scheduleCacheWrite(): void {
+		if (this.cachePath() === undefined) {
+			return;
+		}
+		this.cacheWriteDirty = true;
+		if (this.cacheWriteTimer !== undefined) {
+			clearTimeout(this.cacheWriteTimer);
+		}
+		this.cacheWriteTimer = setTimeout(() => {
+			this.cacheWriteTimer = undefined;
+			void this.flushCache();
+		}, this.cacheDebounceMs);
+	}
+
+	/** Atomically writes one JSONL record per file (temp + rename, streamed). */
+	private async writeCache(): Promise<void> {
+		const target = this.cachePath();
+		if (target === undefined) {
+			return;
+		}
+		await fs.mkdir(path.dirname(target), { recursive: true });
+		const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
+		const handle = await fs.open(temp, 'w');
+		try {
+			for (const [uri, entry] of this.indexedFiles) {
+				if (entry.stamp.mtimeMs === OPEN_BUFFER_STAMP.mtimeMs && entry.stamp.size === OPEN_BUFFER_STAMP.size) {
+					continue;
+				}
+				const record: CachedRecord = {
+					version: CACHE_VERSION,
+					uri,
+					stamp: entry.stamp,
+					file: entry.file
+				};
+				await handle.write(`${JSON.stringify(record)}\n`);
+			}
+			await handle.close();
+			await fs.rename(temp, target);
+		} catch (error) {
+			await handle.close().catch(() => undefined);
+			await fs.rm(temp, { force: true }).catch(() => undefined);
+			throw error;
+		}
+	}
+
+	/** Synchronous fallback for disposal so the next activation sees this build. */
+	private writeCacheSync(): void {
+		const target = this.cachePath();
+		if (target === undefined) {
+			return;
+		}
+		const temp = `${target}.${process.pid}.${Date.now()}.sync.tmp`;
+		try {
+			mkdirSync(path.dirname(target), { recursive: true });
+			const fd = openSync(temp, 'w');
+			try {
+				for (const [uri, entry] of this.indexedFiles) {
+					if (
+						entry.stamp.mtimeMs === OPEN_BUFFER_STAMP.mtimeMs &&
+						entry.stamp.size === OPEN_BUFFER_STAMP.size
+					) {
+						continue;
+					}
+					const record: CachedRecord = {
+						version: CACHE_VERSION,
+						uri,
+						stamp: entry.stamp,
+						file: entry.file
+					};
+					writeSync(fd, `${JSON.stringify(record)}\n`);
+				}
+			} finally {
+				closeSync(fd);
+			}
+			renameSync(temp, target);
+		} catch {
+			// Best effort on shutdown; the next build rewrites the cache.
+		}
+	}
+
+	/** Streams a cached projection set back into the engine without reading text. */
+	private async restoreCache(): Promise<void> {
+		const source = this.cachePath();
+		if (source === undefined) {
+			return;
+		}
+		try {
+			await fs.access(source);
+		} catch {
+			return;
+		}
+		const lines = readline.createInterface({
+			input: createReadStream(source, { encoding: 'utf8' }),
+			crlfDelay: Infinity
+		});
+		let batch: FileIndex[] = [];
+		let restoredAny = false;
+		const restoredKeys: string[] = [];
+		const flushBatch = async (): Promise<void> => {
+			if (batch.length === 0) {
+				return;
+			}
+			const files = batch;
+			batch = [];
+			await this.engineWorkspace.upsert(files);
+		};
+		try {
+			for await (const line of lines) {
+				if (line.trim().length === 0) {
+					continue;
+				}
+				let record: Partial<CachedRecord>;
+				try {
+					record = JSON.parse(line) as Partial<CachedRecord>;
+				} catch {
+					continue;
+				}
+				const stamp = record.stamp;
+				const file = record.file;
+				if (
+					record.version !== CACHE_VERSION ||
+					typeof record.uri !== 'string' ||
+					file === undefined ||
+					file.uri !== record.uri ||
+					!Array.isArray(file.elements) ||
+					!Array.isArray(file.references) ||
+					!Array.isArray(file.definitions) ||
+					!Array.isArray(file.packages) ||
+					stamp === undefined ||
+					typeof stamp.mtimeMs !== 'number' ||
+					typeof stamp.size !== 'number' ||
+					!Number.isFinite(stamp.mtimeMs) ||
+					!Number.isFinite(stamp.size)
+				) {
+					continue;
+				}
+				this.indexedFiles.set(file.uri, {
+					lineStarts: file.lineStarts ?? [],
+					elements: file.elements.length,
+					references: file.references.length,
+					definitions: file.definitions.length,
+					packages: file.packages,
+					file,
+					stamp: { mtimeMs: stamp.mtimeMs, size: stamp.size, ...(stamp.hash ? { hash: stamp.hash } : {}) },
+					restored: true
+				});
+				restoredKeys.push(file.uri);
+				batch.push(file);
+				restoredAny = true;
+				if (batch.length >= RESTORE_BATCH_FILES) {
+					await flushBatch();
+				}
+			}
+			await flushBatch();
+		} catch {
+			// A corrupt cache or failed upsert drops only unverified restores; the
+			// normal rebuild re-reads those files.
+			restoredAny = false;
+			for (const key of restoredKeys) {
+				if (this.indexedFiles.get(key)?.restored === true) {
+					this.indexedFiles.delete(key);
+				}
+			}
+		} finally {
+			lines.close();
+		}
+		if (restoredAny) {
+			this.revisionValue++;
+			this.notify();
+		}
 	}
 
 	private dropIndexed(key: string): void {

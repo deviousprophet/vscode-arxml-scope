@@ -53,7 +53,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 
 	// The engine owns the workspace index. It starts in the background so a large
 	// workspace never delays activation.
-	const indexService = new IndexService(resolvedEngine);
+	const indexService = new IndexService(
+		resolvedEngine,
+		context.storageUri === undefined ? {} : { cacheDir: context.storageUri.fsPath }
+	);
 	context.subscriptions.push(indexService);
 	indexService.start();
 	const validationService = new ValidationService(indexService);
