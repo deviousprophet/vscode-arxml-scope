@@ -7,7 +7,8 @@ Order matters: streaming must reach the page before the page can install partial
 - [ ] Instrument the provider's `postRowBatches` log (already exists:
       `[boot] <file> rows Nms batches N`) to also record time-to-first-batch and
       how long `documentRows` took before batch 1.
-- [ ] Record baseline numbers for the large fixture in this file.
+- [ ] Record baseline numbers for the 100 MB fixture in this file
+      (`ARXML_LARGE_DOC_PROOF_MIB=100`; see parent prd "Scale target").
 
 ## 2. Stream engine chunks to the host (no buffering)
 
@@ -61,7 +62,7 @@ Files: `src/host/bootWatchdog.ts`, `src/host/ecucCustomEditorProvider.ts`
 
 - [ ] Unit: `src/test/webview/rowBatches.test.ts` (prefix install, revision
       change mid-stream, duplicate batch).
-- [ ] E2E: large fixture first-row timing + no watchdog warning.
+- [ ] E2E: 100 MB fixture first-row timing + no watchdog warning.
 - [ ] `npm run check-types`, `npm run lint`, `npm test`.
 
 ## Rollback point

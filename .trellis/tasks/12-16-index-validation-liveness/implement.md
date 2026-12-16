@@ -5,6 +5,9 @@
 - [ ] Instrument `IndexService.rebuild` and `ValidationService.pass` with counts
       (files, notifications, passes, elapsed) into the existing status tooltip.
       Record baseline numbers for the large workspace fixture in this file.
+- [ ] If the measured workspace contains the 100 MB fixture, raise
+      `arxmlScope.index.maxFileSizeMB` above 100 (default 50 excludes it by
+      design) and state the setting used; otherwise say the file is excluded.
 
 ## 2. Publish once per build
 

@@ -21,9 +21,12 @@ npm run rust:test
 
 Notes:
 - Windows x64 / Linux x64 only. macOS fails activation by design.
-- Optional large-file proof: `ARXML_LARGE_DOC_PROOF=1 npx vscode-test --grep "LARGE-DOCUMENT-PROOF"`
-  with `ARXML_LARGE_DOC_PROOF_MIB` (default 60) — the closest thing to the
-  reported scenario.
+- Optional large-file proof: `ARXML_LARGE_DOC_PROOF=1 ARXML_LARGE_DOC_PROOF_MIB=100
+  npx vscode-test --grep "LARGE-DOCUMENT-PROOF" --timeout 900000` — the reported
+  scale is **~100 MB** (see "Scale target" in the parent `prd.md`). At that size the
+  open goes through the 56 MiB chunked upload path, the background workspace index
+  skips the file at the default `maxFileSizeMB = 50`, and the large-file notice
+  fires. Timeouts above need raising from the suite defaults.
 - Full gate set for every child: `npm run check-types`, `npm run lint`,
   `npm test`, `npm run engine:smoke`, `npm run rust:test`.
 
@@ -75,8 +78,10 @@ with "feels faster":
 
 ## Known open questions (decide, then write the answer into the task)
 
-1. **What is "large"?** The report never states a size. Assume the 60 MiB proof
-   fixture for timings and record the assumption in each measurement.
+1. **"Large" is resolved: ~100 MB of ARXML.** All timings use that fixture
+   (`ARXML_LARGE_DOC_PROOF_MIB=100`). Do not silently shrink it to 60 MiB for a
+   nicer number; if a measurement is impossible at 100 MB, record why in the
+   child task.
 2. **Was the "dead after close" observed on a workspace folder or a file opened
    outside one?** The file watch path differs (`watchDocument` uses Node polling
    outside a workspace). If the repro only fails outside a workspace, say so in

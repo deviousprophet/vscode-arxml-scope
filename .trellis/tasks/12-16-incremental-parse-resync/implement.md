@@ -5,7 +5,7 @@ assumes revision-carrying answers and progressive rows exist.
 
 ## 1. Evidence and scope guard
 
-- [ ] Record full-open vs single-edit cost on the large fixture (engine timing
+- [ ] Record full-open vs single-edit cost on the 100 MB fixture (engine timing
       from the boot log + `cargo bench -p arxml-core`).
 - [ ] List the edit shapes that must stay on the full path: encoding change,
       top-level package move, malformed XML, size change above a threshold.

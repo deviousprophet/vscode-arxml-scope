@@ -51,8 +51,11 @@ extension unresponsive until `Developer: Reload Window`.
 
 ## Repro requirement before any fix
 
-Capture the failing run first: `ARXML_LARGE_DOC_PROOF=1` fixture, close the tab
-during boot, open a second file, then record `Show Engine Status`
-(`openDocuments`, `restarts`, `lastError`) plus the `ARXML Scope Editor` boot
-log. Write the observation into this task before editing code; if the observed
-cause is not one of the five above, update this PRD instead of patching blind.
+Capture the failing run first on the **100 MB** fixture
+(`ARXML_LARGE_DOC_PROOF=1 ARXML_LARGE_DOC_PROOF_MIB=100`; at that size the open
+uses the 56 MiB chunked upload path, so this also exercises
+`doc.open.begin/chunk/end` and `upload.abort`): close the tab during boot, open a
+second file, then record `Show Engine Status` (`openDocuments`, `restarts`,
+`lastError`) plus the `ARXML Scope Editor` boot log. Write the observation into
+this task before editing code; if the observed cause is not one of the five
+above, update this PRD instead of patching blind.

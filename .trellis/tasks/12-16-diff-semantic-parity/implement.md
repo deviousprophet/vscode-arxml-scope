@@ -9,7 +9,7 @@
 - [ ] Compare: paired row keys (`left.key` ↔ `right.key`), `summary`,
       `semanticSkipped`, `semanticLimitReason`.
 - [ ] Fixtures: one small rename case, one substitution case, one oversized
-      module (above the bucket limit), one large file (above the score budget).
+      module (above the bucket limit), one 100 MB file (above the score budget).
 - [ ] Record the mismatch table in this file before touching either
       implementation.
 

@@ -5,7 +5,7 @@ Depends on the settled-request contract from `12-16-find-reliability`
 
 ## 1. Measure
 
-- [ ] Record engine `doc.search` duration on the large fixture for: cold, repeat,
+- [ ] Record engine `doc.search` duration on the 100 MB fixture for: cold, repeat,
       after a one-row edit. Store the numbers here.
 
 ## 2. Revision on the wire

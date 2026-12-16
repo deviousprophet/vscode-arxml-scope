@@ -37,7 +37,7 @@ Files: `src/host/ecucCustomEditorProvider.ts`
 ## 4. Measure first-query latency
 
 - [ ] Add a temporary timing log (existing `this.log` channel) around the host
-      round trip; record p50/p95 for the large fixture, first vs repeat.
+      round trip; record p50/p95 for the 100 MB fixture, first vs repeat.
 - [ ] Keep only the numbers in this task; remove the temporary log unless it
       already matches the existing `[boot]` style.
 

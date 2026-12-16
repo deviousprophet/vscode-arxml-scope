@@ -73,6 +73,30 @@ contract and `progressive-first-paint`'s stream-complete signal.
 `incremental-parse-resync` needs both wave-2 predecessors because it changes what
 "revision" means for a row set.
 
+## Scale target (decided by the reporter, 2026-12-16)
+
+"Large file" means **~100 MB of ARXML**. Every child's measurement step uses that
+fixture; `large fixture` in a child artifact means this one:
+
+```bash
+ARXML_LARGE_DOC_PROOF=1 ARXML_LARGE_DOC_PROOF_MIB=100 \
+  npx vscode-test --grep "LARGE-DOCUMENT-PROOF" --timeout 900000
+```
+
+Consequences the implementer must keep in view at that size (all code-confirmed):
+
+| Threshold | Value | Effect at 100 MB |
+|---|---|---|
+`DATAGRAM_LIMIT` / open path | 56 MiB (`coreEngine.ts:319-330`) | open goes through the **chunked** upload path (`doc.open.begin/chunk/end`), so lifecycle bugs there are in scope |
+Engine document cap | 512 MiB (`main.rs:33`) | accepted, but every restart re-uploads 100 MB |
+`arxmlScope.index.maxFileSizeMB` | 50 (default) | the **background** index skips it; only the open-document projection indexes it (`registerOpenDocument` bypasses the cap) |
+`arxmlScope.ecuc.editor.largeFileMB` | 50 (default) | the large-file notice fires on open |
+Row batching | 4000 rows (`ecucCustomEditorProvider.ts`) | the streamed-row fix is the only thing between the user and a blank panel |
+
+Cross-file checks (definitions/references) therefore cannot see a 100 MB file from
+disk at default settings. Do not "fix" that by raising the default here; if a fix
+needs it, raise it as its own decision with a memory measurement.
+
 ## Cross-child acceptance criteria
 
 1. A scripted run opens a large fixture, closes it, opens a second fixture and
