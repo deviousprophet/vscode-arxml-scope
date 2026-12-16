@@ -69,12 +69,14 @@ function pageCode() {
 	const errors: string[] = [];
 	const hints: string[] = [];
 	const refreshes: Array<{ query: string; options: FindOptions }> = [];
+	let revision = 0;
 	const lifecycle = new FindRequestLifecycle<FindMatch>({
 		toMatches: (result, error) => (error === undefined ? result.matches : []),
 		post: (requestId, query, options) => posts.push({ requestId, query, options }),
 		refresh: (query, options) => refreshes.push({ query, options }),
 		reportError: (message) => errors.push(message),
-		reportHint: () => hints.push('still searching')
+		reportHint: () => hints.push('still searching'),
+		currentRevision: () => revision
 	});
 	const model = {
 		findMatches: (..._args: unknown[]) => [] as unknown[],
@@ -99,6 +101,9 @@ function pageCode() {
 		refreshes,
 		find(query: string): unknown[] {
 			return model.findMatches(query, null, false, false, null, false, 100) as unknown[];
+		},
+		setRevision(next: number): void {
+			revision = next;
 		}
 	};
 }
@@ -246,9 +251,74 @@ suite('find request lifecycle', () => {
 		}
 	});
 
+	test('a stale answer is dropped and the revealed query asks again at the current revision', () => {
+		const clock = fakeTimers();
+		try {
+			const page = pageCode();
+			page.setRevision(5);
+			page.find('theta');
+			const stale = page.posts[0];
+			page.lifecycle.applyResult(stale.requestId, {
+				matches: [match('row-stale')],
+				total: 1,
+				limited: false,
+				revision: 4
+			});
+			assert.deepStrictEqual(page.refreshes, [{ query: 'theta', options: OPTIONS }]);
+			assert.strictEqual(page.posts.length, 1, 'the lifecycle only refreshes the revealed query');
+			assert.deepStrictEqual(page.find('theta'), []);
+			assert.strictEqual(page.posts.length, 2, 'the dropped query is asked again');
+			const fresh = page.posts[1];
+			page.lifecycle.applyResult(fresh.requestId, {
+				matches: [match('row-fresh')],
+				total: 1,
+				limited: false,
+				revision: 5
+			});
+			assert.deepStrictEqual(page.find('theta'), [match('row-fresh')]);
+			assert.strictEqual(page.posts.length, 2, 'the fresh answer is cached');
+			page.setRevision(6);
+			assert.deepStrictEqual(page.find('theta'), [], 'a cache entry older than the page revision is dropped');
+			assert.strictEqual(page.posts.length, 3, 'the stale cache entry asks again');
+		} finally {
+			clock.restore();
+		}
+	});
+
+	test('a partial answer is replaced when the row stream completes', () => {
+		const clock = fakeTimers();
+		try {
+			const page = pageCode();
+			page.setRevision(3);
+			page.find('iota');
+			page.lifecycle.applyResult(page.posts[0].requestId, {
+				matches: [match('row-partial')],
+				total: 1,
+				limited: false,
+				revision: 3,
+				partial: true
+			});
+			assert.deepStrictEqual(page.find('iota'), [match('row-partial')]);
+			// The page's row stream completion invalidates the cache and refreshes the widget.
+			page.lifecycle.invalidate();
+			assert.deepStrictEqual(page.find('iota'), []);
+			assert.strictEqual(page.posts.length, 2, 'stream completion asks once more');
+			page.lifecycle.applyResult(page.posts[1].requestId, {
+				matches: [match('row-final')],
+				total: 1,
+				limited: false,
+				revision: 3
+			});
+			assert.deepStrictEqual(page.find('iota'), [match('row-final')]);
+		} finally {
+			clock.restore();
+		}
+	});
+
 	test('source contract: the editor page delegates find requests to the lifecycle', () => {
 		const source = readFileSync(join(__dirname, '../../../src/webview/editorMonaco.ts'), 'utf8');
 		assert.ok(/new FindRequestLifecycle<MonacoFindMatch>/.test(source), 'the page owns one lifecycle');
+		assert.ok(/currentRevision: \(\) => hostRevision/.test(source), 'the lifecycle sees the current revision');
 		assert.ok(/nativeFind\.request\(query, options\)/.test(source), 'the bridge requests through it');
 		assert.ok(/nativeFind\.applyResult\(requestId, result, error\)/.test(source), 'results settle through it');
 		assert.ok(/nativeFind\.invalidate\(\)/.test(source), 'invalidation clears through it');

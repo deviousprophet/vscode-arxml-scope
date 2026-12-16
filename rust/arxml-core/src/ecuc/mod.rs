@@ -38,6 +38,10 @@ pub struct Document {
     suffix_index: PathSuffixIndex,
     options: RowOptions,
     rows: Vec<Row>,
+    search_haystack: Option<crate::search::SearchHaystack>,
+    /// A plain query answered by the existing matcher; build the haystack after
+    /// that response is flushed so the cold query matches the baseline latency.
+    search_haystack_pending: bool,
 }
 
 impl Document {
@@ -54,6 +58,8 @@ impl Document {
             suffix_index: PathSuffixIndex::default(),
             options,
             rows: Vec::new(),
+            search_haystack: None,
+            search_haystack_pending: false,
         };
         document.rescan();
         document
@@ -64,6 +70,8 @@ impl Document {
         self.index = build_node_index(&self.model);
         self.suffix_index = PathSuffixIndex::build(&self.model.path_index);
         self.rows = build_rows(&self.model, &self.suffix_index, &self.options);
+        self.search_haystack = None;
+        self.search_haystack_pending = false;
     }
 
     pub fn text_len(&self) -> usize {
@@ -111,6 +119,31 @@ impl Document {
     pub fn set_options(&mut self, options: RowOptions) {
         self.options = options;
         self.rows = build_rows(&self.model, &self.suffix_index, &self.options);
+        self.search_haystack = None;
+        self.search_haystack_pending = false;
+    }
+
+    /// Searches the current rows, using the warmed haystack when available.
+    pub fn search(
+        &mut self,
+        query: &str,
+        options: &crate::search::SearchOptions,
+    ) -> Result<crate::search::SearchResult, crate::search::SearchError> {
+        if self.search_haystack.is_none() && crate::search::is_plain_query(query, options) {
+            self.search_haystack_pending = true;
+            return crate::search::search_rows(&self.rows, query, options);
+        }
+        crate::search::search_document(&self.rows, &mut self.search_haystack, query, options)
+    }
+
+    /// Builds a pending haystack after the cold response has been written.
+    pub fn warm_search_haystack(&mut self) {
+        if !std::mem::take(&mut self.search_haystack_pending) {
+            return;
+        }
+        if self.search_haystack.is_none() && !self.rows.is_empty() {
+            self.search_haystack = Some(crate::search::SearchHaystack::build(&self.rows));
+        }
     }
 
     pub fn rows(&self) -> &[Row] {
@@ -124,6 +157,8 @@ impl Document {
 
     /// Applies a batch of changes (already ordered descending by start).
     pub fn apply_changes(&mut self, changes: &[(usize, usize, String)]) -> Patch {
+        self.search_haystack = None;
+        self.search_haystack_pending = false;
         if let [change] = changes {
             if let Some(patch) = self.apply_value_edit(change.0, change.1, &change.2) {
                 return patch;
@@ -814,6 +849,35 @@ mod tests {
         assert_eq!(rows[2].parameter_type.as_deref(), Some("Integer"));
         assert_eq!(rows[2].subtree_size, 0);
         assert_eq!(rows[0].subtree_size, 2);
+    }
+
+    #[test]
+    fn a_plain_search_answers_cold_with_the_matcher_then_warms_the_haystack() {
+        let mut document = Document::new(DOC.to_string());
+        let options = crate::search::SearchOptions::default();
+        let cold = document.search("cont", &options).unwrap();
+        assert!(
+            document.search_haystack.is_none(),
+            "the cold answer uses the baseline matcher"
+        );
+        assert!(
+            document.search_haystack_pending,
+            "the cold query schedules the warm build"
+        );
+        document.warm_search_haystack();
+        assert!(
+            document.search_haystack.is_some(),
+            "warming builds the haystack after the response"
+        );
+        assert!(!document.search_haystack_pending);
+        let warm = document.search("cont", &options).unwrap();
+        assert_eq!(format!("{cold:?}"), format!("{warm:?}"));
+        document.apply_changes(&[]);
+        assert!(
+            document.search_haystack.is_none(),
+            "an edit drops the haystack"
+        );
+        assert!(!document.search_haystack_pending);
     }
 
     #[test]

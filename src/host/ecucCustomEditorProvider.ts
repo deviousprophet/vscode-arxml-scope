@@ -47,7 +47,7 @@ import type { BootWatchdog } from './bootWatchdog';
 import { editorShell } from './webviewShell';
 import { editorMessageType, documentHeader, ROW_BATCH } from '../webviewProtocol';
 import type { EditorWebviewToProvider, MonacoSettings } from '../webviewProtocol';
-import type { ReplaceResult } from '../core/searchModel';
+import type { FindOptions, FindResult, ReplaceResult } from '../core/searchModel';
 import type { DefinitionInfo, IndexElement, IndexReference } from '../core/index/indexModel';
 import type { ElementResolution } from '../core/index/workspaceView';
 import { copyDirty } from './copyDirty';
@@ -86,6 +86,12 @@ const BOOT_TIMEOUT_MS = 10_000;
 const READY_TIMEOUT_MS = 30_000;
 /** The longest the page may take to submit and acknowledge its pending edits. */
 const FLUSH_TIMEOUT_MS = 2_000;
+/** Per-session returned find answers kept until the document version moves. */
+const FIND_CACHE_LIMIT = 32;
+
+function findCacheKey(query: string, options: FindOptions): string {
+	return `${options.caseSensitive ? 1 : 0}${options.wholeWord ? 1 : 0}${options.regex ? 1 : 0}|${query}`;
+}
 
 /** The field a `type: 'edit'` message targets; absent means the parameter `<VALUE>`. */
 type EditField = 'value' | 'shortName' | 'definitionRef';
@@ -121,6 +127,10 @@ interface EditorSession {
 	rescan(): void;
 	/** The engine document handle, once it is open; absent until then or without an engine. */
 	engineDocId?: number;
+	/** Row batches currently streaming to the page; find answers are partial while nonzero. */
+	rowsInFlight: number;
+	/** Revision-keyed host search answers for this session; dropped when document.version moves. */
+	findCache: { revision: number; entries: Map<string, FindResult> };
 	/** The in-flight open; find/replace wait for it instead of racing the first paint. */
 	engineOpening?: Promise<void>;
 	/** True after a crash quarantined this document; the Reload action clears it. */
@@ -569,6 +579,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			const post = (rows: ReturnType<typeof buildRows>['rows']): void => {
 				// Header first, then bounded row batches. The page owns the row
 				// store; a re-scan replaces it without markup.
+				session.rowsInFlight++;
 				postDocument();
 				const selectedRow = current === undefined ? undefined : rows.find((row) => row.id === current);
 				session.lastDetailsKey =
@@ -579,13 +590,16 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 								definitionCount: selectedRow.definitionCount
 							});
 				boot.progress();
-				void this.postRowBatches(panel, document, revision, rows);
+				void this.postRowBatches(panel, document, revision, rows).finally(() => {
+					session.rowsInFlight = Math.max(0, session.rowsInFlight - 1);
+				});
 			};
 			const active = bootSession;
 			const engineSession = this.activeEngineSession(active);
 			if (engineSession !== undefined) {
 				// The engine is the single row producer. The TypeScript build is
 				// only the fallback when the engine cannot answer.
+				session.rowsInFlight++;
 				postDocument();
 				const started = Date.now();
 				let seq = 0;
@@ -649,6 +663,9 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 						if (document.version === revision) {
 							post(buildRows(scanned, this.rowOptions(key)).rows);
 						}
+					})
+					.finally(() => {
+						session.rowsInFlight = Math.max(0, session.rowsInFlight - 1);
 					});
 			} else {
 				this.log(`[boot] ${path.basename(document.uri.fsPath)} engine unavailable; using TypeScript rows`);
@@ -671,6 +688,8 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			quarantined: false,
 			released: false,
 			ready: false,
+			rowsInFlight: 0,
+			findCache: { revision: document.version, entries: new Map() },
 			editChain: Promise.resolve(),
 			flushes: new Map(),
 			flushSequence: 0,
@@ -776,6 +795,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			return;
 		}
 		session.released = true;
+		session.findCache.entries.clear();
 		try {
 			await session.engineOpening;
 		} catch {
@@ -1103,8 +1123,36 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 				await this.postFindError(session, requestId, 'Search is unavailable because the engine document is not open');
 				return;
 			}
+			const revision = session.document.version;
+			const cache = session.findCache;
+			if (cache.revision !== revision) {
+				cache.entries.clear();
+				cache.revision = revision;
+			}
+			const cacheKey = findCacheKey(message.query, message.options);
+			const cached = cache.entries.get(cacheKey);
+			if (cached !== undefined) {
+				await session.panel.webview.postMessage({ type: 'findResult', requestId, result: cached });
+				return;
+			}
 			const result = await target.engine.searchDocument!(target.docId, message.query, message.options);
-			await session.panel.webview.postMessage({ type: 'findResult', requestId, result });
+			const partial = session.rowsInFlight > 0;
+			const answer: FindResult = {
+				...result,
+				revision,
+				...(partial ? { partial: true } : {})
+			};
+			if (!partial && session.document.version === revision) {
+				cache.entries.set(cacheKey, answer);
+				while (cache.entries.size > FIND_CACHE_LIMIT) {
+					const oldest = cache.entries.keys().next().value;
+					if (oldest === undefined) {
+						break;
+					}
+					cache.entries.delete(oldest);
+				}
+			}
+			await session.panel.webview.postMessage({ type: 'findResult', requestId, result: answer });
 		} catch (error) {
 			this.noteEngineQuarantine(session);
 			await this.postFindError(session, requestId, describeError(error));

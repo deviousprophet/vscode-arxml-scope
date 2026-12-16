@@ -25,7 +25,7 @@ use arxml_core::index::{
     resolve_definition, DefinitionUser, ElementRefusal, ElementResolution, FileIndex, IndexElement,
     IndexReference, WorkspaceIndex,
 };
-use arxml_core::search::{plan_replace, search_diff, search_rows, ReplaceRequest, SearchOptions};
+use arxml_core::search::{plan_replace, search_diff, ReplaceRequest, SearchOptions};
 use serde_json::{json, Value};
 
 const MAX_FRAME: usize = 64 * 1024 * 1024;
@@ -239,6 +239,13 @@ fn main() {
                 );
             }
         }
+        // The cold plain search answered with the existing matcher above; warm
+        // its haystack after the response is flushed so the next query reuses it.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            for document in engine.documents.values_mut() {
+                document.warm_search_haystack();
+            }
+        }));
     }
 }
 
@@ -1172,13 +1179,16 @@ impl Engine {
 
     fn doc_search(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {
         let document_id = doc_id(header)?;
-        let document = self.documents.get(&document_id).ok_or("unknown document")?;
+        let document = self
+            .documents
+            .get_mut(&document_id)
+            .ok_or("unknown document")?;
         let query = header
             .get("query")
             .and_then(Value::as_str)
             .ok_or("query is required")?;
         let options = search_options(header)?;
-        let result = search_rows(document.rows(), query, &options).map_err(search_error)?;
+        let result = document.search(query, &options).map_err(search_error)?;
         let body = serde_json::to_vec(&result).map_err(|error| error.to_string())?;
         write_frame(out, &json!({"id": id, "ok": true}), &body).map_err(|error| error.to_string())
     }

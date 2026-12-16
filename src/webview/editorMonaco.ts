@@ -129,7 +129,8 @@ const nativeFind = new FindRequestLifecycle<MonacoFindMatch>({
 	post: (requestId, query, options) => postToHost({ type: 'find', requestId, query, options }),
 	refresh: refreshNativeFind,
 	reportError: (message) => setDetailsStatus({ message, kind: 'warn' }),
-	reportHint: () => setDetailsStatus({ message: 'Still searching...' })
+	reportHint: () => setDetailsStatus({ message: 'Still searching...' }),
+	currentRevision: () => hostRevision
 });
 let nativeReplaceRequestId = 0;
 let applyingModel = false;

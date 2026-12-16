@@ -26,6 +26,8 @@ export interface FindRequestLifecycleHandlers<TMatches> {
 	reportError(message: string): void;
 	/** Show the non-blocking hint while a request is still unanswered. */
 	reportHint(): void;
+	/** The page's current document revision. */
+	currentRevision(): number;
 }
 
 export function nativeFindKey(query: string, options: FindOptions): string {
@@ -37,8 +39,13 @@ interface RequestTimers {
 	deadline: ReturnType<typeof setTimeout>;
 }
 
+interface CachedNativeFind<TMatches> {
+	matches: TMatches[];
+	revision: number;
+}
+
 export class FindRequestLifecycle<TMatches> {
-	private readonly cache = new Map<string, TMatches[]>();
+	private readonly cache = new Map<string, CachedNativeFind<TMatches>>();
 	private readonly queries = new Map<string, NativeFindQuery>();
 	private readonly requested = new Set<string>();
 	private readonly requests = new Map<number, string>();
@@ -49,7 +56,7 @@ export class FindRequestLifecycle<TMatches> {
 
 	/** Cached page matches, or an empty set before the host has answered. */
 	matches(query: string, options: FindOptions): TMatches[] {
-		return this.cache.get(nativeFindKey(query, options)) ?? [];
+		return this.freshEntry(nativeFindKey(query, options))?.matches ?? [];
 	}
 
 	/** Post `query` once until it is answered, times out or is invalidated. */
@@ -58,7 +65,7 @@ export class FindRequestLifecycle<TMatches> {
 			return;
 		}
 		const key = nativeFindKey(query, options);
-		if (this.cache.has(key) || this.requested.has(key)) {
+		if (this.freshEntry(key) !== undefined || this.requested.has(key)) {
 			return;
 		}
 		this.requested.add(key);
@@ -78,8 +85,30 @@ export class FindRequestLifecycle<TMatches> {
 		if (error !== undefined) {
 			this.handlers.reportError(error);
 		}
-		this.cache.set(nativeFindKey(query.query, query.options), this.handlers.toMatches(result, error));
+		const key = nativeFindKey(query.query, query.options);
+		const current = this.handlers.currentRevision();
+		if (result.revision !== undefined && result.revision < current) {
+			// Drop a stale scan and let the visible query re-ask at the current revision.
+			this.cache.delete(key);
+			this.handlers.refresh(query.query, query.options);
+			return;
+		}
+		const revision = result.revision ?? current;
+		this.cache.set(key, { matches: this.handlers.toMatches(result, error), revision });
 		this.handlers.refresh(query.query, query.options);
+	}
+
+	/** Cache entry at or beyond the page's current document revision. */
+	private freshEntry(key: string): CachedNativeFind<TMatches> | undefined {
+		const entry = this.cache.get(key);
+		if (entry === undefined) {
+			return undefined;
+		}
+		if (entry.revision < this.handlers.currentRevision()) {
+			this.cache.delete(key);
+			return undefined;
+		}
+		return entry;
 	}
 
 	/** Drop every cached answer, pending request and timer. */
