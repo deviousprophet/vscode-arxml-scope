@@ -10,7 +10,7 @@ import './styles/tokens.css';
 import './styles/base.css';
 import './components/diffView/diffView.css';
 import './monaco/monaco.css';
-import type { DiffCell, DiffDocument, DiffHeader, DiffRow } from '../core/diff/diffModel';
+import type { DiffCell, DiffDocument, DiffHeader, DiffRow, SemanticLimitReason } from '../core/diff/diffModel';
 import { changeSummaryText } from '../core/diff/diffModel';
 import { applyDiffPatch, type DiffPatch } from '../core/diff/diffPatch';
 import { minimalLineEdit } from '../core/diff/minimalEdit';
@@ -724,13 +724,39 @@ function requestCopy(side: DiffSide, key: string): void {
 	postToHost({ type: 'copy', side, key });
 }
 
-function showSemanticSkip(count: number): void {
+function showSemanticSkip(count: number, reason?: SemanticLimitReason | null): void {
 	const skip = document.getElementById('diff-semantic-skip');
 	if (skip === null) {
 		return;
 	}
 	skip.hidden = count === 0;
-	skip.textContent = count === 0 ? '' : `${count} container(s) could not be paired semantically.`;
+	skip.replaceChildren();
+	if (count === 0) {
+		return;
+	}
+	const limit = reason ?? undefined;
+	const text =
+		limit === 'budget'
+			? `${count} container(s) not paired semantically · scoring budget`
+			: limit === 'fallback'
+				? `${count} container(s) not paired semantically · fallback (name/position)`
+				: `${count} container(s) could not be paired semantically.`;
+	skip.appendChild(document.createTextNode(limit === undefined ? text : `${text} `));
+	if (limit === undefined) {
+		return;
+	}
+	const action = document.createElement('button');
+	action.type = 'button';
+	action.className = 'notice-action';
+	action.textContent = semantic ? 'Switch to strict' : 'Switch to semantic';
+	action.addEventListener('click', () => requestMatchMode(!semantic));
+	skip.appendChild(action);
+}
+
+function requestMatchMode(nextSemantic: boolean): void {
+	semantic = nextSemantic;
+	toolbar?.setMatchMode(nextSemantic, true);
+	postToHost({ type: 'matchMode', semantic: nextSemantic });
 }
 
 function syncToolbarState(): void {
@@ -748,7 +774,7 @@ function settleDocument(next: DiffDocument): void {
 	syncToolbarState();
 	updateDiffOptions();
 	setEmpty(isEmptyDocument(next));
-	showSemanticSkip(next.semanticSkipped);
+	showSemanticSkip(next.semanticSkipped, next.semanticLimitReason);
 	toolbar?.setChangeSummary(changeSummaryText(next.summary) ?? '');
 }
 
@@ -1338,6 +1364,10 @@ function dispatchDocumentMessage(message: DiffProviderToWebview): boolean {
 }
 
 function dispatchViewMessage(message: DiffProviderToWebview): boolean {
+	if (message.type === 'semanticSkip') {
+		showSemanticSkip(message.count, message.reason ?? null);
+		return true;
+	}
 	return dispatchModeMessage(message) || dispatchCopyMessage(message);
 }
 
@@ -1465,9 +1495,7 @@ function mountToolbar(): void {
 			postToHost({ type: 'mergeMode', enabled: mergeMode });
 			},
 		onMatchMode: function (nextSemantic) {
-			semantic = nextSemantic;
-			toolbar?.setMatchMode(nextSemantic, true);
-			postToHost({ type: 'matchMode', semantic: nextSemantic });
+			requestMatchMode(nextSemantic);
 		}
 	});
 	toolbar.mount();

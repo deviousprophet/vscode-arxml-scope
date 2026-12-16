@@ -658,10 +658,20 @@ export class DiffPanel {
 			await panel.webview.postMessage({ type: 'copyDirty', rows: copyRowsNow() });
 		};
 
+		const postSemanticSkip = async (): Promise<void> => {
+			const reason = current.semanticLimitReason ?? undefined;
+			await panel.webview.postMessage({
+				type: 'semanticSkip',
+				count: current.semanticSkipped,
+				...(reason === undefined ? {} : { reason })
+			});
+		};
+
 		const postDocument = async (): Promise<void> => {
 			current = { ...current, labels: labelsNow() };
 			snapshot.document = current;
 			await panel.webview.postMessage({ type: 'document', document: current, semantic });
+			await postSemanticSkip();
 		};
 
 		/** An edit or a save changes only the labels; the rows are untouched. */
@@ -996,6 +1006,7 @@ export class DiffPanel {
 			current = applyDiffPatch(current, result.patch);
 			snapshot.document = current;
 			await panel.webview.postMessage({ type: 'documentPatch', patch: result.patch });
+			await postSemanticSkip();
 			return true;
 		};
 
