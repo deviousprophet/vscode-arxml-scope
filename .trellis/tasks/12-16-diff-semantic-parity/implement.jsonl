@@ -1,3 +1,4 @@
-{"file": ".trellis/spec/frontend/diff-matching.md", "reason": "Semantic matching behaviour to preserve"}
-{"file": ".trellis/spec/frontend/diff-parity.md", "reason": "Diff architecture and pinned surface"}
-{"file": ".trellis/spec/frontend/testing.md", "reason": "Parity test conventions"}
+{"file": ".trellis/spec/frontend/diff-matching.md", "reason": "Semantic matching behaviour and documented pairing rules"}
+{"file": ".trellis/spec/frontend/diff-parity.md", "reason": "Diff architecture, parity guard and pinned surface"}
+{"file": ".trellis/spec/frontend/editor-lifecycle-diff-text.md", "reason": "Diff panel session and protocol contracts"}
+{"file": ".trellis/spec/frontend/testing.md", "reason": "Parity test conventions (engine harness, not TS-only tests)"}

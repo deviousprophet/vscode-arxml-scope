@@ -3,53 +3,75 @@
 ## 1. Measure
 
 - [ ] Instrument `IndexService.rebuild` and `ValidationService.pass` with counts
-      (files, notifications, passes, elapsed) into the existing status tooltip.
-      Record baseline numbers for the large workspace fixture in this file.
-- [ ] If the measured workspace contains the 100 MB fixture, raise
-      `arxmlScope.index.maxFileSizeMB` above 100 (default 50 excludes it by
-      design) and state the setting used; otherwise say the file is excluded.
+      (files, passes, deferred passes, elapsed) into the existing status tooltip.
+      Record baseline on the synthetic workspace fixture (`buildEcucArxml` over N
+      files in `src/test/benchmarks/ecucLargeFixture.ts`) in this file. If a
+      reporter workspace is available, record file count, total MB, time-to-idle,
+      host peak memory as information only; do not gate on them.
 
-## 2. Publish once per build
+## 2. No repaint on index notify
 
-Files: `src/host/indexService.ts`
-Tests: `src/test/extension/indexService.test.ts`, `validationLifecycle.test.ts`
+Files: `src/host/ecucCustomEditorProvider.ts`
+Tests: `src/test/extension/ecucCustomEditor.test.ts` (or new provider test)
 
-- [ ] `recordFile` stops notifying; the build publishes from `finishBuilding`
-      and from the single-file `reindexFile` completion (already there:
-      `finishReindex`).
-- [ ] Add `revision` increments only where the projection actually changes.
-- [ ] Assert: one rebuild → one `notify()` burst → one validation pass.
+- [ ] Split the `definitionSource.subscribe` handler (`:617`): keep `push` only
+      for buffer edits/settings/version moves; add a `refreshDetails(session)`
+      that recomputes the current node's cross-file details and posts them only if
+      changed from the last posted identity.
+- [ ] Test with a fake panel: after a single-file reindex notify with unchanged
+      document version, zero `document`/`documentRows` messages are posted; after
+      a related definition change, one details message and still zero row
+      messages.
 
-## 3. Revision-gated validation
+## 3. Priority scheduler at EngineClient boundary
+
+Files: `src/host/engine/engineClient.ts`, `src/host/engine/engineSupervisor.ts`
+Tests: `src/test/extension/engineProcessMachine.test.ts`,
+`src/test/extension/engineSupervisor.test.ts`
+
+- [ ] Classify ops: interactive `doc.*`, `text.*`, `diff.*`, `copy.*`, `hello`;
+      background `index.*`. Keep classification in one helper table.
+- [ ] Queue background sends; drain one at a time only when no interactive request
+      is queued; interactive writes immediately (behind at most the one in-flight
+      frame). Timeouts keep starting from send time or queued time — state which
+      and keep existing tests' expectations.
+- [ ] Test: start a multi-batch `loadMany`, then request a document search; assert
+      the search frame is written before the next index batch frame and its reply
+      arrives first.
+- [ ] Confirm `EngineWorkspace` remains serial for `index.*`; no index read
+      interleaves with `loadMany`.
+
+## 4. Validation does not queue behind the build
 
 Files: `src/host/validationService.ts`
+Tests: `src/test/extension/validationLifecycle.test.ts`
 
-- [ ] Keep `lastRevision` and `lastConfig`; `request()` becomes a no-op when both
-      are unchanged (`runsSinceActivation` counts real passes only).
-- [ ] Keep the existing `dirty` re-run for changes that arrive mid-pass.
+- [ ] When `whenEngineIndexSynced` returns `false`, do not call `snapshotAsync()`;
+      record an incomplete/deferred outcome, keep previous diagnostics, clear
+      `dirty` only so the next wake can retry; the completion notification of the
+      build drives the retry.
+- [ ] Revision-gate: keep `{ revision, config }` of the last complete pass; a
+      `request()` with unchanged values is a no-op. Never record it on an
+      incomplete pass.
+- [ ] Tests: no `snapshotAsync` call while `synced === false`; a complete pass
+      re-runs only when revision or config changes.
 
-## 4. Interactive lane
+## 5. Drain read-once
 
-Files: `src/host/engine/engineWorkspace.ts`, `src/host/engine/engineSupervisor.ts`
+Files: `src/host/indexService.ts`
+Tests: `src/test/extension/indexService.test.ts`
 
-- [ ] Split `EngineWorkspace` into `interactive` and `background` chains.
-      Interactive never waits on background; background yields between batches.
-- [ ] Engine-side: `index.loadMany` already answers per batch; the host must not
-      hold the interactive chain while awaiting a batch loop.
-- [ ] Test: start a multi-batch `loadMany`, then `searchDocument`; the search
-      answer arrives first.
-
-## 5. Drain fix
-
-- [ ] `drainDirtyDuringBuild` + `finishBuilding` re-read each late key once, not
-      twice (assert the read count for one file).
+- [ ] Prevent the drain loop's own reindex from being re-read in
+      `finishBuilding` (track keys read in the drain or a per-key generation).
+- [ ] Test: one key arriving mid-drain is read once.
 
 ## 6. Validate
 
-- [ ] `npm run check-types`, `npm run lint`, `npm test`, `npm run rust:test`
-- [ ] Re-record the measurement from step 1 and write the delta here.
+- [ ] `npm run check-types`, `npm run lint`
+- [ ] `npm test`, `npm run rust:test`
+- [ ] Re-record step 1 numbers and write the delta in this file.
 
-## Rollback point
+## Rollback points
 
-Steps 2 and 3 are the safe core; revert step 4 alone if lane splitting
-destabilises the index tests.
+No-repaint, scheduler, validation gating and drain are four separate commits;
+revert any one alone.

@@ -1,2 +1,2 @@
 {"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Verify queue priority and chunking contracts"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Gate list and code quality rules"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Demand child gates: frame-order tests, index/validation suites"}

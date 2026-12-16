@@ -2,67 +2,85 @@
 
 ## Boundary
 
-Search is engine-owned: `doc.search` scans `Document::rows()` (`Row { label,
-value, meta, id, kind }`, `rust/arxml-core/src/ecuc/rows.rs`). The page owns only
-a query cache. Nothing carries a revision, so no layer can prove freshness.
+Search is engine-owned: `doc.search` scans `Document::rows()`. The page owns a
+query cache. Today nothing carries a revision and nothing caches in the host.
 
 ## Change 1 — revision on the wire
 
+`document.version` is the single revision source (it is already what rows,
+`document` and `documentPatch` carry, `ecucCustomEditorProvider.ts:310-313`).
+Do not add a `Document::revision` in Rust.
+
+Extend types:
+
 ```ts
-// searchModel.ts
+// src/core/searchModel.ts
 export interface FindResult {
   matches: FindMatch[];
   total: number;
   limited: boolean;
-  revision: number;      // NEW: document revision the scan ran on
-  partial?: boolean;     // NEW: rows were still streaming (see PRD)
+  revision?: number;   // host document.version searched; set by host, not engine
+  partial?: boolean;   // rows were still streaming
 }
 ```
 
-- Engine: `Document` keeps a `revision: u64` bumped by `apply`/`update`/`resync`;
-  `doc_search` echoes it.
-- Host: `handleFind` posts the engine revision; adds `partial` when the session
-  reports an in-flight stream.
-- Page: cache entry stores `revision`; an answer whose revision is below the
-  model revision is dropped, and a `partial` answer re-asks once on the next
-  revision bump.
+Host `handleFind` stamps `revision: session.document.version` and, while a row
+stream is in flight (flag owned by the provider from progressive-first-paint or
+today's streaming state), `partial: true`.
 
-## Change 2 — per-row haystack
+Page: cache entries store `{ matches, revision }`. On result, accept if
+`revision >= documentModel revision` (today's `hostRevision` concept, exposed as
+the page's current document revision); otherwise drop and re-ask the revealed
+query. Keep `settleNativeFind` from find-reliability as the only settle path.
 
-```rust
-struct RowHaystack { revision: u64, lower: String }   // label + value + meta, one buffer
-// Document holds Vec<RowHaystack> parallel to rows
+## Change 2 — host revision-keyed cache
+
+In the provider (not engine), per session:
+
+```ts
+findCache: { revision: number; entries: Map<string /* query+options */, FindResult> }
 ```
 
-- Built lazily on first literal case-insensitive search; rebuilt per row when
-  `update` patches that row (`diff_rows` already names changed ids).
-- `search_rows` literal path: `haystack.lower.match_indices(query.to_lowercase())`,
-  then map each hit to the correct field by storing per-field `(start, end)`
-  offsets instead of one flat buffer (do not lose field attribution).
-- Regex / whole-word / case-sensitive paths keep today's `Matcher`; the haystack
-  is an optimisation, never the semantic definition.
+- Key includes the session's host document id indirectly: cache lives on the
+  session, invalidated when `document.version` changes.
+- In `handleFind`: if entry exists for current `document.version` and exact query
+  options, post it with `revision`; else call engine `doc.search`, store, post.
+- Clear on dispose/close and whenever `document.version` changes.
+- Cap entries (e.g. 32 per session); treat miss normally.
+- This is the measured repeat-query improvement: no engine op on repeat.
 
-## Change 3 — revision-keyed cache (engine)
+## Change 3 — ASCII case-insensitive haystack (engine, optional path)
 
-`HashMap<(u64 /*doc*/, u64 /*revision*/, u64 /*hash of query+options*/), SearchResult>`
-with LRU cap (e.g. 32 entries). A revision bump drops entries for that document.
-Tradeoff: memory grows with distinct queries; cap it and treat a miss as normal.
+Add to the engine document a lazily built per-row ASCII-lowercased haystack
+built from label/value/meta fields with back-references to field spans (so a
+match maps to the same field and UTF-16 offset as today). Use it only when:
 
-## Change 4 — page re-ask on revision advance
+- query is plain (not regex, not whole-word, not case-sensitive),
+- query is ASCII,
+- row haystack is ASCII-only (non-ASCII rows fall back to the existing matcher).
 
-`refreshRevealedFind()` already re-runs the revealed query. Call it from the
-revision-advance point (`applyRowPatch`/stream completion) instead of clearing
-caches blindly, so the visible query updates without user action.
+Any non-ASCII query or row falls back to today's regex/matcher — the haystack is
+never the semantic definition. Built on first literal query; dropped when the
+document changes (simplest correct invalidation: rebuild lazily on next query
+after `apply_changes`). Match results are asserted identical to the current
+matcher on the existing search fixtures.
+
+## Change 4 — re-ask on revision advance
+
+After an edit patch or stream completion the page's document revision advances.
+Call `refreshRevealedFind()` after `invalidateNativeFind()` already called from
+`rebuildRows`/patch paths (keep existing invalidation) so the visible query is
+re-asked against the new revision. A partial answer is re-asked once on stream
+completion.
 
 ## Ordering with other children
 
-- `find-reliability` must land first: this design assumes a *settled* request
-  (exactly one answer) and only adds payload fields.
-- `progressive-first-paint` defines the stream completion signal used by
-  `partial`; if it is not landed, `partial` stays `undefined` (still correct).
+- `find-reliability` must land first: this assumes exactly-one settlement.
+- `progressive-first-paint` provides chunk-complete/partial signal; without it
+  `partial` is never set.
 
 ## Rollback
 
-Change 1 is additive and independently useful (stale rejection). Changes 2-3 are
-engine-local performance work and can be reverted without touching semantics —
-the search fixtures assert identical results either way.
+Change 1 + 4 are additive protocol/page work (stale rejection). Change 2 is
+provider-local cache, revert by not consulting it. Change 3 is engine-local and
+can be reverted without touching semantics (fixtures assert identical results).

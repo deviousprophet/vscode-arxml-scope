@@ -1,71 +1,87 @@
 # Implement — progressive-first-paint
 
-Order matters: streaming must reach the page before the page can install partially.
+Order matters: per-frame delivery + progress first, then prefix install.
 
 ## 1. Measure first
 
-- [ ] Instrument the provider's `postRowBatches` log (already exists:
-      `[boot] <file> rows Nms batches N`) to also record time-to-first-batch and
-      how long `documentRows` took before batch 1.
-- [ ] Record baseline numbers for the 100 MB fixture in this file
-      (`ARXML_LARGE_DOC_PROOF_MIB=100`; see parent prd "Scale target").
+- [ ] Instrument the provider's existing `[boot] <file> rows Nms batches N`
+      log to also record time-to-first-chunk (when `documentRows` callback fires
+      first) and time-to-last-chunk.
+- [ ] Record baseline for the 100 MB fixture
+      (`ARXML_LARGE_DOC_PROOF=1 ARXML_LARGE_DOC_PROOF_MIB=100`; run
+      `npm run compile-tests` first) in this file.
 
-## 2. Stream engine chunks to the host (no buffering)
+## 2. EngineClient per-frame callback
 
-Files: `src/host/engine/coreEngine.ts`, `engineSupervisor.ts`
+Files: `src/host/engine/engineClient.ts`
+Tests: `src/test/extension/engineProcessMachine.test.ts`
 
-- [ ] Add an optional `onChunk: (rows: EcucRow[]) => void` parameter to
-      `documentRows` (keep the array return for existing callers).
-- [ ] Implement it with `client.requestStream` + per-chunk callback instead of
-      `await` then `flatMap`.
-- [ ] Supervisor passes the callback through `withDocument`.
+- [ ] Add optional `onChunk?: (chunk: EngineChunk) => void` to `send` /
+      `requestStream` options and invoke it inside `complete()` as each chunk
+      arrives (before resolving on last). Keep array return for existing callers.
+- [ ] Test: fake engine writes two frames with a delay; the callback observes
+      frame 1 before frame 2 is written.
 
-## 3. Post rows as they arrive
+## 3. Rows pass-through
 
-Files: `src/host/ecucCustomEditorProvider.ts`
+Files: `src/host/engine/coreEngine.ts`, `src/host/engine/engineSupervisor.ts`,
+`src/host/ecucCustomEditorProvider.ts`
 
-- [ ] `push()` posts each chunk as its own `documentRows` batch as soon as it
-      arrives; keep the `revision` guard so a newer revision aborts the loop.
-- [ ] Emit the new progress message (step 4) between chunks; keep yielding with
-      `setImmediate`.
-- [ ] Do not send `documentRows` with `last: true` twice on a cancelled stream.
+- [ ] `documentRows(docId, options, onChunk?)` on `CoreEngine` and supervisor
+      forwards per-chunk rows (parse JSON array per chunk) and still returns the
+      flattened array for existing callers.
+- [ ] Provider `push()` posts each chunk as a `documentRows` batch as it arrives;
+      keep the `revision` guard so a newer revision stops posting; send the
+      `document` header once before the stream starts.
 
 ## 4. Protocol: progress message
 
-Files: `src/webviewProtocol.ts`, `src/webview/editorMonaco.ts`
+Files: `src/webviewProtocol.ts`, `src/webview/editorMonaco.ts`,
+`src/test/extension/customEditorHarness.ts`
 
-- [ ] Add `{ type: 'parseProgress'; revision; rowsDone; rowsTotal?; phase: 'scan' | 'rows' | 'ready' }`
-      (host → page). Add it to the union, the shell default and the test doubles.
-- [ ] Page renders a non-blocking progress line in the existing status/empty
-      state; do not block the editor.
+- [ ] Add `{ type: 'parseProgress'; revision: number; phase: 'rows' | 'ready';
+      rowsDone: number; rowsTotal?: number }` to the host->page union and harness
+      doubles.
+- [ ] Provider posts it once per batch (including first ready signal with full
+      rowsDone). `rowsTotal` from engine `chunk.total`.
+- [ ] Page renders a non-blocking progress line while streaming; remove on ready.
 
 ## 5. Page installs contiguous prefixes
 
-Files: `src/webview/rowBatches.ts`, `src/webview/editorMonaco.ts`
+Files: `src/webview/rowBatches.ts`, `src/webview/editorMonaco.ts`,
+`src/webview/monaco/synthetic.ts`
+Tests: `src/test/webview/rowBatches.test.ts`, `syntheticDocument.test.ts`
 
-- [ ] Change `accept` to return the drained contiguous prefix each call plus a
-      `complete` flag, instead of `undefined` until the end.
-- [ ] Append to the synthetic model incrementally (same code path as
-      `documentPatch`/row append) and repaint only the appended lines.
-- [ ] Keep `last` authoritative for "stream finished"; completion must produce
-      the identical model as the all-at-once path (assert in a test comparing
-      both).
+- [ ] Change `RowBatchStore.accept` to return `{ rows, complete }` for each
+      newly drained contiguous prefix; update existing tests deliberately.
+- [ ] Factor `buildSyntheticDocument` to support appending new rows from a prefix
+      (same `appendFlatItem` loop; extend `builders`, `rowLine`, `folding`, brace
+      lines, module gaps, comments, trailing newline).
+- [ ] Add an append/repaint path in `editorMonaco.ts` that extends the model from
+      the new prefix instead of `rebuildRows`; at `complete` do a final
+      `applyRows` only if equality test needs it (prefer no full rebuild).
+- [ ] Test: incremental build of the fixture's rows equals `buildSyntheticDocument`
+      over all rows byte-for-byte (text, line count, `rowLine`, foldingRanges).
 
 ## 6. Watchdog and status
 
 Files: `src/host/bootWatchdog.ts`, `src/host/ecucCustomEditorProvider.ts`
+Tests: `src/test/extension/bootWatchdogPhases.test.ts`
 
-- [ ] Treat the first `parseProgress` as a liveness signal for the ready phase.
-- [ ] Status bar/editor title shows "parsing 1200/8400 rows" while streaming.
+- [ ] Add `progress(): void` to `BootPhases` that restarts the ready timer; call
+      it on the first `documentRows`/`parseProgress` send.
+- [ ] Test: page slow to mount but streaming → no ready timeout warning.
+- [ ] Status bar/title shows "parsing N/M rows" while streaming.
 
 ## 7. Validate
 
-- [ ] Unit: `src/test/webview/rowBatches.test.ts` (prefix install, revision
-      change mid-stream, duplicate batch).
-- [ ] E2E: 100 MB fixture first-row timing + no watchdog warning.
+- [ ] Unit: `rowBatches.test.ts`, `syntheticDocument.test.ts`,
+      `engineProcessMachine.test.ts`, `bootWatchdogPhases.test.ts`.
+- [ ] E2E: large fixture timings: time-to-first-row, progress observed, compare
+      to time-to-complete (gate: first-row ≤ 50% of complete; record numbers).
 - [ ] `npm run check-types`, `npm run lint`, `npm test`.
 
-## Rollback point
+## Rollback points
 
-Step 5 is the visible change; steps 2-4 alone already fix "looks hung" and can
-ship independently if incremental append destabilises rendering.
+Steps 2-4 alone fix "looks hung" with no model change. Step 5 is the visible
+prefix install and is a separate commit.

@@ -1,3 +1,4 @@
-{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Engine supervision, session lifecycle and find/replace contracts"}
-{"file": ".trellis/spec/frontend/testing.md", "reason": "Test placement and harness conventions"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Gate list and code quality rules"}
+{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Engine supervision, stable handles, dispose ordering and boot phases"}
+{"file": ".trellis/spec/frontend/testing.md", "reason": "Extension harness and supervisor test conventions"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Session ownership of engine document ids"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Gate list for lifecycle changes"}

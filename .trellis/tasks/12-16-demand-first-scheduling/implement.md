@@ -1,77 +1,83 @@
 # Implement — demand-first scheduling
 
-Assumes `12-16-index-validation-liveness` (lanes) and
-`12-16-workspace-scale-index` (per-file stamps, windows). If either is not landed,
-stop: implementing priority on top of the notify-per-file rebuild will measure the
-wrong thing.
+Depends on `12-16-index-validation-liveness` (priority classes, no-repaint) and
+`12-16-workspace-scale-index` (windows, stamps). Stop if either is not landed.
 
 ## 1. Measure
 
-- [ ] Record on the reporter's workspace scale: time from opening a file to its
-      own projection being `indexed` today, and the position of its package
-      siblings in the rebuild order (e.g. "sibling of the open file parsed at
-      87% of the build").
-- [ ] Write both numbers here; they are the baseline the child must beat.
+- [ ] Record on the synthetic workspace fixture: time from opening a file until
+      its own projection is `indexed` today, and the position of its package
+      siblings in the build order (e.g. "sibling of the open file parsed at 87% of
+      the build"). Write both numbers here; they are the baseline.
 
 ## 2. Demand set
 
 Files: `src/host/indexService.ts`
 Tests: `src/test/extension/indexService.test.ts`
 
-- [ ] `prioritize(uri)` from `registerOpenDocument` (and on save) marks the file
-      plus same-package files; store as a `Set<string>` with a `demandRevision`.
-- [ ] Cap at `DEMAND_MAX_FILES = 200`; when exceeded, keep the opened file and its
-      directory only and record the truncation for the status text.
+- [ ] `prioritize(uri)` from `registerOpenDocument` and save marks the file plus
+      same-package/include-group files as a `Set<string>` with a demand revision.
+- [ ] Cap `DEMAND_MAX_FILES = 200`: above cap keep opened file + its directory and
+      record truncation for status text.
 - [ ] Extend the set once the opened file is indexed and the engine reports
-      definition/reference targets (reuse the existing reverse map, no new op).
-- [ ] Test: opened file + 2 siblings are in the set; an unrelated file is not.
+      definition/reference targets (reuse the existing reverse map).
+- [ ] Test: opened + 2 siblings in set; unrelated file not; cap truncation reported.
 
-## 3. Priority lane
+## 3. Priority class wiring
 
-Files: `src/host/engine/engineWorkspace.ts`, `src/host/indexService.ts`
+Files: `src/host/engine/engineWorkspace.ts` (and the queue from liveness child)
+Tests: `src/test/extension/indexEngineWorkspace.test.ts`
 
-- [ ] `WorkPriority` on queued work; `demand` chain ahead of `background`,
-      behind `interactive`.
-- [ ] `background` drains only when no `interactive` request arrived in
-      `IDLE_MS = 750`; check between batches, never mid-batch.
-- [ ] Test: queue 50 background files, open one document, assert its
-      `loadMany`/`doc.open` frames precede at least the documented share of the
-      backlog (frame order, not wall clock).
+- [ ] Add `demand` class between interactive and background; background drains
+      only when no interactive request in `IDLE_MS = 750`, checked between 4 MiB
+      batches.
+- [ ] Test: queue 50 background files, open one document, assert the demand file's
+      `loadMany`/`doc.open` frames precede ≥90% of the background frames (frame
+      order assertion; 90% is the threshold).
 
-## 4. Window ordering
+## 4. Build window ordering
 
 Files: `src/host/indexService.ts`
 
-- [ ] The window loop takes demand head first, then background; on a demand
-      change it recomputes the head and continues, never restarts the build.
-- [ ] `buildGeneration` from `workspace-scale-index` is the only cancellation
-      mechanism; no partial window is left half-applied.
+- [ ] Per 4 MiB batch inside each window: take demand head first, then background;
+      on demand change recompute head, never restart the build.
+- [ ] `buildGeneration` remains the only cancellation mechanism; no partial batch
+      is left half-applied.
 
-## 5. Observability
+## 5. Validation demand order
 
-Files: `src/host/indexService.ts`, `src/host/engineStatus.ts`, status bar text
+Files: `src/host/validationService.ts`
+Tests: `src/test/extension/validationLifecycle.test.ts`
+
+- [ ] Process demand files first inside the validation pass/slice loop (or spend
+      validation budget on demand files first); publish demand file diagnostics
+      before the rest.
+- [ ] Test: snapshot of N files → demand file diagnostics published first.
+
+## 6. Observability
+
+Files: `src/host/indexService.ts`, `src/host/engineStatus.ts`
 
 - [ ] Progress payload `{ priority, demandPending, demandFiles }`; status tooltip
       shows it; one boot-log line per demand reorder.
 
-## 6. Correctness
+## 7. Correctness
 
-- [ ] Test: demand-first build on a synthetic workspace yields the same
+- [ ] Test: demand-first build on synthetic workspace produces the same
       `stats()`/snapshot as a discovery-order build.
-- [ ] Test: preemption during window 2 leaves no file reported `indexed` without
-      its projection present.
-- [ ] Freshness: a demand re-read invalidates that file's cached projection
-      before the next lookup answer.
+- [ ] Test: preemption during a window leaves no file reported `indexed` without
+      its projection.
+- [ ] Freshness: demand re-read invalidates cached projection before next lookup.
 
-## 7. Validate
+## 8. Validate
 
 - [ ] `npm run check-types`, `npm run lint`
 - [ ] `npm test` (index, validation, supervisor)
 - [ ] `npm run engine:smoke`, `npm run rust:test`
 - [ ] Manual at 100 MB: open the large file during a full rebuild; its rows and
-      cross-file lookups answer first, the build still completes.
+      cross-file lookups answer first; build completes.
 
 ## Rollback point
 
-Step 3 is the priority lane; removing `demand` from the ordering predicate returns
-to `index-validation-liveness` behaviour. Steps 2 and 5 are additive and can stay.
+Removing `demand` from the ordering predicate returns to
+`index-validation-liveness` behaviour. Demand set and progress fields are additive.

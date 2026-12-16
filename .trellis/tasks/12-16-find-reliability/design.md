@@ -2,69 +2,88 @@
 
 ## Boundary
 
-Two independent state machines, one per side:
+Two state machines, one per side:
 
 | Side | State | Owner |
 |---|---|---|
-Page | `query key → {requestId, status: pending\|settled}` | `src/webview/editorMonaco.ts` |
+Page | `query key → {requestId, requested}` | `src/webview/editorMonaco.ts` |
 Host | `requestId → answer` (exactly once) | `ecucCustomEditorProvider.handleFind` |
 
-Today the page's "pending" can be entered without an exit, and the host's answer
-is optional. Both must become total functions.
+Both must be total: every request is either answered or timed out, and every
+key that is entered has an exit.
 
 ## Page contract
 
 ```ts
-interface NativeFindEntry { requestId: number; settled: boolean }
-// nativeFindRequested: Map<string, number>  (key -> requestId)   [was Set]
-// one settle path used by result, error, timeout, invalidation:
-function settleNativeFind(key: string, outcome: FindOutcome): void
+// editorMonaco.ts
+nativeFindRequests: Map<number, string>           // requestId -> key
+nativeFindRequested: Set<string>                   // built key
+const FIND_TIMEOUT_MS = 35_000;                    // > doc.search 30 s engine timeout
+const FIND_HINT_MS = 2_000;
+
+function settleNativeFind(requestId: number, result: FindResult | undefined, error?: string): void
 ```
 
 Rules:
-- `settleNativeFind` is the only place that deletes from `nativeFindRequested`.
-- Deadline (`FIND_TIMEOUT_MS ≈ 10_000`): settle with `{matches: [], timedOut: true}`,
-  show one `Details` notice, allow a later re-ask.
-- A settled *empty* result stays cached but carries the revision it was computed
-  for (`12-16-incremental-search-freshness` adds the revision); a rebuild
-  revision bump clears it.
-- `applyNativeFindResult` caches regardless of widget state; only the re-render is
-  conditional (keeps the existing generation guard, spec
-  `editor-lifecycle.md` "generation-guarded").
+- `settleNativeFind` is the only place that deletes from `nativeFindRequests` and
+  `nativeFindRequested` and clears the per-request deadline timer.
+- On timeout: settle with an error result (`matches: [], total: 0, limited: false`),
+  initialise the cache entry for the key to empty only if absent, show one `Details`
+  status message, and allow a later search of the same key to post again.
+- `applyNativeFindResult` becomes a call to `settleNativeFind` followed by the
+  existing cache set and `refreshNativeFind` (which keeps its widget-state guard).
+- Whatever invalidates the cache clears the timers too.
 
 ## Host contract
 
 ```ts
 private async handleFind(message, session): Promise<void> {
+  let requestId = message.requestId;
   try {
     await session.engineOpening;
     const target = this.engineForFind(session);
-    if (!target) return void this.postFindError(...);
-    const result = await target.engine.searchDocument!(...);
-    await post({ type: 'findResult', requestId, result });
+    if (target === undefined) {
+      await this.postFindError(session, requestId,
+        'Search is unavailable because the engine document is not open');
+      return;
+    }
+    const result = await target.engine.searchDocument!(target.docId, message.query, message.options);
+    await session.panel.webview.postMessage({ type: 'findResult', requestId, result });
   } catch (error) {
-    this.noteEngineQuarantine?.(session);
-    await this.postFindError(session, message.requestId, describeError(error)); // never skips
+    await this.postFindError(session, requestId, describeError(error));
+  } finally {
+    // nothing else: every branch above posts exactly once or postFindError reports it
   }
+}
+
+private async postFindError(session, requestId, reason): Promise<void> {
+  try {
+    await session.panel.webview.postMessage({ type: 'findResult', requestId,
+      result: { matches: [], total: 0, limited: false }, error: reason });
+  } catch { /* disposed panel: nothing to answer */ }
 }
 ```
 
-`postFindError` must also survive a disposed panel (`try/catch` around
-`postMessage`), because a disposed panel is a normal race, not a failure.
+`postFindError` must not throw; the panel being disposed mid-answer is normal.
 
 ## Latency model
 
 First query = 1 engine round trip + queue wait. Queue wait is owned by
-`12-16-index-validation-liveness` (interactive lane); this task only records the
-number and must not add speculative caching of unread queries.
+`12-16-index-validation-liveness` (priority scheduler at `EngineClient` boundary);
+this task records numbers and adds no speculative caching of unread queries.
+Repeat query = page cache or (after the search-freshness child) host result cache.
 
-Deadline numbers (fixed here so the implementer does not invent them):
-`doc.search` has a 30 s engine timeout (`coreEngine.ts` `request` default), so the
-page deadline is **35 s** and a non-blocking "still searching" hint appears at
-2 s. A page timeout never aborts real work; it only releases the key so the next
-query is not blocked.
+## Tradeoffs
+
+- A page deadline can fire while the engine is still working on a genuinely slow
+  request. 35 s sits above the 30 s engine timeout so the engine's own error is
+  usually the one that settles; the page deadline only catches lost messages.
+- Releasing the key on timeout lets the next query re-post while the previous
+  attempt might still finish later; a late result for an old `requestId` is dropped
+  by `takeNativeFindQuery` because the id is already gone (generation-guarded rule
+  in `editor-lifecycle.md` "Find and replace").
 
 ## Rollout / rollback
 
-Page bookkeeping is self-contained; host try/catch is two lines. Both revert
-alone. Gate: the 20-query scenario in the PRD acceptance criteria.
+Host `try/catch/postFindError` and page deadline are independent commits. Gate:
+the 20-query webview test plus host test with refused target and disposed panel.

@@ -1,2 +1,2 @@
-{"file": ".trellis/spec/frontend/diff-matching.md", "reason": "Verify semantic pairing contract"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Gate list and code quality rules"}
+{"file": ".trellis/spec/frontend/diff-matching.md", "reason": "Verify semantic pairing contract after any algorithm change"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Diff child gates: rust:test, parity suite, types/lint"}

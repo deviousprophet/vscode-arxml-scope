@@ -1,111 +1,158 @@
-# Design — runtime recovery for editor, search, index/validation, diff
+# Design — runtime recovery, progressive/incremental engine, workspace scale
 
 ## Layering
 
 ```
-webview page (Monaco)  --postMessage-->  host provider  --CoreEngine-->  supervisor  --stdio-->  engine
-  find cache/dedup                        session/doc map                  process + doc ids       1 blocking loop
+webview page (Monaco) --postMessage--> host provider --CoreEngine--> supervisor --EngineClient --> engine
+ find cache/dedup rows/push/revision   sessions/doc ids    process + doc ids    pending map    1 blocking loop
 ```
 
-Four independent invariants are violated; they are fixed per layer, not by one
-big refactor.
+The engine is one blocking stdio loop (`rust/arxml-engine/src/main.rs:202-242`). The
+host writes one request frame at a time and waits for its last chunk before sending
+the next; `EngineClient.send` is the single chokepoint every op passes through.
+Consequences used throughout:
 
-### I1 — One live engine document per open editor (host)
+- Any latency seen by the user is: queue wait in the host + engine work of
+  requests already sent. A host-side scheduler that sees every op can bound the
+  extra wait to **one in-flight engine frame**.
+- `EngineWorkspace` only wraps `index.*` ops (`engineWorkspace.ts:19-33,91-155`).
+  Interactive `doc.*`, `text.*`, `diff.*`, `copy.*` go `EngineSupervisor.withDocument/
+  withEngine → CoreEngine` directly. A scheduler placed in `EngineWorkspace` cannot
+  order them.
+- `EngineClient.requestStream` resolves only after the `last` chunk
+  (`engineClient.ts:207-214,316-330`). "Streaming" today means frames are collected
+  then flat-mapped. Per-frame delivery needs a callback in `EngineClient`.
+- `MAX_FRAME = 64 * 1024 * 1024` (`engineClient.ts:82`), frame check at `:118-124`.
+  The 56 MiB threshold is only the *document text* upload path; one `index.load`
+  body is one frame, so a ~100 MB `index.load` is rejected.
 
-Today the id is only known *after* `openDocument` resolves
-(`ecucCustomEditorProvider.ts:1808`), and dispose is synchronous
-(`:636-645`). Contract to restore:
+## Invariants to restore or introduce
 
-- `openEngineDocument` records its in-flight promise on the session.
-- Panel dispose awaits (fire-and-forget is fine) the in-flight open, then closes
-  the id it produced; a session flag makes the late id immediately closed.
-- `EcucDocument.onDidDispose` path (`this.forget`) closes the engine id too, so
-  a document close without a panel dispose cannot leak.
-- "Close after dispose" is idempotent in the supervisor
-  (`engineSupervisor.ts:442-460` already tolerates an unknown id).
+- **I1 — One live engine document per open editor (host).** The dispose path must be
+  able to close the id an in-flight.open produces; `forget` must close too.
+  `LiveDocument.opening` is *not* needed: host ids are allocated only after
+  `engine.openDocument` resolves (`engineSupervisor.ts:212-215`), so provider-side
+  `await session.engineOpening` then close the produced id is the whole fix.
+- **I2 — Recoverable engine without a window reload.** `restart()` already clears
+  `failures`/`failedProcess` and reconnects (`engineSupervisor.ts:194-206`) and is
+  wired to `Restart Engine` (`engineStatus.ts:40-49,74-75`). The gap is message text
+  ("reload the window") and wiring the panel's Reload / open action to `restart()`
+  when `state === 'failed'`. Do not add a duplicate `recover()`.
+  Quarantine must attribute a *replay* crash: `openInProcess` currently restores
+  `activeUri` in `finally` and never sets `failedUri` (`:677-695`), so a crash
+  during replay names nothing. Set `failedUri` from the replay target around that
+  call instead of dropping `?? activeUri` (`:724`).
+- **I3 — Every user-visible request settles exactly once.** Page dedup keys are
+  released on result, error, timeout or invalidation; host `handleFind` answers in
+  `finally`.
+- **I4 — Interactive ops never wait behind background index/validation batches.**
+  One host priority queue (interactive > demand > background) at the `EngineClient`
+  boundary; index work yields between 4 MiB batches; background only when idle.
+- **I5 — Semantic degradation is explained, and parity is proven before changing
+  pairing.**
+- **I6 — Rows are installable incrementally once frame streaming exists**; page
+  model append must match `buildSyntheticDocument` output (header/braces/gaps/
+  annotations), not just append text lines.
+- **I7 — One revision, host-owned.** `document.version` is the only revision on
+  rows/matches; no engine-side revision is invented. Partial answers state it.
+- **I8 — Demand-first ordering** applies to both index and validation work.
 
-### I2 — Recoverable supervisor (host, pure)
+## Verified facts (evidence)
 
-`failed` is currently terminal for the session (`:104-130`, `:760-770`).
-Contract:
+| Fact | Evidence |
+|---|---|
+Open go-chunked above 56 MiB | `coreEngine.ts:315-317,330-355`
+100 MB `index.load` body is one frame > 64 MiB → rejected | `coreEngine.ts:417-419`, `engineClient.ts:82,118-124`, `main.rs:33` (512 MiB doc cap at `:37`)
+`doc.index` projects from an open document in chunks | `main.rs:583-592`, `coreEngine.ts:413-419`
+Dispose closes only a defined id; `forget` drops without close | `ecucCustomEditorProvider.ts:636-654`
+Id assigned after `await` | `ecucCustomEditorProvider.ts:1786-1793`
+`failed` rejects until `restart()`; `restart()` exists and is wired | `engineSupervisor.ts:194-206,506-509,763-774`, `engineStatus.ts:40-49,74-75`
+`crashedDocumentUri = failedUri ?? activeUri`; `activeUri` restored in `finally` everywhere | `engineSupervisor.ts:209-226,696,724`
+`recordFile` does not notify; rebuild notifies once | `indexService.ts:637-648,789-798`
+Validation debounces a notification storm to one pass + one rerun | `validationService.ts:311-340`
+Validation pass awaits `snapshotAsync()` queued behind index work | `validationService.ts:343-366`, `engineWorkspace.ts:116-118,198-220`
+Index notify triggers provider `push()` in every open panel | `ecucCustomEditorProvider.ts:617`, `push` `:496-538`
+Page accepts equal revision and rebuilds rows | `editorMonaco.ts:3200-3209,3239-3263`
+`recordFile` stores only counts/lineStarts, not `FileIndex` | `indexService.ts:789-798`
+Single-file `load` does not reset; `loadMany` resets via `loadBatches` batch 0 | `engineWorkspace.ts:162-175`
+Host edits go `doc.update` → `apply_value_edit`/`apply_field_edit` + `diff_rows` | `mod.rs:121-149`, `main.rs:996-1029`
+Host never calls `doc.resync` | no `resync` under `src/host`
+Model is nested `EcucDocumentModel` with global path/suffix index | `ecuc/mod.rs:34-41,64-65,93-107`
+Search is a full per-query scan; regex Unicode case-insensitive; UTF-16 offsets | `search.rs:6,105-118,205-278`
+`requestStream` collects until last chunk | `engineClient.ts:207-257,316-330`
+`doc.rows` builds all rows then chunks | `main.rs:550-579`
+`activeUri` restored; `openInProcess` never sets `failedUri` | `engineSupervisor.ts:659-695,724`
+`Restart Engine` command exists | `engineStatus.ts:40-49,74-75`
+`ROW_BATCH = 2_000` | `webviewProtocol.ts:59`
+Diff budget/fallback and page notice | `diff.rs:895,900,1315-1379`, `diffMonaco.ts:727-733,751`
+`nativeFindRequested` leaked on no answer; find cache invalidation sites | `editorMonaco.ts:2344-2357,2460-2468,2135,2310,2474,2936,3349`
+`applyNativeFindResult` already caches before widget-state guard | `editorMonaco.ts:2411-2418,2456`
+`handleFind` awaits `engineOpening` outside try; `openEngineDocument` catches open errors | `ecucCustomEditorProvider.ts:946-962,1816-1826`
+Defect list for `index-validation-liveness` draft contradicted by above | this table
 
-- `failed` stays the visible state, but the next explicit user action
-  (`Reload` in the panel, `Restart Engine`, opening another file) clears it and
-  retries once, with the existing backoff counter reset.
-- `unavailableError()` keeps its message; add a recovery command path instead of
-  a reload instruction.
-- Quarantine is attributed to the *request* (`failedUri`), never to
-  `activeUri`, when the failed request was not document-bound.
+## Corrections to the first plan draft
 
-### I3 — Find requests settle exactly once (webview + host)
+- "Terminal `failed` after 5 crashes, only reload clears": wrong, `Restart Engine` is
+  wired to `restart()`; keep only message/UX wiring.
+- "Wrong quarantine hits last-used doc; drop `?? activeUri`": idle exit has no
+  `activeUri` (restored in `finally`); the real bug is missing attribution on replay
+  crash, fix by setting `failedUri` in `openInProcess`.
+- "`LiveDocument.opening`": impossible as designed; provider-side await suffices.
+- "notify per file in `recordFile`; N validation passes per rebuild": wrong;
+  validation already collapses storms to one pass + rerun. The real issues are
+  validation `snapshotAsync` queued behind index loads and `notify → push()`
+  repainting open editors.
+- "`doc.resync` reparses whole doc": host never calls resync; edits go `doc.update`
+  with local value/field fast paths. Rework incremental parse around structural
+  edits + fallback reporting; no new `TextEdit` type colliding with `apply_change`.
+- "Progressive paint streams engine chunks": `requestStream` collects all frames;
+  need an `EngineClient` per-frame callback first. Acceptance must gate parse
+  progress signals, not only time-to-first-row.
+- "Lane split in `EngineWorkspace`": it sees only `index.*`; scheduler goes at
+  `EngineClient.send` / supervisor boundary.
+- "Multi-window rebuild via `loadMany` per window": each call resets batch 0; use
+  reset-once-per-build semantics or per-file `load`.
+- "100 MB open-doc indexed above the cap": single `index.load` frame exceeds the
+  64 MiB cap and is rejected; needs chunked index load (or explicit skip + notice).
+  This gap is owned by `workspace-scale-index`.
+- Incorrect early citations corrected in the table above: `DEFAULT_MAX_RESTARTS`
+  `:66`, `ROWS_PER_CHUNK` `main.rs:32`, `DATAGRAM_LIMIT` `coreEngine.ts:315`,
+  `MAX_DOCUMENT` `main.rs:37`, `ROW_BATCH` 2000.
 
-Page (`editorMonaco.ts:2344`): every entry added to `nativeFindRequested` must
-be released by exactly one of result, error, timeout, or invalidation. Host
-(`ecucCustomEditorProvider.ts:942`): `handleFind` must answer in `finally` so
-the page can never wait forever. Add a page-side timeout that posts a
-`findResult`-shaped error and clears the key.
+## Cross-cutting decisions
 
-Cold-query latency: the page already requests on first `findMatches` miss; the
-remaining cost is one engine round trip *plus* head-of-line blocking behind index
-work (I4). Fix ordering there, not by caching guesses.
-
-### I4 — Interactive work outranks background work (host scheduling)
-
-`EngineWorkspace.queue` serialises everything through the single engine loop.
-Contract:
-
-- Two lanes in the host: interactive (`doc.*`, `text.*`, `diff.*`) and
-  background (`index.*`). Background work yields between batches so an
-  interactive request can be sent in between.
-- Index rebuild notifies once per build (`publish()`), not per file.
-- Validation subscribes to a *revision* (or build completion), and skips a pass
-  when neither revision nor configuration changed since the last pass.
-
-Tradeoff: two lanes can reorder writes vs reads. Only reorder when the
-interactive operation does not depend on an index answer; `index.resolveTarget`
-and friends stay on the background lane.
-
-### I5 — Semantic degradation is reported, then eliminated if it is a bug
-
-- First establish parity: run the existing `src/test/parity` and
-  `src/test/core/diffModel.test.ts` semantic cases against the engine and record
-  mismatches (`semanticSkipped`, `semanticLimitReason`, paired row keys).
-- If parity holds, the report is UX: surface `semanticLimitReason` in the
-  panel's notice (`diffMonaco.ts:727`), with the count.
-- If parity fails, fix the engine path, and keep the parity case as a regression
-  test. Do not raise `SEMANTIC_SCORE_BUDGET` as the first move; measure first.
-
-## Wave 2 — progressive and incremental (added after the first four were planned)
-
-Same layering, two new invariant classes:
-
-```
-I6  Rows are installable in prefixes: engine → host → page must not buffer.
-    engine chunk → CoreEngine.onChunk → provider post → RowBatchStore prefix → append-only model
-I7  Every projection answer is revision-tagged, and revisions only move forward:
-    rows/search/diff answers carry revision; a stale answer is dropped, a partial
-    answer is re-asked. Incremental parse keeps the same revision contract.
-```
-
-I8  Work is ordered by user demand: interactive > open file + related set >
-    background, and background only when the user is idle.
-
-Consequence for design reviews: any new message that carries rows or matches must
-carry `revision`; any new engine op that mutates a document must bump it; any new
-background loop must declare its priority lane and its idle gate.
+- One host priority queue at the `EngineClient` boundary (`send`). Bound on
+  interactive wait = one in-flight engine frame. No engine-side priority queue
+  (needs protocol v2/threading).
+- Validation runs only when index revision or config changed, and reads the
+  snapshot through the same queue but does not start a new full pass while a build
+  is in progress (`whenEngineIndexSynced` exists; use its result to defer, not to
+  wait behind a snapshot that is itself queued).
+- Editor repaint is driven by document text changes, not index revisions: the
+  provider `push` subscription must compare the data the panel consumes (selected
+  definition/details for the current node) before posting.
+- Revision stays `document.version`; `findResult` gains `revision` and optional
+  `partial`.
+- All fixtures named: large document = `ARXML_LARGE_DOC_PROOF_MIB=100` harness
+  fixture (`largeDocumentProof.test.ts:91,97`); synthetic workspace = a builder
+  from `src/test/benchmarks/ecucLargeFixture.ts` (`buildEcucArxml`) over N files;
+  semantic diff = `src/test/benchmarks/diffSemanticBenchmark.ts` and
+  `src/test/core/diffModel.test.ts` fixtures.
 
 ## Verification strategy
 
-- Unit: supervisor state machine, find request bookkeeping, validation
-  scheduling — all existing pure seams (`engineSupervisor.test.ts`,
-  `src/test/webview`, `validationLifecycle.test.ts`).
-- E2E: one new scripted scenario (open large fixture → close → open second →
-  search/index/validation answer) using the existing harness
-  (`src/test/extension/customEditorHarness.ts`, `largeDocumentProof.test.ts`).
-- Rust: `cargo test` for diff parity fixtures and any engine change.
+- Unit: supervisor state machine (`engineSupervisor.test.ts`), find request
+  bookkeeping (`src/test/webview/findBridge.test.ts`, `rowBatches.test.ts`),
+  validation scheduling (`validationLifecycle.test.ts`), priority queue unit test.
+- E2E: new `openCloseReopen.test.ts` in `src/test/extension` using
+  `customEditorHarness.ts`; large fixture proof via `largeDocumentProof.test.ts`.
+- Rust: `cargo test` for search fixtures, diff parity fixtures and any engine
+  change; `engine:smoke`.
+- Commands must run `npm run compile-tests` before any direct `npx vscode-test`
+  invocation (`pretest` is bypassed otherwise).
 
 ## Rollout / rollback
 
-Each child lands independently behind existing behaviour (no new setting).
-Rollback is a revert per child; the parent merges only when the E2E scenario and
-the gates are green.
+Each child lands independently; no persisted state except the workspace index
+cache, which is disable-by-not-loading. Rollback per child; parent merges after E2E
+and gates green.

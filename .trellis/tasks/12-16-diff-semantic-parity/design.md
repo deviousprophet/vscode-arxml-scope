@@ -2,66 +2,66 @@
 
 ## Boundary
 
-The semantic pairing runs in Rust (`rust/arxml-core/src/diff.rs`) and has a
-TypeScript mirror (`src/core/diff/diffModel.ts`) used as reference and oracle.
-The panel is a pure renderer of `DiffDocument` (`src/webview/diffMonaco.ts`).
-
-So "the diff is not semantic anymore" has exactly three possible homes:
-plumbing (option lost), algorithm (pairing differs), or perception (degradation
-not explained). The task exists to decide which, with evidence, before code.
+Semantic pairing runs in Rust (`rust/arxml-core/src/diff.rs`), mirrored by the
+TypeScript reference (`src/core/diff/diffModel.ts`). The panel renders a
+`DiffDocument` (`src/webview/diffMonaco.ts`). "The diff is not semantic anymore"
+has three possible homes: plumbing, algorithm, or perception. Decide with
+evidence before code.
 
 ## Evidence pipeline
 
+Engine-vs-reference comparison must live where the engine client is available —
+`src/test/extension/*` or `src/test/parity/*` using the engine harness, not a
+TS-only `src/test/core/diffModel.test.ts` (that file cannot call the engine).
+
 ```ts
-// one fixture, two answers, one comparison
+// one fixture, two answers
 const engineDoc = await engine.computeDiff(left, right, { semanticMatching: true });
-const reference = buildDiffDocument(leftSide, rightSide, { semanticMatching: true });
-comparePairs(engineDoc, reference) // [{ leftKey, rightKey }] sorted, plus counts
+const reference = buildDiffDocument(leftModel, rightModel, { semanticMatching: true });
+// compare paired row keys, summary, semanticSkipped, semanticLimitReason
 ```
 
-Reported per fixture: `pairs`, `onlyEngine`, `onlyReference`, `summary`,
-`semanticSkipped`, `semanticLimitReason`.
-
-Fixtures (reuse existing ones where possible):
-1. rename of a container/parameter,
-2. substitution-learned rename (needs ≥2 examples),
-3. one oversized bucket (above the bucket limit → fallback path),
-4. one file above `SEMANTIC_SCORE_BUDGET` (250 000 scored pairs).
+Named fixtures:
+- `src/test/benchmarks/diffSemanticBenchmark.ts` (small rename / substitution cases),
+- `src/test/benchmarks/ecucLargeFixture.ts` (`buildEcucArxml`, scale knobs for
+  oversized module and 100 MB),
+- 100 MB diff uses the streamed path; per-case timeout must exceed the 60 s
+  `diff` stream request timeout (`coreEngine.ts`), or the case records that the
+  stream timeout fired and what the engine returned.
 
 ## Decision table
 
 | Evidence | Conclusion | Fix |
 |---|---|---|
-| pairs equal on 1-2, differ on 3-4, `semanticLimitReason` set | H1 perception | report the reason + count in the notice |
-| pairs differ on 1-2 (small cases) | H2 regression | fix Rust or TS, whichever disagrees with the documented rules in `.trellis/spec/frontend/diff-matching.md` |
-| a caller passes no engine / drops the option | H3 plumbing | route through `DiffPanel.open` |
-| pairs equal everywhere but the page lacks the toggle state | H1b UI state | fix `matchModeState` handling |
+pairs equal on small fixtures, differ on oversized/large, `semanticLimitReason` set | H1 perception | report reason + count in the notice |
+pairs differ on small rename/substitution fixtures | H2 regression | fix whichever side disagrees with `.trellis/spec/frontend/diff-matching.md`, parity test is the regression gate |
+a caller passes no engine / drops the option | H3 plumbing | route callers through the panel's engine path |
+pairs equal everywhere but page lacks toggle state | H1b UI state | fix match-mode state handling |
 
 ## Reporting contract (H1)
 
 `DiffDocument` already carries `semanticSkipped` and `semanticLimitReason`
-(`rust/arxml-core/src/diff.rs:145-152`, camelCase on the wire). Extend the
-notice payload only, not the row model:
+(camelCase on the wire, `diff.rs:141-152`). Extend the notice payload only:
 
 ```ts
-// diffProtocol.ts (host → page)
+// diffProtocol.ts (host -> page)
 { type: 'semanticSkip'; count: number; reason?: 'budget' | 'fallback' }
 ```
 
-Page renders "N container(s) not paired semantically · scoring budget" with an
-action that posts `{ type: 'matchMode', semantic: false }` (existing path).
-No new CSS beyond the existing notice slot (`showSemanticSkip`).
+Page renders "N container(s) not paired semantically · scoring budget" and an
+action posting the existing `matchMode` toggle (`applyMatchMode`). Reuse the
+existing `showSemanticSkip` slot (`diffMonaco.ts:727-733`, `:751`); no new
+layout. A preview shot via the `ux-review` skill is needed only if markup
+changes.
 
-## Non-goals / guardrails
+## Guardrails
 
-- Do not raise `SEMANTIC_SCORE_BUDGET` to "fix" a perception problem: on large
-  files that trades minutes of CPU for a few extra pairs.
-- Do not fork the algorithm in the page. One producer stays Rust.
-- The TypeScript mirror must keep failing loudly when it and Rust disagree —
-  that is the only guard against silent drift.
+- Do not raise `SEMANTIC_SCORE_BUDGET` first.
+- Do not fork pairing in the page. Rust stays the producer.
+- The TS reference must keep failing loudly on disagreement; that is the drift
+  guard.
 
 ## Rollout / rollback
 
-Evidence first (no behaviour change), then reporting (additive protocol), then
-algorithm only if the table says H2, as its own commit with the parity fixture as
-the regression gate.
+Evidence (no behaviour change) → reporting (additive protocol) → algorithm only if
+H2, alone, with the parity fixture as the gate.

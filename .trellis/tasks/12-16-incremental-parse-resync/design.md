@@ -1,72 +1,85 @@
-# Design — incremental parse and resync
+# Design — incremental parse (localize structural edits)
 
 ## Boundary
 
-`arxml_core::ecuc::Document` is `text + model + rows + suffix_index + options`
-(`rust/arxml-core/src/ecuc/mod.rs:40-120`). Rows and the edit projection are
-already incremental (`diff_rows`, `:148, 220-232`). What is missing is a mapping
-from an edited byte range to the model subtree that produced it.
+`arxml_core::ecuc::Document` is `text + nested EcucDocumentModel + rows +
+options + suffix/path indexes` (`rust/arxml-core/src/ecuc/mod.rs:34-120`).
+Local value/field edits are already incremental (`apply_changes` →
+`apply_value_edit` / `apply_field_edit` → `diff_rows`). The missing piece is
+mapping a structural text edit to the enclosing model subtree so a full
+`rescan()` is not required.
 
-## Change 1 — span map (scanner)
+## What exists (do not reinvent)
 
-```rust
-pub struct NodeSpan { start: usize, end: usize, depth: u16 }
-// model.nodes: Vec<Node>, model.spans: Vec<NodeSpan> parallel to nodes
-```
+- `Document::apply_change(&mut self, start, end, new_text) -> Patch`
+  (`mod.rs:121-123`), `apply_changes(&[(usize, usize, String)])`.
+- `Document::apply_value_edit` / `apply_field_edit` local fast paths.
+- `rescan()` full rebuild fallback and `diff_rows` patch answer.
+- `doc.update` op (`main.rs:996-1029`) with edits in UTF-16 offsets.
+- Global `PathSuffixIndex` and node index built in `Document::new`
+  (`mod.rs:64-65`).
 
-The scanner already knows element offsets (it emits ranges for rows/details); add
-the span to the node it creates instead of collecting it a second time. Keep the
-map sorted by `start` so "innermost enclosing node" is a binary search.
+## Change 1 — span map on the real model
 
-## Change 2 — range reparse
+Record each parsed node/element's source byte (or UTF-16) range while scanning
+(`ecuc/scanner.rs`), keyed by the node's identity (path/id) into the existing
+`EcucDocumentModel` structure, and keep it updated after every successful parse
+or localized reparse. Do not introduce a parallel flat node array. The map is
+owned by `Document` beside the model.
 
-```rust
-impl Document {
-    /// Applies one text replacement. `None` means "the caller must use the full path".
-    pub fn apply_change(&mut self, edit: TextEdit, options: &RowOptions) -> Option<Patch>;
-}
+## Change 2 — localized reparse in `apply_changes`
 
-pub enum TextEdit { Replace { start: usize, end: usize, text: String } }
-```
+When `apply_value_edit` and `apply_field_edit` both fail:
 
-Algorithm:
-1. Map `[start, end]` to the innermost node whose span contains it.
-2. Refuse (`None`) when the node is a root/package, the edit crosses its span
-   boundary, the encoding changed, or the new text does not parse.
-3. Re-scan only `[span.start - k, span.end + k]` with the same scanner in
-   "fragment" mode, splice `model.nodes`/`model.spans`, rebuild `suffix_index`
-   entries for that subtree, rebuild rows for the subtree, then `diff_rows`.
-4. Return the row patch; bump `revision`.
+1. Resolve `[start, end]` to the innermost enclosing node span using the map.
+   Refuse if the span is a root/package, the edit crosses the span boundary,
+   encoding changes, or size delta exceeds bound.
+2. Extract the enclosing subtree's text slice and run the existing scanner over
+   that slice (no new lookbehind constant: parse from the node's opening tag to
+   its closing tag plus the slice boundaries; if the slice does not parse cleanly,
+   refuse).
+3. Splice the reparsed subtree into the nested model keeping untouched node paths
+   and ids; rebuild the path/suffix index entries for that subtree (global index
+   stays global — update affected entries, do not rebuild everything when
+   avoidable; a measurement decides whether index update is already cheap).
+4. Rebuild rows for the subtree, then `diff_rows(&previous, &rows)` as today.
+5. Bump nothing in the engine (the host owns `document.version`, then sends the
+   patch as it already does for `doc.update`).
 
-Unknowns to settle in implementation: `k` (lookbehind/lookahead for unterminated
-tags), how `syscond`/`refs` caches are keyed (they may need subtree invalidation),
-and whether `suffix_index` is per node or global.
+On refusal: run today's full `rescan()` and mark the result as a full reparse in
+the op's response (`reparse: 'full'` vs `'local'`, additive field).
 
-## Change 3 — protocol
+## Change 3 — protocol (additive only)
 
-```ts
-// additive op
-'doc.change' -> { docId, start, end, text } => { patch: EngineRowPatch } | { reparse: 'full' }
-```
+Keep `doc.update` shape; add `reparse?: 'local' | 'full'` to its answer (or reuse
+an existing row-patch metadata field if present). No new `doc.change` op and no
+`TextEdit` type colliding with existing signatures. Host keeps `doc.update` for
+all buffer edits; chunked `doc.open` upload remains for large text.
 
-Host uses `doc.change` for buffer edits, keeps `doc.update` for row-only
-projections, keeps `doc.resync` (chunked, >56 MiB) as the full fallback. No
-existing op changes shape.
+## Change 4 — host preservation
 
-## Change 4 — identity preservation
+On a localized structural edit the host already applies the row patch and
+selection logic; keep `rememberPredictedId`/`restoreSelection` behaviour. On
+`reparse: 'full'` the host takes the existing full-patch path; log the refusal
+reason once per document in the boot log.
 
-Selection, predicted node id, folds and copied-dirty rows are keyed by node id
-(`nodeId` = structural path, `src/core/ecuc/nodeId.ts`). A subtree splice must
-therefore reuse ids for unchanged nodes. Test: edit one value, assert every other
-row id is unchanged and the focused id still resolves.
+## Open questions (real unknowns, listed here)
+
+- Span offsets: store byte or UTF-16 so `apply_changes` offsets match; scanner
+  already emits offsets for rows/details — reuse those.
+- Cache invalidation scope: references/definitions derived from the model must be
+  invalidated for the spliced subtree; measure whether the global suffix index
+  update is linear in the subtree or the document; if document-wide, include that
+  cost in the recorded ratio and state the fallback threshold.
+- Property corpus: reuse `src/test/fixtures` through the existing Rust tests for
+  splice-vs-full parity.
 
 ## Risk and fallback
 
-This is the highest-risk child. The refusal path is not a degraded mode: it is
-the current behaviour, so any doubt returns `reparse: 'full'`. Log the refusal
-reason once per document in the boot log.
+The refusal path is the current behaviour; any doubt returns full reparse. The
+fast path is never required for correctness.
 
 ## Rollback
 
-Disable `doc.change` in the host (one call site) to return to `doc.update`/
-`doc.resync`; the engine op can stay unused. No persisted state, no migration.
+A single feature gate in `apply_changes` (constant flag or refused always)
+returns to today's full rescan without protocol changes. No persisted state.

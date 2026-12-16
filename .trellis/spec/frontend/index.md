@@ -21,6 +21,7 @@
 | [State Management](./state-management.md) | Host/webview split, re-scan survival, persistence | Filled |
 | [Implicit state machines](../../../docs/agents/STATE_MACHINES.md) | Every lifecycle the app models, its owner, and which are explicit machines | Filled |
 | [Editor Lifecycle](./editor-lifecycle.md) | ECUC editor and diff panel sessions, protocol contracts, error matrix | Filled |
+| [Editor Lifecycle — Diff and Text Providers](./editor-lifecycle-diff-text.md) | Diff panel session, text-editor provider scenario, contracts and error matrix (split from editor-lifecycle.md) | Filled |
 | [Monaco](./monaco.md) | Synthetic ECUC documents, native find bridge, diff editor ownership, gutter actions, the intentional folding deviation | Filled |
 | [Diff Matching](./diff-matching.md) | Semantic rename pairing: candidate blocking, scores, deterministic budget, fallback, benchmark guards | Filled |
 | [Diff Parity](./diff-parity.md) | Pinned VS Code/Monaco release, upstream hashes, checked-in patch and ARXML adapters | Filled |

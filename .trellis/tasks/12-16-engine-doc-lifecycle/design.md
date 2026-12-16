@@ -2,66 +2,70 @@
 
 ## Boundary
 
-`EngineSupervisor` (pure, no `vscode`) owns process lifetime and host→process
-document ids. `EcucCustomEditorProvider` owns the session that borrows one id.
-The bug class is a **borrowed resource without an owner**: the id is created
-after an `await`, and the dispose path can only close what it can already see.
+`EngineSupervisor` (pure, no `vscode`) owns the process and host→process document
+ids. `EcucCustomEditorProvider` owns the `EditorSession` that borrows one id.
+The defect class is a borrowed handle whose creation is asynchronous while the
+dispose path is synchronous.
 
-## Contract to implement
+## 1. Provider release path
+
+`session.engineOpening` already exists (`ecucCustomEditorProvider.ts:620-622`,
+cleared in `finally`). Contract:
 
 ```ts
-// src/host/engine/engineSupervisor.ts (LiveDocument)
-interface LiveDocument {
-  id: number;            // host id, stable for the session
-  uri: string;
-  readText: EngineTextSource;
-  options: EngineRowOptions;
-  processId?: number;    // current process id, replaced after replay
-  opening?: Promise<number>; // NEW: in-flight first open for this process
+// ecucCustomEditorProvider.ts
+private release(session: EditorSession): Promise<void> {
+  // idempotent via session.released flag
+  // await session.engineOpening (swallow errors)
+  // if session.engineDocId !== undefined -> await this.engine.closeDocument(session.engineDocId)
+  // session.engineDocId = undefined
 }
-
-// closeDocument(docId) must:
-// 1. delete from this.documents (host id gone => no replay, no leak)
-// 2. await document.opening when present, then close the produced processId
-// 3. tolerate an unknown id (already true)
-// 4. never throw on a dead process (already true)
-
-// NEW recover(): clears `failed`, resets `failures`, re-runs ensureEngine()
 ```
 
-Provider side: the session owns a `closing` flag and the in-flight open promise.
-`panel.onDidDispose` and `document.onDidDispose` both call one `release(session)`
-which is idempotent; it awaits `engineOpening`, then closes whatever id exists.
+- `panel.onDidDispose` (`:636-645`) and the `document.onDidDispose` → `forget`
+  path (`:649-654`, subscription at `:582`) both call `release(session)`.
+- `openEngineDocument` stores the id on the session before returning to its
+  caller and checks `session.released` after the open resolves: if the session was
+  released during the open, close the freshly produced id immediately and keep
+  none.
+- The close itself stays fire-and-forget from the event handler (`void release`)
+  but is ordered: open resolves then close sent. `EngineSupervisor.closeDocument`
+  already tolerates unknown ids.
 
-## Quarantine rule
+## 2. Supervisor replay attribution
 
-Quarantine is a *document* fault, so it may only name a document the failed
-request belonged to. `failedUri` is set by `withDocument`/`openInProcess`
-(`engineSupervisor.ts:652-700`). Change `crashedDocumentUri()` to
-`this.failedUri` and drop the `?? this.activeUri` fallback, so a process exit
-with no request in flight quarantines nothing and the next open simply works
-(`:722-728`).
+`crashedDocumentUri()` returns `failedUri ?? activeUri`. `activeUri` is restored in
+`finally` in `openDocument`, `withDocument` and `openInProcess`, so an idle exit
+returns `undefined` — correct. A crash during replay happens inside
+`openInProcess`: set `failedUri = document.uri` in a `catch` when
+`isProcessFailure(error)` there (same shape as `withDocument` `:659-669`), before
+`finally` restores `activeUri`. Keep `?? activeUri` as a redundant fallback.
 
-Tradeoff: if a real document bug crashes the engine on replay, we lose the
-"this file is quarantined" hint. Mitigation: the replay failure repeats through
-`openInProcess`, which *does* set `failedUri`, so the hint returns on the retry.
+## 3. Recovery wiring (no new state machine)
 
-## Recovery model
+`restart()` (`engineSupervisor.ts:194-206`) already resets `failures`,
+`failedProcess` and reconnects. Add nothing to the `CoreEngine` interface. Changes:
 
-`failed` stays observable (status bar, health) but not terminal:
+- Panel Reload action: if supervisor `health().state === 'failed'` call
+  `engine.restart?.()` before reopening the document.
+- Opening a document (`openEngineDocument`): on `unavailable` / failed state call
+  `restart()` once and retry the open.
+- Text: replace "reload the window" phrasing in `unavailableError` and status
+  tooltips with "run ARXML Scope: Restart Engine or click Reload". Keep code
+  `unavailable`.
+- `engineStatus.ts` already calls `restart()`; no change beyond any text.
 
-- `recover()` = `failures = 0; failedProcess = false; setState('restarting'); ensureEngine()`.
-- Call sites: panel `Reload` action, `Restart Engine` command when state is
-  `failed`, and opening a new document when the state is `failed`.
-- `unavailableError()` keeps its text but loses "reload the window".
+## Tradeoffs
+
+- Fire-and-forget `release` means a close may race a subsequent engine restart
+  replay; acceptable because `closeDocument` deletes the host id from `documents`
+  before sending `doc.close`, so replay cannot pick it up. Order inside
+  `closeDocument`: delete host id, then send `doc.close`.
+- Awaiting `engineOpening` on dispose delays the close by the open duration; the
+  alternative (abort upload) needs protocol cancel tokens, out of scope.
 
 ## Rollout / rollback
 
-Supervisor change first (pure, testable), then provider release path. Both
-revert independently; the E2E open-close-reopen test is the gate.
-
-## Open question for the implementer
-
-Capture the real failure first (task PRD "Repro requirement"). If the observed
-cause is not one of the five listed, update the PRD rather than patching a
-plausible-but-wrong path.
+Provider release and supervisor attribution are independent commits; E2E test is
+the gate. Reverting attribution restores today's behaviour only for replay
+crashes.

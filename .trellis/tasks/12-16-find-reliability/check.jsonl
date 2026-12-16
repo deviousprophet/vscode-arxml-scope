@@ -1,2 +1,2 @@
-{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Generation-guarded find results"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Gate list and code quality rules"}
+{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Verify generation-guarded find results and find ownership"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Find child gates: types, lint, webview+host tests"}

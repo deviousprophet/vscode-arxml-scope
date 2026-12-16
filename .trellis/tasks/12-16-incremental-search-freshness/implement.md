@@ -1,61 +1,66 @@
 # Implement — incremental-search-freshness
 
-Depends on the settled-request contract from `12-16-find-reliability`
-(every `find` answers exactly once) — land that first.
+Depends on `12-16-find-reliability` (settled-request contract); uses
+`12-16-progressive-first-paint` for partial-row signals. Do not start before
+find-reliability.
 
 ## 1. Measure
 
-- [ ] Record engine `doc.search` duration on the 100 MB fixture for: cold, repeat,
-      after a one-row edit. Store the numbers here.
+- [ ] Record engine `doc.search` duration on the 100 MB fixture for: cold,
+      repeat, after a one-row edit. Store the numbers here.
 
 ## 2. Revision on the wire
 
-Files: `src/core/searchModel.ts`, `src/host/engine/coreEngine.ts`,
-`src/host/ecucCustomEditorProvider.ts`, `src/webviewProtocol.ts`
+Files: `src/core/searchModel.ts`, `src/host/ecucCustomEditorProvider.ts`,
+`src/webview/editorMonaco.ts`
+Tests: `src/test/extension/ecucCustomEditor.test.ts`,
+`src/test/webview/findBridge.test.ts`
 
-- [ ] Add `revision: number` to `FindResult` (engine fills it from the document
-      revision it searched) and to the `findResult` message.
-- [ ] `handleFind` passes `message.baseRevision` and returns the revision it
-      actually searched; the page stores it with the cache entry.
-- [ ] Page: reject an answer whose revision is older than `documentModel.revision`.
+- [ ] Add optional `revision?: number` and `partial?: boolean` to `FindResult`
+      (host-stamped; engine output unchanged).
+- [ ] `handleFind` stamps `revision: session.document.version` and `partial` while
+      a row stream is in flight.
+- [ ] Page: store revision with each cache entry; drop an answer older than the
+      page's current document revision; re-ask revealed query.
 
-## 3. Per-row haystack index (engine)
+## 3. Host revision-keyed cache
 
-Files: `rust/arxml-core/src/search.rs`, `rust/arxml-core/src/ecuc/mod.rs`
+Files: `src/host/ecucCustomEditorProvider.ts`
+Tests: `src/test/extension/ecucCustomEditor.test.ts`
 
-- [ ] Keep a lazily built per-row lowercase haystack (label, value, meta parts)
-      with the row revision; rebuild only rows whose text changed.
-- [ ] `search_rows` uses the haystack for the literal case-insensitive path and
-      falls back to the existing matcher for regex/whole-word.
-- [ ] Invalidate per row in `Document::apply`/`update` where rows are already
-      patched; no full rebuild.
+- [ ] Per-session `findCache` keyed by `query+options` with `revision`; cleared
+      when `document.version` changes, on close/dispose; capped at 32.
+- [ ] In `handleFind`, serve from cache when revision matches; count engine
+      `doc.search` ops in a test and assert repeat query makes zero new ops.
 
-## 4. Revision-keyed result cache (engine)
+## 4. ASCII case-insensitive haystack (engine)
 
-Files: `rust/arxml-engine/src/main.rs`
+Files: `rust/arxml-core/src/search.rs` (and document struct)
+Tests: Rust search module tests + existing fixtures
 
-- [ ] Cache the last N (query, options, revision) → `SearchResult` answers per
-      document; drop every entry when the document revision changes, except
-      entries tagged with the rows they used (row-scoped invalidation).
-- [ ] Cap memory; the cache is an optimisation, never a source of truth.
+- [ ] Lazily build per-row ASCII-lowercased haystack with field span offsets,
+      used only for plain ASCII literal case-insensitive queries on ASCII rows.
+      Fallback to existing matcher otherwise.
+- [ ] Drop/rebuild haystack on document change (simplest correct invalidation).
+- [ ] Tests: existing search fixtures produce identical matches/totals/`limited`
+      and offsets for both paths; add a non-ASCII row/query test asserting fallback.
 
-## 5. Freshness for partial parses
+## 5. Re-ask on revision advance
 
-Files: `src/webview/editorMonaco.ts`, `src/host/ecucCustomEditorProvider.ts`
+Files: `src/webview/editorMonaco.ts`
 
-- [ ] When a search arrives while rows are still streaming, answer for the
-      current revision and mark the result `partial: true`.
-- [ ] On the next revision advance, re-ask the last revealed query once
-      (reuse `refreshRevealedFind`); never leave a partial result as final.
+- [ ] After row patch/stream completion invalidates cache, re-ask the revealed
+      query once (`refreshRevealedFind`); never leave a partial answer as final.
+- [ ] Test: partial answer refreshed after stream completes; stale answer dropped.
 
 ## 6. Validate
 
-- [ ] Rust: search fixtures produce identical results; add a
-      changed-row-only-cost test using the existing bench harness.
-- [ ] Webview: stale answer is rejected; partial answer is refreshed.
-- [ ] `npm run check-types`, `npm run lint`, `npm test`, `npm run rust:test`.
+- [ ] Rust: search fixtures identical; `cargo test -p arxml-core`
+- [ ] Webview + host tests for stale/partial/cached cases
+- [ ] `npm run check-types`, `npm run lint`, `npm test`, `npm run rust:test`
+- [ ] Re-record step 1 numbers and write the result here.
 
 ## Rollback point
 
-Steps 2 and 5 are protocol/UX only. Step 3-4 are the engine optimisation and can
-be reverted alone without changing match semantics.
+Steps 2/5 are protocol/UX; step 3 provider cache; step 4 engine optimization.
+Each reverts alone with no persisted state.

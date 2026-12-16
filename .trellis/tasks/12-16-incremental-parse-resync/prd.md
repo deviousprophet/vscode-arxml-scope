@@ -1,51 +1,74 @@
-# PRD — Incremental parse and resync for large files
+# PRD — Incremental parse for large files (extend the local-edit fast path)
 
 ## Problem
 
-Opening or editing a large ECUC file costs a full document parse. After an edit
-the host re-uploads the whole buffer (`doc.resync`), and the engine rebuilds rows
-from the whole model, so cost tracks file size instead of the size of the change.
-With the progressive paint work in place the user sees rows sooner, but the
-engine is still doing linear work that a local edit does not require.
+Opening a large (~100 MB) ECUC file and editing it costs full work: opening
+parses the whole XML, and an edit either stays on a fast value/field path or falls
+back to a full document rescan. The user wants parse cost to track the change,
+not the file size, and wants the up-to-date parsed data whenever interacting.
 
-## Confirmed facts in scope
+## Verified facts (evidence in design.md)
 
-1. `Document::new` scans and builds the whole model at open
-   (`rust/arxml-core/src/ecuc/mod.rs:60-70, 100-120`); rows are built eagerly.
-2. `doc.update` already answers a row patch (`diff_rows`,
-   `rust/arxml-core/src/ecuc/mod.rs:148, 220-232`), so *row* projection is
-   incremental today; model parsing is not.
-3. `doc.resync` (chunked, `main.rs:440-527`) replaces the text and re-parses the
-   whole document; the host re-uploads above the 56 MiB threshold
-   (`src/host/engine/coreEngine.ts:330-390`).
-4. Nothing records which XML byte range produced which row/subtree, so a local
-   edit cannot be mapped to a reparse range.
+1. **Open parses everything.** `Document::new` scans and builds the whole model
+   eagerly (`rust/arxml-core/src/ecuc/mod.rs:60-120`). Engine `doc.open` runs this
+   inside one blocking frame.
+2. **Local edits are already incremental.** Host edits go `doc.update` →
+   `Document::apply_changes` (`ecuc/mod.rs:121-149`), which tries
+   `apply_value_edit` and `apply_field_edit` and answers a `diff_rows` row patch;
+   anything else replaces the text and calls a full `rescan()` + `diff_rows`.
+   Host never calls `doc.resync` (no reference in `src/host`); chunked resync
+   exists only for opening large text.
+3. **The model is nested** (`EcucDocumentModel`) with a global
+   `PathSuffixIndex` built from `model.path_index` and a node index
+   (`ecuc/mod.rs:34-41,64-65,93-107`). There is no flat `model.nodes`/span array
+   and no per-node suffix index. `apply_change(start, end, &str)` already exists
+   with that signature (`mod.rs:121-123`); do not propose a colliding
+   `TextEdit` signature.
+4. There is no byte-range→node map, so structural edits (renaming a package,
+   moving a container, inserting an element) cannot be localized and always hit
+   the full rescan fallback.
 
-## Acceptance criteria
+## Requirements / acceptance criteria
 
-- A single-value edit on the large fixture costs a bounded, measured fraction of
-  a full open; the ratio is recorded in this task.
-- Reopening a large file after a save re-uses whatever parse state is still valid
-  instead of a full scan when the file changed only inside a known range.
-- Row identity is preserved across a range reparse: node ids, selection, folds and
-  copied-dirty rows survive (asserted by test, reusing the existing rescan tests).
-- Any edit the incremental path cannot localise (top-level restructure, encoding
-  change, moved subtree, parse error) falls back to the full path and says so in
-  the boot log; correctness never depends on the fast path.
-- A malformed region after an edit reports the same diagnostics as a full parse.
+- **Structural edit localization behind a measured fast path.** For a structural
+  edit inside one container/package (inserting/deleting/renaming one element),
+  the engine reparses only the enclosing subtree and answers a row patch:
+  unchanged rows keep identical ids and values; a test asserts the count of
+  rescanned bytes/nodes is bounded by the subtree, not the document size.
+- **Reported and measured:** `implement.md` records full open, single-value edit,
+  and single-structure-edit cost on the 100 MB fixture before/after; the gate is
+  that structural-edit cost is ≤ 25% of full-open cost on the fixture and the
+  single-value-edit cost does not regress.
+- **Fallback is the current path.** Any edit that cannot be localized (encoding
+  change, top-level package move, crossing subtree boundary, malformed new XML,
+  size above threshold) returns to today's full `rescan()` path, and reports
+  `reparse: 'full'` (or an equivalent flag) in the `doc.update` answer so the host
+  and boot log can record it. Correctness never depends on the fast path.
+- **Same answers as a full parse.** For fixture edits through the incremental
+  path and the full path, the resulting rows, node ids, references/definitions
+  and diagnostics are identical (property-style over the fixture corpus); a
+  malformed region after an edit reports the same diagnostics as a full parse.
+- **Node identity preserved:** selection, predicted node id, folds and
+  copied-dirty rows survive a localized structural edit (reuse existing
+  `rescan`/`structureEdit` tests).
 - Gates: `npm run check-types`, `npm run lint`, `npm test`, `npm run rust:test`,
   `npm run engine:smoke`.
 
 ## Out of scope
 
-- Streaming/partial paint (see `12-16-progressive-first-paint`).
-- Search indexing (see `12-16-incremental-search-freshness`).
-- Workspace index incremental build (already parallel in
-  `rust/arxml-core/src/index/workspace.rs`; separate concern).
-- Parser rewrite (no new XML crate).
+- Streaming/partial paint (`12-16-progressive-first-paint`).
+- Search (`12-16-incremental-search-freshness`).
+- Workspace index incremental build (separate concern; see
+  `12-16-workspace-scale-index`).
+- Parser rewrite / new XML crate.
 
 ## Risk
 
-This is the highest-risk child: it touches the parser and the row identity that
-selection, edits and copy rely on. Land it last, behind the fallback, with the
-existing `rescan`/`structureEdit` suites as the safety net.
+Highest-risk child: touches parser and row identity. Land last behind the
+fallback; keep the existing `rescan`/`structureEdit` suites green.
+
+## Dependency
+
+Depends on `12-16-progressive-first-paint` and
+`12-16-incremental-search-freshness` (revision semantics for a partially built
+row set).
