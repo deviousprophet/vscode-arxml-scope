@@ -97,6 +97,30 @@ Cross-file checks (definitions/references) therefore cannot see a 100 MB file fr
 disk at default settings. Do not "fix" that by raising the default here; if a fix
 needs it, raise it as its own decision with a memory measurement.
 
+## Workspace scale target (constraint added 2026-12-16)
+
+The project workspace is **very large**: many files across many SW packages, not
+a handful of ARXML files. Exact numbers are still to be confirmed by the reporter
+(files, total MB, modules per file, single- vs multi-root); until then, treat the
+existing per-file behaviour below as the scale risk list. All code-confirmed:
+
+| Behaviour today | Where | Consequence at scale |
+|---|---|---|
+Discovery returns every match at once | `IndexService.collectRebuildFiles` → `vscode.workspace.findFiles('**/*.arxml')` | one array of every file in the workspace |
+Host reads **all** text before loading any | `readRebuildTexts` accumulates `{uri, text}[]` | host peak memory ≈ sum of all file texts |
+Every rebuild re-reads every file | `runRebuild` → `collectRebuildFiles` | no cross-build incrementality; cost is O(workspace) |
+Every engine restart replays every indexed file | `EngineWorkspace.replay` → `reloadTexts` + `loadMany` | a crash costs a full workspace re-read and re-parse |
+Snapshot is one JSON document | `index.snapshot`, split into ≤32 MiB frames | host holds a second full copy transiently |
+Batch size, not file-parallel | `LOAD_BATCH_CHARS = 4 MiB`; `parse_files` parallel per batch | parallelism is bounded by batch composition |
+Validation walks the whole snapshot | `validateWorkspaceSlices` with a budget | long passes; budget expiry must not be reported as "done" |
+Index memory | `WorkspaceIndex` keeps elements/definitions per file + reverse map per generation | grows with elements, not just files |
+
+What this changes in the plan: `12-16-index-validation-liveness` only stops the
+*amplification* (notify-per-file, validation storms, head-of-line blocking). It
+does **not** make a large workspace build incremental, and it does not bound
+host/engine memory. That is a separate deliverable — see the scale question at the
+end of `HANDOFF.md`.
+
 ## Cross-child acceptance criteria
 
 1. A scripted run opens a large fixture, closes it, opens a second fixture and

@@ -45,6 +45,10 @@ status bar spinner never settling and editor features waiting behind it.
 - Multi-process or worker-thread engine (out of budget; the lane split is the
   fix).
 - Index settings/semantics (`maxFileSizeMB`, excludes).
+- Cross-build incremental workspace indexing, streaming discovery, bounded
+  host/engine memory and replay-free restart. Those are workspace-scale work, not
+  liveness fixes; see "Workspace scale target" in the parent PRD and the scale
+  question in `HANDOFF.md`. Do not let this child's numbers imply they are solved.
 
 ## Dependency
 

@@ -78,6 +78,13 @@ with "feels faster":
 
 ## Known open questions (decide, then write the answer into the task)
 
+0. **Workspace scale numbers are missing.** The reporter confirmed the workspace
+   is very large (many files, many SW packages) but not how large. Before
+   `12-16-index-validation-liveness` measures, obtain and record: number of
+   `*.arxml` files, total MB on disk, largest single file, modules per file,
+   single- or multi-root, and whether generated/vendor trees are excluded via
+   `arxmlScope.index.exclude`. Without those, any "time to idle" bound is
+   meaningless, and the workspace-scale deliverable below cannot be sized.
 1. **"Large" is resolved: ~100 MB of ARXML.** All timings use that fixture
    (`ARXML_LARGE_DOC_PROOF_MIB=100`). Do not silently shrink it to 60 MiB for a
    nicer number; if a measurement is impossible at 100 MB, record why in the
