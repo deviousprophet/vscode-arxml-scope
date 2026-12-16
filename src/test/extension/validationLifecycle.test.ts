@@ -210,6 +210,29 @@ suite('validation lifecycle', () => {
 		}
 	});
 
+	test('VALID-14 an incomplete rebuild defers validation until every window completes', async () => {
+		const fake = createFakeIndexService();
+		fake.rebuildIncomplete = true;
+		const service = serviceFor(fake);
+		try {
+			await waitFor('the deferred outcome', () => !service.isRunning && service.lastPass?.outcome === 'incomplete');
+			assert.strictEqual(fake.snapshotCalls, 0, 'an incomplete windowed build is never snapshotted');
+			assert.strictEqual(fake.idleCalls, 0, 'validation does not wait on a build mid-window');
+			assert.strictEqual(service.lastPass?.deferred, true);
+			assert.match(service.statusText(), /waiting for index/);
+
+			fake.rebuildIncomplete = false;
+			fake.revision++;
+			fake.notify();
+			await waitFor('the completed snapshot', () => fake.snapshotCalls === 1);
+			fake.resolveNext([]);
+			await waitFor('the published outcome', () => !service.isRunning);
+			assert.strictEqual(service.lastPass?.outcome, 'published');
+		} finally {
+			service.dispose();
+		}
+	});
+
 	test('VALID-13 a complete pass is gated by index revision and validation config', async () => {
 		const fake = createFakeIndexService();
 		const service = serviceFor(fake);

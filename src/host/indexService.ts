@@ -970,6 +970,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		}
 		this.lastIndexedAt = Date.now();
 		this.publish();
+		this.notify();
 	}
 
 	private startWatcher(): void {
@@ -1102,6 +1103,11 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	/** Test/API view: whether the last rebuild was superseded before all windows. */
 	get lastIncomplete(): boolean {
 		return this.lastBuildIncomplete;
+	}
+
+	/** True until the active build or its queued successor has completed every window. */
+	get rebuildIncomplete(): boolean {
+		return this.building || this.lastBuildIncomplete;
 	}
 
 	/** Flush the persisted projection cache now instead of waiting for the debounce. */

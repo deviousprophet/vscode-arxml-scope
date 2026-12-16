@@ -18,6 +18,8 @@ export interface FakeIndexService {
 	readonly idleCalls: number;
 	/** What `whenEngineIndexSynced` reports: `false` models a busy queue. */
 	synced: boolean;
+	/** What `rebuildIncomplete` reports: `true` models a multi-window build in progress. */
+	rebuildIncomplete: boolean;
 	/** Monotonic index revision used by the validation revision gate. */
 	revision: number;
 	subscribe(listener: () => void): IndexSubscription;
@@ -52,7 +54,7 @@ export function fakeFile(
 export function createFakeIndexService(): FakeIndexService {
 	let listener: (() => void) | undefined;
 	const pending: PendingSnapshot[] = [];
-	const state = { snapshotCalls: 0, idleCalls: 0, synced: true, revision: 0 };
+	const state = { snapshotCalls: 0, idleCalls: 0, synced: true, rebuildIncomplete: false, revision: 0 };
 	const takePending = (): PendingSnapshot => {
 		const next = pending.shift();
 		if (next === undefined) {
@@ -72,6 +74,12 @@ export function createFakeIndexService(): FakeIndexService {
 		},
 		set synced(value: boolean) {
 			state.synced = value;
+		},
+		get rebuildIncomplete() {
+			return state.rebuildIncomplete;
+		},
+		set rebuildIncomplete(value: boolean) {
+			state.rebuildIncomplete = value;
 		},
 		get revision() {
 			return state.revision;

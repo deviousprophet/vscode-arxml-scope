@@ -427,8 +427,11 @@ export class ValidationService implements vscode.Disposable {
 
 	/** Do not race the index: a busy build defers the pass without queueing a snapshot. */
 	private async snapshot(): Promise<readonly FileIndex[] | undefined> {
+		if (this.index.rebuildIncomplete) {
+			return undefined;
+		}
 		const synced = await this.index.whenEngineIndexSynced({ timeoutMs: IDLE_WAIT_MS });
-		if (!synced) {
+		if (!synced || this.index.rebuildIncomplete) {
 			return undefined;
 		}
 		return this.index.snapshotAsync();
