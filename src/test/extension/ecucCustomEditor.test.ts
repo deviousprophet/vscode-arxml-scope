@@ -351,4 +351,75 @@ suite('ECUC custom editor lifecycle', () => {
 		backup.delete();
 		restored.dispose();
 	});
+
+	test('a find without an open engine answers with a findResult error', async () => {
+		const { stub } = await openFixture();
+		const posted: Array<{ type?: string; requestId?: number; result?: unknown; error?: string }> = [];
+		const webview = stub.panel.webview as unknown as {
+			postMessage(message: unknown): PromiseLike<boolean>;
+		};
+		const original = webview.postMessage;
+		webview.postMessage = (message: unknown) => {
+			posted.push(message as { type?: string; requestId?: number; result?: unknown; error?: string });
+			return original.call(webview, message);
+		};
+		try {
+			await stub.send({
+				type: 'find',
+				requestId: 41,
+				query: 'value',
+				options: { caseSensitive: false, wholeWord: false, regex: false }
+			});
+			await waitFor('the unavailable engine find answer', () =>
+				posted.some((message) => message.type === 'findResult' && message.requestId === 41)
+			);
+			const answer = posted.find(
+				(message) => message.type === 'findResult' && message.requestId === 41
+			);
+			assert.ok(answer !== undefined);
+			assert.strictEqual(
+				answer.error,
+				'Search is unavailable because the engine document is not open'
+			);
+			assert.deepStrictEqual(answer.result, { matches: [], total: 0, limited: false });
+		} finally {
+			webview.postMessage = original;
+		}
+	});
+
+	test('a find refused by a disposed panel resolves without an unhandled rejection', async () => {
+		const { stub } = await openFixture();
+		const webview = stub.panel.webview as unknown as {
+			postMessage(message: { type?: string }): PromiseLike<boolean>;
+		};
+		const original = webview.postMessage;
+		let attempts = 0;
+		webview.postMessage = (message: { type?: string }) => {
+			if (message !== null && typeof message === 'object' && message.type === 'findResult') {
+				attempts += 1;
+				return Promise.reject(new Error('The webview is disposed'));
+			}
+			return original.call(webview, message);
+		};
+		const unhandled: unknown[] = [];
+		const onUnhandledRejection = (reason: unknown): void => {
+			unhandled.push(reason);
+		};
+		process.on('unhandledRejection', onUnhandledRejection);
+		try {
+			await stub.send({
+				type: 'find',
+				requestId: 42,
+				query: 'value',
+				options: { caseSensitive: false, wholeWord: false, regex: false }
+			});
+			await waitFor('the disposed panel find attempt', () => attempts === 1);
+			await sleep(50);
+			assert.deepStrictEqual(unhandled, []);
+			assert.strictEqual(attempts, 1, 'postFindError tries once and swallows the rejection');
+		} finally {
+			process.removeListener('unhandledRejection', onUnhandledRejection);
+			webview.postMessage = original;
+		}
+	});
 });

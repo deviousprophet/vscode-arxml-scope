@@ -17,7 +17,7 @@ import type {
 	EditorRowPatch,
 	MonacoSettings
 } from '../webviewProtocol';
-import type { FindMatch, FindOptions } from '../core/searchModel';
+import type { FindMatch, FindOptions, FindResult } from '../core/searchModel';
 import {
 	buildSyntheticDocument,
 	displayForRaw,
@@ -48,6 +48,7 @@ import { localValueError } from '../core/ecuc/valueValidation';
 import { createEditorHistory, historyRowId, type EditorHistoryEntry } from './editorHistory';
 import { createEcucEditor, defineEcucTheme, ensureMonacoEnvironment, monaco, setModelFolding } from './monaco/setup';
 import { installFindBridge, startFindController, type MonacoFindMatch } from './monaco/findBridge';
+import { FindRequestLifecycle } from './monaco/findRequestLifecycle';
 import { EditorToolbar, type DirtyBlock } from './components/toolbar/toolbar';
 import {
 	getSidebarState,
@@ -96,10 +97,6 @@ let model: monaco.editor.ITextModel | undefined;
 let editorToolbar: EditorToolbar | undefined;
 let selectedId: string | undefined;
 let subtreeIds = new Set<string>();
-interface NativeFindQuery {
-	query: string;
-	options: FindOptions;
-}
 interface NativeFindState {
 	isRevealed: boolean;
 	isReplaceRevealed: boolean;
@@ -125,11 +122,13 @@ interface ReplaceTarget {
 	end: number;
 }
 type EditorMessage<T extends EditorProviderToWebview['type']> = Extract<EditorProviderToWebview, { type: T }>;
-let nativeFindCache = new Map<string, MonacoFindMatch[]>();
-let nativeFindQueries = new Map<string, NativeFindQuery>();
-let nativeFindRequested = new Set<string>();
-let nativeFindRequests = new Map<number, string>();
-let nativeFindRequestId = 0;
+const nativeFind = new FindRequestLifecycle<MonacoFindMatch>({
+	toMatches: nativeFindMatches,
+	post: (requestId, query, options) => postToHost({ type: 'find', requestId, query, options }),
+	refresh: refreshNativeFind,
+	reportError: (message) => setDetailsStatus({ message, kind: 'warn' }),
+	reportHint: () => setDetailsStatus({ message: 'Still searching...' })
+});
 let nativeReplaceRequestId = 0;
 let applyingModel = false;
 /** True while a host document/patch is replacing the model and the selection. */
@@ -2329,10 +2328,6 @@ function repaintLine(line: number, row: EcucRow): void {
 	pushModelLine(line, nextLine.text);
 }
 
-function nativeFindKey(query: string, options: FindOptions): string {
-	return `${options.caseSensitive ? 1 : 0}|${options.wholeWord ? 1 : 0}|${options.regex ? 1 : 0}|${query}`;
-}
-
 function nativeFindOptions(isRegex: boolean, matchCase: boolean, wordSeparators: string | null): FindOptions {
 	return {
 		caseSensitive: matchCase,
@@ -2342,22 +2337,11 @@ function nativeFindOptions(isRegex: boolean, matchCase: boolean, wordSeparators:
 }
 
 function requestNativeFind(query: string, options: FindOptions): void {
-	if (query === '') {
-		return;
-	}
-	const key = nativeFindKey(query, options);
-	if (nativeFindCache.has(key) || nativeFindRequested.has(key)) {
-		return;
-	}
-	nativeFindRequested.add(key);
-	nativeFindQueries.set(key, { query, options });
-	const requestId = (nativeFindRequestId += 1);
-	nativeFindRequests.set(requestId, key);
-	postToHost({ type: 'find', requestId, query, options });
+	nativeFind.request(query, options);
 }
 
 function nativeMatchesFor(query: string, options: FindOptions): MonacoFindMatch[] {
-	return nativeFindCache.get(nativeFindKey(query, options)) ?? [];
+	return nativeFind.matches(query, options);
 }
 
 function mapNativeMatches(result: { matches: FindMatch[] }): MonacoFindMatch[] {
@@ -2445,26 +2429,8 @@ function startNativeFind(
 	startFindController(controller, state, query, options);
 }
 
-function applyNativeFindResult(requestId: number, result: { matches: FindMatch[] }, error?: string): void {
-	const query = takeNativeFindQuery(requestId);
-	if (query === undefined) {
-		return;
-	}
-	if (error !== undefined) {
-		setDetailsStatus({ message: error, kind: 'warn' });
-	}
-	nativeFindCache.set(nativeFindKey(query.query, query.options), nativeFindMatches(result, error));
-	refreshNativeFind(query.query, query.options);
-}
-
-function takeNativeFindQuery(requestId: number): NativeFindQuery | undefined {
-	const key = nativeFindRequests.get(requestId);
-	if (key === undefined) {
-		return undefined;
-	}
-	nativeFindRequests.delete(requestId);
-	nativeFindRequested.delete(key);
-	return nativeFindQueries.get(key);
+function applyNativeFindResult(requestId: number, result: FindResult, error?: string): void {
+	nativeFind.applyResult(requestId, result, error);
 }
 
 function nativeFindMatches(result: { matches: FindMatch[] }, error: string | undefined): MonacoFindMatch[] {
@@ -2472,10 +2438,7 @@ function nativeFindMatches(result: { matches: FindMatch[] }, error: string | und
 }
 
 function invalidateNativeFind(): void {
-	nativeFindCache.clear();
-	nativeFindQueries.clear();
-	nativeFindRequested.clear();
-	nativeFindRequests.clear();
+	nativeFind.invalidate();
 	refreshRevealedFind();
 }
 
@@ -2522,7 +2485,7 @@ function nativeReplaceTarget(): ReplaceTarget | undefined {
 }
 
 function replaceTargetAtCurrentMatch(state: NativeFindState): ReplaceTarget | undefined {
-	const matches = nativeFindCache.get(nativeFindKey(state.searchString, findOptionsFromState(state))) ?? [];
+	const matches = nativeFind.matches(state.searchString, findOptionsFromState(state));
 	const match = matchAtPosition(matches, state.matchesPosition - 1);
 	return match === undefined ? undefined : nativeTargetForRange(match.range);
 }

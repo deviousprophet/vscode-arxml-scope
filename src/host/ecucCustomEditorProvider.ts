@@ -947,28 +947,33 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		message: Extract<EditorWebviewToProvider, { type: 'find' }>,
 		session: EditorSession
 	): Promise<void> {
-		await session.engineOpening;
-		const target = this.engineForFind(session);
-		if (target === undefined) {
-			await this.postFindError(session, message.requestId, 'Search is unavailable because the engine document is not open');
-			return;
-		}
+		const requestId = message.requestId;
 		try {
+			await session.engineOpening;
+			const target = this.engineForFind(session);
+			if (target === undefined) {
+				await this.postFindError(session, requestId, 'Search is unavailable because the engine document is not open');
+				return;
+			}
 			const result = await target.engine.searchDocument!(target.docId, message.query, message.options);
-			await session.panel.webview.postMessage({ type: 'findResult', requestId: message.requestId, result });
+			await session.panel.webview.postMessage({ type: 'findResult', requestId, result });
 		} catch (error) {
 			this.noteEngineQuarantine(session);
-			await this.postFindError(session, message.requestId, describeError(error));
+			await this.postFindError(session, requestId, describeError(error));
 		}
 	}
 
 	private async postFindError(session: EditorSession, requestId: number, reason: string): Promise<void> {
-		await session.panel.webview.postMessage({
-			type: 'findResult',
-			requestId,
-			result: { matches: [], total: 0, limited: false },
-			error: reason
-		});
+		try {
+			await session.panel.webview.postMessage({
+				type: 'findResult',
+				requestId,
+				result: { matches: [], total: 0, limited: false },
+				error: reason
+			});
+		} catch {
+			// A disposed panel has nothing left to answer.
+		}
 	}
 
 	private async handleReplace(
