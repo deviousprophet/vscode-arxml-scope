@@ -84,6 +84,8 @@ suite('webview protocol', () => {
 			},
 			{ type: 'error', message: 'refresh failed' },
 			{ type: 'matchModeState', semantic: true },
+			{ type: 'semanticSkip', count: 2, reason: 'budget' },
+			{ type: 'semanticSkip', count: 0 },
 			{ type: 'labels', labels: ['a •', 'b'] },
 			{
 				type: 'documentPatch',
