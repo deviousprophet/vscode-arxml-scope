@@ -6,6 +6,7 @@
  * writes page script: the shell is static and every payload travels over
  * `postMessage`.
  */
+import type { DefinitionInfo } from './core/index/indexModel';
 import type { ConditionEntry } from './core/ecuc/conditionEntry';
 import type { EcucDocumentModel } from './core/ecuc/model';
 import type { EcucRow } from './core/ecuc/renderRows';
@@ -92,6 +93,8 @@ export type EditorProviderToWebview =
 			revision?: number;
 			dirty?: boolean;
 	  }
+	/** Only the selected node's cross-file details changed; the row store stays intact. */
+	| { type: 'details'; nodeId: string; definition?: DefinitionInfo; definitionCount?: number }
 	/** The host confirms or refuses one optimistic edit. */
 	| {
 			type: 'editResult';
@@ -170,6 +173,7 @@ const PROVIDER_MESSAGE_TYPES: ReadonlySet<string> = new Set([
 	'document',
 	'documentRows',
 	'documentPatch',
+	'details',
 	'editResult',
 	'dirty',
 	'copyDirty',

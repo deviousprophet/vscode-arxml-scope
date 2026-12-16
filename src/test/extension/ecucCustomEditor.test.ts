@@ -10,6 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
+import type { DefinitionInfo } from '../../core/index/indexModel';
 import { buildRows } from '../../core/ecuc/renderRows';
 import { scanEcucValues } from '../../core/ecuc/scanner';
 import { EcucCustomEditorProvider, type DefinitionSource } from '../../host/ecucCustomEditorProvider';
@@ -18,6 +19,7 @@ import { repoRoot, sleep } from './testUtils';
 
 interface StubPanel {
 	panel: vscode.WebviewPanel;
+	posted: unknown[];
 	send(message: unknown): Promise<void>;
 	dispose(): void;
 }
@@ -27,6 +29,7 @@ const scratchPanels: StubPanel[] = [];
 function stubPanel(): StubPanel {
 	const listeners: Array<(message: unknown) => void> = [];
 	const disposeListeners: Array<() => void> = [];
+	const posted: unknown[] = [];
 	const raw = {
 		webview: {
 			options: {},
@@ -37,7 +40,10 @@ function stubPanel(): StubPanel {
 				const at = listeners.push(listener) - 1;
 				return new vscode.Disposable(() => listeners.splice(at, 1));
 			},
-			postMessage: () => Promise.resolve(true),
+			postMessage: (message: unknown) => {
+				posted.push(message);
+				return Promise.resolve(true);
+			},
 		},
 		title: '',
 		reveal: () => undefined,
@@ -48,6 +54,7 @@ function stubPanel(): StubPanel {
 	};
 	const stub: StubPanel = {
 		panel: raw as unknown as vscode.WebviewPanel,
+		posted,
 		send: async (message) => {
 			for (const listener of [...listeners]) {
 				listener(message);
@@ -350,5 +357,69 @@ suite('ECUC custom editor lifecycle', () => {
 
 		backup.delete();
 		restored.dispose();
+	});
+
+	test('an index notify refreshes only changed selected details and repaints no rows', async () => {
+		let listener: (() => void) | undefined;
+		const refs: string[] = [];
+		let definition: DefinitionInfo = {
+			kind: 'ECUC-MODULE-DEF',
+			type: 'Module',
+			file: 'file:///module-def.arxml',
+			fileName: 'module-def.arxml'
+		};
+		const source: DefinitionSource = {
+			subscribe: (next) => {
+				listener = next;
+				return { dispose: () => (listener = undefined) };
+			},
+			definitionDetailsAsync: async (definitionRef) => {
+				refs.push(definitionRef);
+				return { definition };
+			}
+		};
+		const { stub, document } = await openFixture(source);
+		try {
+			const row = buildRows(scanEcucValues(document.text)).rows.find(
+				(candidate) => candidate.definitionRef !== '' && candidate.definitionRef !== undefined
+			);
+			assert.ok(row !== undefined, 'the fixture has a row with a definition reference');
+			await stub.send({ type: 'select', nodeId: row.id });
+			await sleep(30);
+			assert.ok(listener !== undefined, 'the provider subscribed to the index');
+			stub.posted.length = 0;
+
+			listener!();
+			await sleep(50);
+			assert.deepStrictEqual(stub.posted, [], 'unchanged details post nothing');
+
+			definition = { ...definition, type: 'ChangedModule' };
+			listener!();
+			await waitFor('the details message', () =>
+				stub.posted.some((message) => (message as { type?: string }).type === 'details')
+			);
+			assert.strictEqual(
+				stub.posted.some((message) => {
+					const type = (message as { type?: string }).type;
+					return type === 'document' || type === 'documentRows';
+				}),
+				false,
+				'no row or document message is posted'
+			);
+			const messages = stub.posted.filter(
+				(message) => (message as { type?: string }).type === 'details'
+			) as Array<{ nodeId: string; definition?: DefinitionInfo }>;
+			assert.strictEqual(messages.length, 1);
+			assert.strictEqual(messages[0].nodeId, row.id);
+			assert.strictEqual(messages[0].definition?.type, 'ChangedModule');
+			assert.ok(refs.includes(row.definitionRef!));
+
+			stub.posted.length = 0;
+			listener!();
+			await sleep(50);
+			assert.deepStrictEqual(stub.posted, [], 'an unchanged follow-up posts nothing');
+		} finally {
+			stub.dispose();
+		}
 	});
 });

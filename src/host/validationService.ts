@@ -37,9 +37,16 @@ function errorDetail(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-function resultTooltip(last: ValidationPass): string {
+function resultTooltip(last: ValidationPass, passes: number, deferredPasses: number): string {
 	const noun = last.diagnostics === 1 ? 'problem' : 'problems';
-	const parts = [`${last.outcome}`, `${last.diagnostics} ${noun}`, formatDuration(last.durationMs)];
+	const parts = [
+		`${last.outcome}`,
+		`${last.diagnostics} ${noun}`,
+		formatDuration(last.durationMs),
+		`passes ${passes}`,
+		`deferred ${last.deferred === true ? 'yes' : 'no'}`,
+		`deferredPasses ${deferredPasses}`
+	];
 	if (last.note !== undefined) {
 		parts.push(last.note);
 	}
@@ -59,6 +66,10 @@ function passNote(synced: boolean, incomplete: boolean): string | undefined {
 		notes.push('stopped at the time budget');
 	}
 	return notes.join('; ') || undefined;
+}
+
+function samePassIdentity(left: PassIdentity, right: PassIdentity): boolean {
+	return left.revision === right.revision && left.config === right.config;
 }
 
 function deadlineFor(startedAt: number): number | undefined {
@@ -94,6 +105,19 @@ function failedPass(startedAt: number, error: unknown): ValidationPass {
 	};
 }
 
+function deferredPass(startedAt: number): ValidationPass {
+	return {
+		outcome: 'incomplete',
+		durationMs: Date.now() - startedAt,
+		diagnostics: 0,
+		files: 0,
+		elements: 0,
+		references: 0,
+		note: 'waiting for index',
+		deferred: true,
+	};
+}
+
 function problemStatus(count: number): string {
 	const noun = count === 1 ? 'problem' : 'problems';
 	return `$(warning) ARXML Scope: ${count} ${noun}`;
@@ -106,6 +130,9 @@ function resultStatus(last: ValidationPass): string | undefined {
 	}
 	if (last.outcome === 'failed') {
 		return '$(error) ARXML Scope: validation failed';
+	}
+	if (last.deferred) {
+		return '$(warning) ARXML Scope: waiting for index';
 	}
 	if (last.outcome === 'incomplete') {
 		return '$(warning) ARXML Scope: validation incomplete';
@@ -237,7 +264,14 @@ interface ValidationPass {
 	references: number;
 	/** Why the pass stopped short, e.g. `index busy` or the time budget. */
 	note?: string;
+	/** The pass deferred because the engine index was still building. */
+	deferred?: boolean;
 	error?: string;
+}
+
+interface PassIdentity {
+	revision: number | undefined;
+	config: string;
 }
 
 interface PassResult extends PassCounts {
@@ -264,6 +298,9 @@ export class ValidationService implements vscode.Disposable {
 	private dirty = false;
 	private last?: ValidationPass;
 	private runsSinceActivation = 0;
+	private deferredPasses = 0;
+	/** Identity of the last complete pass; incomplete/failed passes never settle it. */
+	private settled?: PassIdentity;
 	/** Line starts from the validation snapshot, so ranges never query the live index. */
 	private lineStarts = new Map<string, readonly number[] | undefined>();
 
@@ -301,6 +338,7 @@ export class ValidationService implements vscode.Disposable {
 		const lines = [
 			`state: ${this.running ? 'validating' : 'idle'}`,
 			`runsSinceActivation: ${this.runsSinceActivation}`,
+			`deferredPasses: ${this.deferredPasses}`,
 		];
 		const last = this.last;
 		return last === undefined
@@ -308,7 +346,25 @@ export class ValidationService implements vscode.Disposable {
 			: [...lines, ...passLines(last)].join('\n');
 	}
 
+	/** The identity a complete pass settles for: index revision plus validation settings. */
+	private passIdentity(): PassIdentity {
+		return {
+			revision: this.index.revision,
+			config: JSON.stringify([
+				validationEnabled(),
+				validationSeverities(),
+				validationCaps(),
+				timeBudgetMs(),
+				crossFileRules()
+			])
+		};
+	}
+
 	private request(): void {
+		const identity = this.passIdentity();
+		if (!this.running && this.settled !== undefined && samePassIdentity(this.settled, identity)) {
+			return;
+		}
 		this.dirty = true;
 		if (this.running) {
 			return;
@@ -343,26 +399,39 @@ export class ValidationService implements vscode.Disposable {
 	private async pass(): Promise<void> {
 		const startedAt = Date.now();
 		this.runsSinceActivation++;
+		const identity = this.passIdentity();
 		if (!validationEnabled()) {
 			this.collection.clear();
 			this.last = disabledPass();
+			this.settled = identity;
 			return;
 		}
 		try {
-			const { synced, files } = await this.snapshot();
+			const files = await this.snapshot();
+			if (files === undefined) {
+				this.deferredPasses++;
+				this.last = deferredPass(startedAt);
+				return;
+			}
 			const result = await this.advanceSlices(files, startedAt, deadlineFor(startedAt));
 			this.publish(result.diagnostics);
-			this.last = publishedPass(result, startedAt, synced);
+			this.last = publishedPass(result, startedAt, true);
+			if (!result.incomplete) {
+				this.settled = identity;
+			}
 		} catch (error) {
 			// No result to publish: keep the previous diagnostics collection in place.
 			this.last = failedPass(startedAt, error);
 		}
 	}
 
-	/** Do not race the index; wait once and let the caller report a busy queue. */
-	private async snapshot(): Promise<{ synced: boolean; files: readonly FileIndex[] }> {
+	/** Do not race the index: a busy build defers the pass without queueing a snapshot. */
+	private async snapshot(): Promise<readonly FileIndex[] | undefined> {
 		const synced = await this.index.whenEngineIndexSynced({ timeoutMs: IDLE_WAIT_MS });
-		return { synced, files: await this.index.snapshotAsync() };
+		if (!synced) {
+			return undefined;
+		}
+		return this.index.snapshotAsync();
 	}
 
 	/** The only place that takes the validating status down. */
@@ -374,7 +443,7 @@ export class ValidationService implements vscode.Disposable {
 			this.hideStatus();
 			return;
 		}
-		this.showResult(text, resultTooltip(last));
+		this.showResult(text, resultTooltip(last, this.runsSinceActivation, this.deferredPasses));
 	}
 
 	private showSpinner(): void {

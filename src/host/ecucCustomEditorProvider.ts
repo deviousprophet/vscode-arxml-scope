@@ -48,11 +48,17 @@ import { editorShell } from './webviewShell';
 import { editorMessageType, documentHeader, ROW_BATCH } from '../webviewProtocol';
 import type { EditorWebviewToProvider, MonacoSettings } from '../webviewProtocol';
 import type { ReplaceResult } from '../core/searchModel';
-import type { IndexElement, IndexReference } from '../core/index/indexModel';
+import type { DefinitionInfo, IndexElement, IndexReference } from '../core/index/indexModel';
 import type { ElementResolution } from '../core/index/workspaceView';
 import { copyDirty } from './copyDirty';
 
 export const VIEW_TYPE = 'vscode-arxml-scope.ecucEditor';
+
+/** The cross-file details for one selected node, as posted in a `details` message. */
+export interface DefinitionDetails {
+	definition?: DefinitionInfo;
+	definitionCount?: number;
+}
 
 /**
  * The index surface the provider needs. `IndexService` implements it; the
@@ -70,6 +76,8 @@ export interface DefinitionSource {
 	referencesForAsync?(target: IndexElement): Promise<IndexReference[]>;
 	/** Tracks an explicitly opened ECUC buffer, bypassing the discovery size cap. */
 	registerOpenDocument?(uri: vscode.Uri, text: () => string): vscode.Disposable;
+	/** Recomputes only the current node's cross-file details from the index. */
+	definitionDetailsAsync?(definitionRef: string): Promise<DefinitionDetails>;
 }
 
 /** How long a panel may take to start its script before the host warns. */
@@ -130,6 +138,10 @@ interface EditorSession {
 	flushSequence: number;
 	/** Re-registers the watcher and index entry after Save As moves the identity. */
 	rebind(): void;
+	/** Monotonic request id so late detail lookups cannot post over newer state. */
+	detailsRequest: number;
+	/** Identity of the details last posted (or covered by the posted rows). */
+	lastDetailsKey?: string;
 }
 
 /** A reference chosen in the Quick Pick; the target opens on demand. */
@@ -146,6 +158,28 @@ type NavigationMessage = Extract<EditorWebviewToProvider, { type: 'reveal' | 'fo
  * Why a document cannot be rendered, or `undefined` when it can.
  * Shared by the provider and the open command so both refuse for the same reason.
  */
+function detailsIdentity(nodeId: string, details: DefinitionDetails): string {
+	const definition = details.definition;
+	return JSON.stringify([
+		nodeId,
+		definition === undefined
+			? null
+			: [
+					definition.kind,
+					definition.type,
+					definition.range ?? null,
+					definition.defaultValue ?? null,
+					definition.multiplicity ?? null,
+					definition.destination ?? null,
+					definition.literals ?? null,
+					definition.description ?? null,
+					definition.file,
+					definition.fileName
+				],
+		details.definitionCount ?? null
+	]);
+}
+
 export function gateReason(text: string, filePath: string): string | undefined {
 	const name = path.basename(filePath);
 	if (!isArxmlPath(filePath)) {
@@ -501,6 +535,15 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			const scanned = scanModel();
 			const current = this.selections.get(key);
 			const post = (rows: ReturnType<typeof buildRows>['rows']): void => {
+				session.detailsRequest++;
+				const selectedRow = current === undefined ? undefined : rows.find((row) => row.id === current);
+				session.lastDetailsKey =
+					selectedRow === undefined || current === undefined
+						? undefined
+						: detailsIdentity(current, {
+								definition: selectedRow.definition,
+								definitionCount: selectedRow.definitionCount
+							});
 				// Header first, then bounded row batches. The page owns the row
 				// store; a re-scan replaces it without markup.
 				void panel.webview.postMessage({
@@ -557,6 +600,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			editChain: Promise.resolve(),
 			flushes: new Map(),
 			flushSequence: 0,
+			detailsRequest: 0,
 			model: () => {
 				if (state.stale) {
 					rescanModel();
@@ -611,10 +655,10 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			})
 		);
 
-		// A definition file saved elsewhere changes the details of an already open
-		// panel; the subscription is owned by the panel, so closing it stops the push.
+		// A definition file saved elsewhere changes only the current node's details;
+		// refresh that projection instead of repainting the document and every row.
 		if (this.definitionSource !== undefined) {
-			disposables.push(this.definitionSource.subscribe(() => push()));
+			disposables.push(this.definitionSource.subscribe(() => void this.refreshDetails(session)));
 		}
 
 		session.engineOpening = this.openEngineDocument(session).finally(() => {
@@ -1262,6 +1306,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			// payload carries the selection, so without this a document change would
 			// move the selection back.
 			this.selections.set(session.key, nodeId);
+			void this.recordDetailsBaseline(session);
 		}
 	}
 
@@ -1276,6 +1321,10 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			this.selections.set(key, nodeId);
 			panel.reveal();
 			await panel.webview.postMessage({ type: 'select', nodeId });
+			const session = this.sessions.get(key);
+			if (session !== undefined) {
+				await this.recordDetailsBaseline(session);
+			}
 			return;
 		}
 		this.pending.set(key, nodeId);
@@ -1288,6 +1337,74 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		nodeId: string
 	): NodeEntry | undefined {
 		return buildNodeIndex(model).byId.get(nodeId);
+	}
+
+	/** Recomputes only the selected node's cross-file details after an index change. */
+	private async refreshDetails(session: EditorSession): Promise<void> {
+		const nodeId = this.selections.get(session.key);
+		if (nodeId === undefined) {
+			return;
+		}
+		const request = ++session.detailsRequest;
+		const details = await this.computeDetails(session, nodeId);
+		if (
+			details === undefined ||
+			request !== session.detailsRequest ||
+			this.selections.get(session.key) !== nodeId
+		) {
+			return;
+		}
+		const key = detailsIdentity(nodeId, details);
+		if (key === session.lastDetailsKey) {
+			return;
+		}
+		session.lastDetailsKey = key;
+		try {
+			await session.panel.webview.postMessage({ type: 'details', nodeId, ...details });
+		} catch {
+			// The panel may dispose between the lookup and the post; details are best-effort.
+		}
+	}
+
+	/** Remembers the details already carried by the posted rows for this node. */
+	private async recordDetailsBaseline(session: EditorSession): Promise<void> {
+		const nodeId = this.selections.get(session.key);
+		if (nodeId === undefined) {
+			return;
+		}
+		const details = await this.computeDetails(session, nodeId);
+		if (details === undefined || this.selections.get(session.key) !== nodeId) {
+			return;
+		}
+		session.lastDetailsKey = detailsIdentity(nodeId, details);
+	}
+
+	private async computeDetails(
+		session: EditorSession,
+		nodeId: string
+	): Promise<DefinitionDetails | undefined> {
+		const row = buildRows(session.model()).rows.find((candidate) => candidate.id === nodeId);
+		const definitionRef = row?.definitionRef ?? '';
+		if (definitionRef === '') {
+			return {};
+		}
+		try {
+			if (this.definitionSource?.definitionDetailsAsync !== undefined) {
+				return await this.definitionSource.definitionDetailsAsync(definitionRef);
+			}
+			if (this.engine === undefined) {
+				return {};
+			}
+			const definition = await this.engine.workspaceDefinition(definitionRef);
+			if (definition !== undefined) {
+				return { definition };
+			}
+			const count = await this.engine.workspaceDefinitionCandidateCount(definitionRef);
+			return count >= 2 ? { definitionCount: count } : {};
+		} catch {
+			// A failed lookup keeps the previously posted details in place.
+			return undefined;
+		}
 	}
 
 	/**
