@@ -13,6 +13,7 @@ import { compileExcludes } from '../core/index/glob';
 import { RebuildGuard } from '../core/index/rebuildGuard';
 import { detectEncoding } from '../core/text/encoding';
 import type {
+	DefinitionInfo,
 	FileIndex,
 	IndexDefinition,
 	IndexElement,
@@ -187,6 +188,10 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	private readonly openDocuments = new Map<string, () => string>();
 	private readonly disposables: vscode.Disposable[] = [];
 	private readonly pending = new Map<string, ReturnType<typeof setTimeout>>();
+	private readonly latestRead = new Map<string, number>();
+	private readSequence = 0;
+	private rebuildCount = 0;
+	private lastRebuildMs = 0;
 	private readonly guard = new RebuildGuard();
 	private readonly dirtyDuringBuild = new Set<string>();
 	private readonly engineWorkspace: EngineWorkspace;
@@ -314,6 +319,22 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		return this.engineWorkspace.definitionUsers(definitionPath);
 	}
 
+	/** The cross-file details one node row needs: its definition and ambiguous count. */
+	async definitionDetailsAsync(definitionRef: string): Promise<{
+		definition?: DefinitionInfo;
+		definitionCount?: number;
+	}> {
+		if (definitionRef === '') {
+			return {};
+		}
+		const definition = await this.engineWorkspace.definition(definitionRef);
+		if (definition !== undefined) {
+			return { definition };
+		}
+		const count = await this.engineWorkspace.definitionCandidateCount(definitionRef);
+		return count >= 2 ? { definitionCount: count } : {};
+	}
+
 	/**
 	 * Resolves after every queued engine workspace operation has run. With a
 	 * `timeoutMs`, it resolves `false` once the bound is spent so callers can
@@ -383,12 +404,19 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 			return;
 		}
 		const readGeneration = this.guard.beginRead();
+		const key = uri.toString();
+		const readToken = ++this.readSequence;
+		this.latestRead.set(key, readToken);
 		let completed = false;
 		try {
 			const file = await this.readIndex(uri, settings.maxBytes);
-			completed = this.applyReadResult(uri, file, readGeneration, publish);
+			completed = this.applyReadResult(uri, file, readGeneration, publish, key, readToken);
 		} catch (error) {
-			completed = this.applyReadFailure(uri, error, readGeneration, publish);
+			completed = this.applyReadFailure(uri, error, readGeneration, publish, key, readToken);
+		} finally {
+			if (this.latestRead.get(key) === readToken) {
+				this.latestRead.delete(key);
+			}
 		}
 		if (completed) {
 			this.finishReindex(publish);
@@ -460,10 +488,12 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		uri: vscode.Uri,
 		file: FileIndex,
 		generation: number,
-		publish: boolean
+		publish: boolean,
+		key: string,
+		readToken: number
 	): boolean {
 		if (this.guard.isStale(generation)) {
-			this.deferStaleRead(uri, publish);
+			this.deferStaleRead(uri, publish, key, readToken);
 			return false;
 		}
 		this.storeReadResult(uri, file);
@@ -471,9 +501,16 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	}
 
 	/** Records a fresh read failure; `false` when a rebuild superseded it. */
-	private applyReadFailure(uri: vscode.Uri, error: unknown, generation: number, publish: boolean): boolean {
+	private applyReadFailure(
+		uri: vscode.Uri,
+		error: unknown,
+		generation: number,
+		publish: boolean,
+		key: string,
+		readToken: number
+	): boolean {
 		if (this.guard.isStale(generation)) {
-			this.deferStaleRead(uri, publish);
+			this.deferStaleRead(uri, publish, key, readToken);
 			return false;
 		}
 		this.recordReadFailure(uri, error);
@@ -483,9 +520,14 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	/**
 	 * A rebuild started while this read was in flight; the rebuild or its
 	 * late-drain pass must re-read the file instead of accepting this copy.
+	 * A newer read for the same key already covers it: deferring again would
+	 * make the drain read the key twice.
 	 */
-	private deferStaleRead(uri: vscode.Uri, publish: boolean): void {
-		this.dirtyDuringBuild.add(uri.toString());
+	private deferStaleRead(uri: vscode.Uri, publish: boolean, key: string, readToken: number): void {
+		if (this.latestRead.get(key) !== readToken) {
+			return;
+		}
+		this.dirtyDuringBuild.add(key);
 		if (!this.building) {
 			void this.reindexFile(uri, publish);
 		}
@@ -555,6 +597,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 			await this.clearDisabledIndex();
 			return;
 		}
+		const startedAt = Date.now();
 		this.beginBuilding();
 		try {
 			await this.rebuildWith(settings);
@@ -563,6 +606,8 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 			// the outage; the finally block clears the busy state and publishes it.
 			this.lastBuildError = error instanceof Error ? error.message : String(error);
 		} finally {
+			this.lastRebuildMs = Date.now() - startedAt;
+			this.rebuildCount++;
 			this.finishBuilding();
 		}
 	}
@@ -654,6 +699,8 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		const dirty = [...this.dirtyDuringBuild];
 		this.dirtyDuringBuild.clear();
 		for (const key of dirty) {
+			// Anything marked before this read starts is covered by the fresh read.
+			this.dirtyDuringBuild.delete(key);
 			await this.reindexFile(vscode.Uri.parse(key), publish);
 		}
 	}
@@ -849,6 +896,7 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 			lines.push(excludedBySettingText(this.excludedCount));
 		}
 		this.appendUpdatedLine(lines);
+		lines.push(`Rebuilds: ${this.rebuildCount}, last rebuild ${this.lastRebuildMs}ms`);
 		lines.push('Click to cycle cross-file checks; run ARXML Scope: Rebuild Workspace Index to rebuild.');
 		return lines.join('\n');
 	}

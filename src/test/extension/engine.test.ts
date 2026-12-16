@@ -703,5 +703,19 @@ suite('plan coverage: ENG', () => {
 			assert.deepStrictEqual(await readRows(client, textualId), textualRows, 'the other panel still answers');
 		});
 	});
+
+	test('an interactive request overtakes queued background index frames', async () => {
+		const fake = await startFakeEngine();
+		try {
+			const order: string[] = [];
+			const first = fake.client.request('index.loadMany', { files: [] }).then(() => order.push('index1'));
+			const second = fake.client.request('index.loadMany', { files: [] }).then(() => order.push('index2'));
+			const search = fake.client.request('doc.search', { docId: 1, query: 'x' }).then(() => order.push('doc'));
+			await Promise.all([first, search, second]);
+			assert.deepStrictEqual(order, ['index1', 'doc', 'index2']);
+		} finally {
+			fake.dispose();
+		}
+	});
 });
 

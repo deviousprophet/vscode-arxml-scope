@@ -226,4 +226,64 @@ suite('index service rebuild race (extension)', function () {
 			fs.rmSync(uri.fsPath, { force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
+
+	test('a key that arrives mid-build is read once during drain', async () => {
+		const uri = vscode.Uri.file(path.join(workspaceRoot(), `index-drain-${Date.now()}.arxml`));
+		fs.writeFileSync(uri.fsPath, module('OLD'));
+		const handle = await startService();
+		await handle.service.whenEngineIndexSynced();
+		const workspace = engineWorkspace(handle.service);
+		const realLoad = workspace.load.bind(workspace);
+		const internals = handle.service as unknown as { dirtyDuringBuild: Set<string> };
+		const realMany = handle.engine.loadWorkspaceMany.bind(handle.engine);
+		handle.engine.loadWorkspaceMany = async (files, reset) => {
+			if (reset) {
+				internals.dirtyDuringBuild.add(uri.toString());
+			}
+			return realMany(files, reset);
+		};
+		let releaseOld: (() => void) | undefined;
+		let releaseDrain: (() => void) | undefined;
+		let drainStarted: (() => void) | undefined;
+		const drainReady = new Promise<void>((resolve) => {
+			drainStarted = resolve;
+		});
+		let calls = 0;
+		workspace.load = async (target, text) => {
+			const call = calls++;
+			if (call === 0) {
+				await new Promise<void>((resolve) => {
+					releaseOld = resolve;
+				});
+			} else if (call === 1) {
+				drainStarted?.();
+				await new Promise<void>((resolve) => {
+					releaseDrain = resolve;
+				});
+			}
+			return realLoad(target, text);
+		};
+		try {
+			const preRead = handle.service.reindexFile(uri, false);
+			while (releaseOld === undefined) {
+				await sleep(10);
+			}
+			fs.writeFileSync(uri.fsPath, module('NEW'));
+			const rebuilding = handle.service.rebuild();
+			await drainReady;
+			releaseOld();
+			await sleep(30);
+			releaseDrain?.();
+			await rebuilding;
+			await handle.service.whenEngineIndexSynced();
+			await preRead;
+			await sleep(30);
+			assert.strictEqual(calls, 2, 'one pre-build read and one drained read');
+			const elements = (await handle.service.snapshotAsync()).flatMap((file) => file.elements);
+			assert.ok(elements.some((element) => element.path === '/Race/NEW'));
+		} finally {
+			handle.dispose();
+			fs.rmSync(uri.fsPath, { force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
 });

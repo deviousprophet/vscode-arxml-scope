@@ -175,17 +175,69 @@ suite('validation lifecycle', () => {
 		}
 	});
 
-	test('VALID-11 a busy engine queue is reported on the last pass', async () => {
+	test('VALID-11 a busy index defers without snapshotAsync and retries on completion', async () => {
 		const fake = createFakeIndexService();
-		fake.synced = false;
 		const service = serviceFor(fake);
 		try {
+			const workspace = duplicateWorkspace('file:///busy.arxml', 1);
 			fake.notify();
-			await waitFor('the snapshot', () => fake.snapshotCalls === 1);
-			fake.resolveNext([]);
+			await waitFor('the published snapshot', () => fake.snapshotCalls === 1);
+			fake.resolveNext([fakeFile(workspace.uri, workspace.elements)]);
 			await waitFor('the published outcome', () => !service.isRunning);
 			assert.strictEqual(service.lastPass?.outcome, 'published');
-			assert.match(service.lastPass?.note ?? '', /index busy/);
+			const diagnostics = service.diagnosticsFor(workspace.uri).length;
+
+			fake.synced = false;
+			fake.revision++;
+			fake.notify();
+			await waitFor('the deferred outcome', () => !service.isRunning && service.lastPass?.outcome === 'incomplete');
+			assert.strictEqual(fake.snapshotCalls, 1, 'no snapshot is queued behind the busy build');
+			assert.strictEqual(service.lastPass?.deferred, true);
+			assert.match(service.lastPass?.note ?? '', /waiting for index/);
+			assert.match(service.statusText(), /waiting for index/);
+			assert.strictEqual(service.diagnosticsFor(workspace.uri).length, diagnostics, 'previous diagnostics stay');
+
+			fake.synced = true;
+			fake.revision++;
+			fake.notify();
+			await waitFor('the retried snapshot', () => fake.snapshotCalls === 2);
+			fake.resolveNext([fakeFile(workspace.uri, workspace.elements)]);
+			await waitFor('the published outcome', () => !service.isRunning);
+			assert.strictEqual(service.lastPass?.outcome, 'published');
+		} finally {
+			service.dispose();
+		}
+	});
+
+	test('VALID-13 a complete pass is gated by index revision and validation config', async () => {
+		const fake = createFakeIndexService();
+		const service = serviceFor(fake);
+		try {
+			const workspace = duplicateWorkspace('file:///gate.arxml', 1);
+			fake.notify();
+			await waitFor('the snapshot', () => fake.snapshotCalls === 1);
+			fake.resolveNext([fakeFile(workspace.uri, workspace.elements)]);
+			await waitFor('the published outcome', () => !service.isRunning);
+			assert.strictEqual(fake.snapshotCalls, 1);
+
+			fake.notify();
+			await sleep(450);
+			assert.strictEqual(fake.snapshotCalls, 1, 'the same revision and config are a no-op');
+
+			fake.revision++;
+			fake.notify();
+			await waitFor('the revision snapshot', () => fake.snapshotCalls === 2);
+			fake.resolveNext([fakeFile(workspace.uri, workspace.elements)]);
+			await waitFor('the published outcome', () => !service.isRunning);
+
+			await setTimeBudget(12345);
+			try {
+				await waitFor('the config snapshot', () => fake.snapshotCalls === 3);
+				fake.resolveNext([fakeFile(workspace.uri, workspace.elements)]);
+				await waitFor('the published outcome', () => !service.isRunning);
+			} finally {
+				await setTimeBudget(undefined);
+			}
 		} finally {
 			service.dispose();
 		}

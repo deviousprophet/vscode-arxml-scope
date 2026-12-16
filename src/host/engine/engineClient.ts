@@ -79,6 +79,31 @@ interface Pending {
 	streamed: EngineChunk[];
 }
 
+type Lane = 'interactive' | 'background';
+
+interface QueuedRequest {
+	id: number;
+	op: string;
+	frame: Buffer;
+	timeoutMs: number;
+	lane: Lane;
+	resolve: (chunks: EngineChunk[]) => void;
+	reject: (error: Error) => void;
+}
+
+/** Interactive ops preempt queued background frames; `index.*` is always background. */
+function laneForOp(op: string): Lane {
+	if (op === 'hello') {
+		return 'interactive';
+	}
+	for (const prefix of ['doc.', 'text.', 'diff.', 'copy.']) {
+		if (op.startsWith(prefix)) {
+			return 'interactive';
+		}
+	}
+	return 'background';
+}
+
 const MAX_FRAME = 64 * 1024 * 1024;
 const MAX_HEADER = 0xffff;
 
@@ -150,6 +175,8 @@ export class EngineClient {
 	private readonly child: ChildProcessWithoutNullStreams;
 	private readonly onExit: ((error: EngineError) => void) | undefined;
 	private readonly pending = new Map<number, Pending>();
+	private readonly queues: Record<Lane, QueuedRequest[]> = { interactive: [], background: [] };
+	private active: Pending | undefined;
 	private nextId = 1;
 	private buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
 	private closed = false;
@@ -227,33 +254,49 @@ export class EngineClient {
 		if (typeof frame === 'string') {
 			return Promise.reject(new EngineError(frame, 'protocol'));
 		}
-		return this.awaitReply(id, op, timeoutMs, frame);
+		const lane = laneForOp(op);
+		return new Promise<EngineChunk[]>((resolve, reject) => {
+			this.queues[lane].push({ id, op, frame, timeoutMs, lane, resolve, reject });
+			this.pump();
+		});
 	}
 
-	private awaitReply(
-		id: number,
-		op: string,
-		timeoutMs: number,
-		frame: Buffer
-	): Promise<EngineChunk[]> {
-		return new Promise<EngineChunk[]>((resolve, reject) => {
-			const timer = setTimeout(() => {
-				this.pending.delete(id);
-				reject(new EngineError(`engine request "${op}" timed out`, 'timeout'));
-			}, timeoutMs);
-			this.pending.set(id, {
-				streamed: [],
-				resolve: (chunks) => {
-					clearTimeout(timer);
-					resolve(chunks);
-				},
-				reject: (error) => {
-					clearTimeout(timer);
-					reject(error);
-				}
-			});
-			this.child.stdin.write(frame);
-		});
+	/** Writes at most one frame in flight; interactive queues win the next slot. */
+	private pump(): void {
+		if (this.closed || this.active !== undefined) {
+			return;
+		}
+		const next = this.queues.interactive.shift() ?? this.queues.background.shift();
+		if (next === undefined) {
+			return;
+		}
+		// Timeout starts when the frame is actually written, not while queued.
+		const timer = setTimeout(() => {
+			const entry = this.pending.get(next.id);
+			if (entry === undefined) {
+				return;
+			}
+			this.pending.delete(next.id);
+			entry.reject(new EngineError(`engine request "${next.op}" timed out`, 'timeout'));
+		}, next.timeoutMs);
+		const entry: Pending = {
+			streamed: [],
+			resolve: (chunks) => {
+				clearTimeout(timer);
+				this.active = undefined;
+				next.resolve(chunks);
+				this.pump();
+			},
+			reject: (error) => {
+				clearTimeout(timer);
+				this.active = undefined;
+				next.reject(error);
+				this.pump();
+			}
+		};
+		this.active = entry;
+		this.pending.set(next.id, entry);
+		this.child.stdin.write(next.frame);
 	}
 
 	private receive(chunk: Buffer): void {
@@ -354,6 +397,12 @@ export class EngineClient {
 			entry.reject(error);
 		}
 		this.pending.clear();
+		this.active = undefined;
+		for (const lane of ['interactive', 'background'] as const) {
+			for (const queued of this.queues[lane].splice(0)) {
+				queued.reject(error);
+			}
+		}
 	}
 
 	public dispose(): void {

@@ -3030,8 +3030,44 @@ function registerEditorActions(): void {
 
 function dispatchDocumentMessage(message: EditorProviderToWebview): boolean {
 	return (
-		dispatchDocumentContent(message) || dispatchDocumentRowsMessage(message) || dispatchConditionsMessage(message)
+		dispatchDocumentContent(message) ||
+		dispatchDocumentRowsMessage(message) ||
+		dispatchDetailsMessage(message) ||
+		dispatchConditionsMessage(message)
 	);
+}
+
+/** Only the selected node's cross-file details changed; rows stay untouched. */
+function dispatchDetailsMessage(message: EditorProviderToWebview): boolean {
+	if (message.type !== 'details') {
+		return false;
+	}
+	handleDetailsMessage(message);
+	return true;
+}
+
+function handleDetailsMessage(message: EditorMessage<'details'>): void {
+	const at = rowIndexById.get(message.nodeId);
+	if (at === undefined) {
+		return;
+	}
+	const current = rows[at];
+	const next: EcucRow = { ...current };
+	if (message.definition === undefined) {
+		delete next.definition;
+	} else {
+		next.definition = message.definition;
+	}
+	if (message.definitionCount === undefined) {
+		delete next.definitionCount;
+	} else {
+		next.definitionCount = message.definitionCount;
+	}
+	rows[at] = next;
+	rowById.set(next.id, next);
+	if (selectedId === next.id) {
+		updateInspector();
+	}
 }
 
 function dispatchDocumentContent(message: EditorProviderToWebview): boolean {

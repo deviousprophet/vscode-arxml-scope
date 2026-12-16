@@ -18,6 +18,8 @@ export interface FakeIndexService {
 	readonly idleCalls: number;
 	/** What `whenEngineIndexSynced` reports: `false` models a busy queue. */
 	synced: boolean;
+	/** Monotonic index revision used by the validation revision gate. */
+	revision: number;
 	subscribe(listener: () => void): IndexSubscription;
 	/** Emits one index notification, like the real service after a rebuild. */
 	notify(): void;
@@ -50,7 +52,7 @@ export function fakeFile(
 export function createFakeIndexService(): FakeIndexService {
 	let listener: (() => void) | undefined;
 	const pending: PendingSnapshot[] = [];
-	const state = { snapshotCalls: 0, idleCalls: 0, synced: true };
+	const state = { snapshotCalls: 0, idleCalls: 0, synced: true, revision: 0 };
 	const takePending = (): PendingSnapshot => {
 		const next = pending.shift();
 		if (next === undefined) {
@@ -70,6 +72,12 @@ export function createFakeIndexService(): FakeIndexService {
 		},
 		set synced(value: boolean) {
 			state.synced = value;
+		},
+		get revision() {
+			return state.revision;
+		},
+		set revision(value: number) {
+			state.revision = value;
 		},
 		subscribe(next: () => void): IndexSubscription {
 			listener = next;
