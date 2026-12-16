@@ -117,6 +117,8 @@ interface EditorSession {
 	engineOpening?: Promise<void>;
 	/** True after a crash quarantined this document; the Reload action clears it. */
 	quarantined: boolean;
+	/** True once the panel or document disposed; the borrowed engine id must be released once. */
+	released: boolean;
 	/** True when the engine moved the text but the TypeScript model has not caught up. */
 	state: { stale: boolean };
 	/** True when the last applied change cannot alter the file's index projection. Starts false. */
@@ -553,6 +555,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			state,
 			indexStable: false,
 			quarantined: false,
+			released: false,
 			ready: false,
 			editChain: Promise.resolve(),
 			flushes: new Map(),
@@ -579,7 +582,12 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			for (const disposable of bindings.splice(0)) {
 				disposable.dispose();
 			}
-			bindings.push(document.onDidDispose(() => this.forget(session.key)));
+			bindings.push(
+				document.onDidDispose(() => {
+					void this.release(session);
+					this.forget(session.key);
+				})
+			);
 			const trackedIndex = this.definitionSource?.registerOpenDocument?.(document.uri, () => document.text);
 			if (trackedIndex !== undefined) {
 				bindings.push(trackedIndex);
@@ -638,11 +646,36 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			for (const disposable of disposables) {
 				disposable.dispose();
 			}
-			if (session.engineDocId !== undefined) {
-				void this.engine?.closeDocument(session.engineDocId);
-			}
+			void this.release(session);
 			this.forget(key);
 		});
+	}
+
+	/**
+	 * Drops one session's borrowed engine document. Both the panel and the document
+	 * dispose paths call it, so it is idempotent. An in-flight open is awaited so the
+	 * id it produces is closed instead of leaked.
+	 */
+	private async release(session: EditorSession): Promise<void> {
+		if (session.released) {
+			return;
+		}
+		session.released = true;
+		try {
+			await session.engineOpening;
+		} catch {
+			// The open already reported its own failure.
+		}
+		const docId = session.engineDocId;
+		if (docId === undefined) {
+			return;
+		}
+		session.engineDocId = undefined;
+		try {
+			await this.engine?.closeDocument(docId);
+		} catch {
+			// A dead engine already dropped the document.
+		}
 	}
 
 	/** Releases everything this provider keeps for a document. */
@@ -1812,22 +1845,67 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 
 	private async openEngineDocument(session: EditorSession): Promise<void> {
 		const engine = this.engine;
-		if (engine === undefined || session.quarantined) {
+		if (engine === undefined || session.quarantined || session.released) {
 			return;
 		}
 		const settings = editorSettings();
 		const conditions = Object.fromEntries(this.conditionValues());
 		const version = session.document.version;
+		let restarted = false;
+		for (;;) {
+			try {
+				await this.openInEngine(engine, session, version, {
+					sort: settings.sort,
+					sortExcept: settings.sortExcept,
+					conditions
+				});
+				if (session.released) {
+					const docId = session.engineDocId;
+					session.engineDocId = undefined;
+					if (docId !== undefined) {
+						await engine.closeDocument(docId).catch(() => undefined);
+					}
+					return;
+				}
+				session.push();
+				return;
+			} catch (error) {
+				if (!restarted && (await this.isEngineUnavailable(engine, error))) {
+					restarted = true;
+					try {
+						await engine.restart?.();
+					} catch {
+						// The retry below reports the failure, or it quarantines.
+					}
+					if (!session.released && !session.quarantined) {
+						continue;
+					}
+				}
+				session.engineDocId = undefined;
+				if (!session.released) {
+					this.noteEngineQuarantine(session);
+				}
+				return;
+			}
+		}
+	}
+
+	/** True when the engine refused the open or reports a failed process that `restart()` revives. */
+	private async isEngineUnavailable(engine: CoreEngine, error: unknown): Promise<boolean> {
+		if (
+			error instanceof Error &&
+			'code' in error &&
+			(error as { code?: unknown }).code === 'unavailable'
+		) {
+			return true;
+		}
+		if (engine.health === undefined) {
+			return false;
+		}
 		try {
-			await this.openInEngine(engine, session, version, {
-				sort: settings.sort,
-				sortExcept: settings.sortExcept,
-				conditions
-			});
-			session.push();
+			return (await engine.health()).state === 'failed';
 		} catch {
-			session.engineDocId = undefined;
-			this.noteEngineQuarantine(session);
+			return false;
 		}
 	}
 
@@ -1878,6 +1956,14 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		}
 		if (!session.quarantined) {
 			return;
+		}
+		const health = await engine.health?.();
+		if (health?.state === 'failed') {
+			try {
+				await engine.restart?.();
+			} catch {
+				return;
+			}
 		}
 		engine.clearQuarantine?.(session.document.uri.toString());
 		session.quarantined = false;

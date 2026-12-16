@@ -17,6 +17,9 @@ class FakeClient {
 	public closed = false;
 	public readonly pid: number;
 	public readonly opened = new Map<number, { uri: string; text: string }>();
+	public closeCount = 0;
+	/** Throw a process-exit failure while replaying `doc.open` for this URI. */
+	public failOpenUri: string | undefined;
 	private nextDocument = 1;
 	/** Crash the process instead of answering the update for this engine doc id. */
 	public crashOnUpdate: number | undefined;
@@ -39,11 +42,17 @@ class FakeClient {
 		hello: () => this.chunk({ protocol: 1, engine: 'fake-1' }),
 		status: () => this.chunk({ memoryBytes: 12 * 1024 * 1024 }),
 		'doc.open': (header, body) => {
+			if (this.failOpenUri !== undefined && this.failOpenUri === String(header.uri)) {
+				this.failOpenUri = undefined;
+				this.closed = true;
+				throw new EngineError('engine exited (1, replay)', 'exited');
+			}
 			const docId = this.nextDocument++;
 			this.opened.set(docId, { uri: String(header.uri), text: String(body ?? '') });
 			return this.chunk({ docId });
 		},
 		'doc.close': (header) => {
+			this.closeCount += 1;
 			this.opened.delete(Number(header.docId));
 			return this.chunk({});
 		},
@@ -223,7 +232,15 @@ suite('engine supervisor', () => {
 		};
 		const supervisor = new EngineSupervisor({ binary: 'fake', root: '/', start, maxRestarts: 2 });
 		await assert.rejects(() => supervisor.start(), /spawn failed/);
-		await assert.rejects(() => supervisor.openDocument('mem://x.arxml', () => '', ROW_OPTIONS), /unavailable/);
+		await assert.rejects(
+			() => supervisor.openDocument('mem://x.arxml', () => '', ROW_OPTIONS),
+			(error: Error) => {
+				assert.match(error.message, /unavailable/);
+				assert.match(error.message, /Restart Engine/);
+				assert.doesNotMatch(error.message, /reload the window/i);
+				return true;
+			}
+		);
 		const health = await supervisor.health();
 		assert.strictEqual(health.state, 'failed');
 		assert.match(health.lastError ?? '', /spawn failed/);
@@ -268,6 +285,65 @@ suite('engine supervisor', () => {
 			const health = await engine.health!();
 			assert.strictEqual(health.lastError, undefined);
 			assert.strictEqual(health.state, 'running');
+		} finally {
+			engine.dispose();
+		}
+	});
+
+	test('closing a document deletes its host id before the close frame and ignores unknown ids', async () => {
+		const { clients, start } = fakeSpawner();
+		const supervisor = new EngineSupervisor({ binary: 'fake', root: '/', start });
+		try {
+			await supervisor.start();
+			const docId = await supervisor.openDocument('mem://left.arxml', () => '<A/>', ROW_OPTIONS);
+			const documents = (supervisor as unknown as { documents: Map<number, unknown> }).documents;
+			assert.strictEqual(documents.size, 1);
+			await supervisor.closeDocument(docId);
+			assert.strictEqual(documents.size, 0, 'the host id is gone before the close frame');
+			assert.strictEqual(clients[0].closeCount, 1, 'one doc.close frame is sent');
+			await supervisor.closeDocument(docId);
+			await supervisor.closeDocument(9999);
+			assert.strictEqual(clients[0].closeCount, 1, 'an unknown id sends no close frame');
+		} finally {
+			supervisor.dispose();
+		}
+	});
+
+	test('a process failure while replaying an open quarantines the replayed document', async () => {
+		const { clients, start } = fakeSpawner();
+		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
+		try {
+			const left = await engine.openDocument('mem://left.arxml', () => '<A/>', ROW_OPTIONS);
+			const right = await engine.openDocument('mem://right.arxml', () => '<B/>', ROW_OPTIONS);
+			clients[0].crash();
+			await waitForClients(clients, 2);
+			await waitForRunning(engine);
+			assert.strictEqual(
+				engine.quarantineFor?.('mem://left.arxml'),
+				undefined,
+				'an idle process exit quarantines nothing'
+			);
+
+			clients[1].failOpenUri = 'mem://left.arxml';
+			await assert.rejects(
+				() => engine.planEdit(left, { kind: 'value', nodeId: 'n', value: '2' }),
+				/engine exited/
+			);
+			assert.match(
+				engine.quarantineFor?.('mem://left.arxml')?.reason ?? '',
+				/engine exited/,
+				'a replay crash attributes the replayed document'
+			);
+			assert.strictEqual(engine.quarantineFor?.('mem://right.arxml'), undefined);
+
+			await waitForClients(clients, 3);
+			await waitForRunning(engine);
+			const planned = await engine.planEdit(right, { kind: 'value', nodeId: 'n', value: '2' });
+			assert.strictEqual(planned.ok, true, 'other documents replay on the replacement process');
+			await assert.rejects(
+				() => engine.planEdit(left, { kind: 'value', nodeId: 'n', value: '2' }),
+				/unknown document/
+			);
 		} finally {
 			engine.dispose();
 		}

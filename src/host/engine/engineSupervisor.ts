@@ -602,7 +602,7 @@ export class EngineSupervisor implements CoreEngine {
 		const reason = this.lastError === undefined ? 'no engine process' : this.lastError;
 		return new EngineError(
 			`The Rust engine is unavailable after ${this.failures} attempts: ${reason}. ` +
-				'Run "ARXML Scope: Show Engine Status" for details, then reload the window or reinstall the extension.',
+				'Run "ARXML Scope: Show Engine Status" for details, then run "ARXML Scope: Restart Engine", click Reload, or reinstall the extension.',
 			'unavailable'
 		);
 	}
@@ -689,6 +689,11 @@ export class EngineSupervisor implements CoreEngine {
 		try {
 			document.processId = await engine.openDocument(document.uri, document.readText, document.options);
 			return document.processId;
+		} catch (error) {
+			if (isProcessFailure(error)) {
+				this.failedUri = document.uri;
+			}
+			throw error;
 		} finally {
 			this.activeUri = previous;
 		}
