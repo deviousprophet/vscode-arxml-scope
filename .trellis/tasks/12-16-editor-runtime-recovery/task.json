@@ -26,7 +26,8 @@
     "12-16-progressive-first-paint",
     "12-16-incremental-search-freshness",
     "12-16-incremental-parse-resync",
-    "12-16-workspace-scale-index"
+    "12-16-workspace-scale-index",
+    "12-16-demand-first-scheduling"
   ],
   "parent": null,
   "relatedFiles": [],

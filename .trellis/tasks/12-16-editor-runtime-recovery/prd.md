@@ -62,6 +62,10 @@ maybe it takes longer, but it should be incremental"):
 - `12-16-workspace-scale-index` — per-file stamps so build #2 costs the change,
   windowed reads so host memory is bounded, persisted `FileIndex` cache so a
   restart does not re-read the world, cancellation-as-resume, progress.
+- `12-16-demand-first-scheduling` — the open file and its related set go first,
+  the rest of the workspace only when the user is idle, preemption between
+  windows. Source: "prioritize parsing the thing related to the file being opened
+  so that file gives value fastest, the rest in the background when idle".
 
 Execution order across all waves (see `HANDOFF.md` for the full plan):
 
@@ -74,6 +78,7 @@ progressive-first-paint ─────────────▶ incremental-s
 progressive-first-paint + search ────▶ incremental-parse-resync
 diff-semantic-parity (independent, can run in parallel at any point)
 workspace-scale-index (independent of waves 2, touches indexService only)
+workspace-scale-index + index-validation-liveness ──▶ demand-first-scheduling
 ```
 
 Dependency notes: `find-reliability` needs `index-validation-liveness` only for
@@ -84,7 +89,9 @@ contract and `progressive-first-paint`'s stream-complete signal.
 "revision" means for a row set. `workspace-scale-index` needs
 `index-validation-liveness`'s single-publish-per-build contract, nothing else;
 it is the only child that makes a many-file workspace cheap instead of merely
-less amplified.
+less amplified. `demand-first-scheduling` needs both `index-validation-liveness`
+(lanes) and `workspace-scale-index` (windows) — it reorders their work, it does
+not replace it.
 
 ## Scale target (decided by the reporter, 2026-12-16)
 

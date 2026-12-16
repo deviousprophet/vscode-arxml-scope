@@ -87,8 +87,12 @@ I7  Every projection answer is revision-tagged, and revisions only move forward:
     answer is re-asked. Incremental parse keeps the same revision contract.
 ```
 
+I8  Work is ordered by user demand: interactive > open file + related set >
+    background, and background only when the user is idle.
+
 Consequence for design reviews: any new message that carries rows or matches must
-carry `revision`; any new engine op that mutates a document must bump it.
+carry `revision`; any new engine op that mutates a document must bump it; any new
+background loop must declare its priority lane and its idle gate.
 
 ## Verification strategy
 
