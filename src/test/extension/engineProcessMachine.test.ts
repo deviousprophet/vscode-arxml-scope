@@ -124,4 +124,32 @@ suite('engine process machine', () => {
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
+
+	test('a throwing chunk callback rejects its request and lets the queue continue', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-stream-engine-'));
+		const script = path.join(dir, 'stream-engine.cjs');
+		fs.writeFileSync(script, STREAMING_FAKE_ENGINE);
+		const child = spawn(process.execPath, [script], {
+			stdio: ['pipe', 'pipe', 'pipe'],
+			env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
+		});
+		let client: EngineClient | undefined;
+		try {
+			client = await EngineClient.start({ binary: process.execPath, spawnProcess: () => child });
+			await assert.rejects(
+				client.requestStream('doc.rows', {}, undefined, 5000, (chunk) => {
+					if (chunk.header.chunk?.last === false) {
+						throw new Error('chunk parse failed');
+					}
+				}),
+				/chunk parse failed/
+			);
+			const next = await client.requestStream('doc.rows', {}, undefined, 5000);
+			assert.strictEqual(next.length, 2, 'the next request still completes');
+		} finally {
+			client?.dispose();
+			child.kill();
+			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
 });
