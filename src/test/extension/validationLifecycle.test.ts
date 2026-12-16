@@ -87,6 +87,7 @@ suite('validation lifecycle', () => {
 			await waitFor('the first snapshot', () => fake.snapshotCalls === 1);
 			fake.resolveNext([fakeFile('file:///a.arxml', duplicateModules('file:///a.arxml', '/Pack/A'))]);
 			await waitFor('the first outcome', () => service.lastPass !== undefined);
+			fake.revision++;
 			fake.notify();
 			await waitFor('the rerun snapshot', () => fake.snapshotCalls === 2);
 			const newer = duplicateWorkspace('file:///b.arxml', 2);
