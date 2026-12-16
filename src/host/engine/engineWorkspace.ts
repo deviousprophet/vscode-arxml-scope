@@ -20,6 +20,7 @@ export type WorkspaceEngine = Pick<
 	CoreEngine,
 	| 'loadWorkspace'
 	| 'loadWorkspaceMany'
+	| 'upsertWorkspace'
 	| 'parseWorkspaceFile'
 	| 'workspaceSnapshot'
 	| 'removeWorkspace'
@@ -70,6 +71,8 @@ function batchTexts(
 export class EngineWorkspace {
 	/** URIs whose text the engine currently holds; replay reloads exactly these. */
 	private readonly indexed = new Set<string>();
+	/** Cached projections restored without text; replay upserts these instead of reading. */
+	private readonly restored = new Map<string, FileIndex>();
 	private stale = false;
 	private queue: Promise<unknown> = Promise.resolve();
 
@@ -86,12 +89,14 @@ export class EngineWorkspace {
 
 	public dispose(): void {
 		this.indexed.clear();
+		this.restored.clear();
 	}
 
 	public load(uri: string, text: string): Promise<FileIndex> {
 		return this.schedule(async () => {
 			const file = await this.engine.loadWorkspace(uri, text);
 			this.indexed.add(uri);
+			this.restored.delete(uri);
 			return file;
 		});
 	}
@@ -101,13 +106,34 @@ export class EngineWorkspace {
 		return this.schedule(() => this.engine.parseWorkspaceFile(uri, text), false);
 	}
 
-	/** Replaces the whole workspace with these texts and remembers their URIs. */
-	public loadMany(files: readonly { uri: string; text: string }[]): Promise<FileIndex[]> {
+	/** Restores cached projections without text; replay re-upserts them. */
+	public upsert(files: readonly FileIndex[]): Promise<void> {
 		return this.schedule(async () => {
-			const loaded = await this.loadBatches(files);
-			this.indexed.clear();
+			if (files.length === 0) {
+				return;
+			}
+			await this.engine.upsertWorkspace(files);
+			for (const file of files) {
+				this.restored.set(file.uri, file);
+				this.indexed.delete(file.uri);
+			}
+		});
+	}
+
+	/** Replaces the whole workspace with these texts and remembers their URIs. */
+	public loadMany(
+		files: readonly { uri: string; text: string }[],
+		reset = true
+	): Promise<FileIndex[]> {
+		return this.schedule(async () => {
+			const loaded = await this.loadBatches(files, reset);
+			if (reset) {
+				this.indexed.clear();
+				this.restored.clear();
+			}
 			for (const file of files) {
 				this.indexed.add(file.uri);
+				this.restored.delete(file.uri);
 			}
 			return loaded;
 		});
@@ -121,6 +147,7 @@ export class EngineWorkspace {
 		return this.schedule(async () => {
 			await this.engine.removeWorkspace(uri);
 			this.indexed.delete(uri);
+			this.restored.delete(uri);
 		});
 	}
 
@@ -159,18 +186,21 @@ export class EngineWorkspace {
 		return this.queue.then(() => undefined);
 	}
 
-	/** Loads every batch; the workspace is replaced on the first one. */
+	/** Loads every batch; the workspace is replaced on the first one when `reset`. */
 	private async loadBatches(
-		files: readonly { uri: string; text: string }[]
+		files: readonly { uri: string; text: string }[],
+		reset: boolean
 	): Promise<FileIndex[]> {
 		const batches = batchTexts(files);
 		if (batches.length === 0) {
-			await this.engine.loadWorkspaceMany([], true);
+			if (reset) {
+				await this.engine.loadWorkspaceMany([], true);
+			}
 			return [];
 		}
 		const loaded: FileIndex[] = [];
 		for (const [index, batch] of batches.entries()) {
-			loaded.push(...(await this.engine.loadWorkspaceMany(batch, index === 0)));
+			loaded.push(...(await this.engine.loadWorkspaceMany(batch, reset && index === 0)));
 		}
 		return loaded;
 	}
@@ -178,11 +208,19 @@ export class EngineWorkspace {
 	/** Re-reads the indexed files and replaces the restarted engine's workspace. */
 	private async replay(): Promise<void> {
 		const uris = [...this.indexed];
+		const restored = [...this.restored.values()];
 		const texts = await this.reload(uris);
-		await this.loadBatches(texts);
+		await this.loadBatches(texts, true);
 		this.indexed.clear();
 		for (const file of texts) {
 			this.indexed.add(file.uri);
+		}
+		if (restored.length > 0) {
+			await this.engine.upsertWorkspace(restored);
+			for (const file of restored) {
+				this.restored.set(file.uri, file);
+				this.indexed.delete(file.uri);
+			}
 		}
 	}
 

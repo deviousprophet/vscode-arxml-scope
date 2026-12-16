@@ -5,6 +5,7 @@
  */
 import * as assert from 'assert';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
@@ -13,7 +14,7 @@ import type { CoreEngine } from '../../host/engine/coreEngine';
 import type { FileIndex } from '../../core/index/indexModel';
 import { EngineClient } from '../../host/engine/engineClient';
 import { enginePath } from '../../host/engine/engineLoader';
-import { IndexService } from '../../host/indexService';
+import { IndexService, WINDOW_BYTES, type IndexServiceOptions } from '../../host/indexService';
 import { sleep } from './testUtils';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -31,10 +32,10 @@ interface ServiceHandle {
 	dispose(): void;
 }
 
-async function startService(): Promise<ServiceHandle> {
+async function startService(options: IndexServiceOptions = {}): Promise<ServiceHandle> {
 	const client = await EngineClient.start({ binary: enginePath(ROOT), root: workspaceRoot() });
 	const engine = createEngine(client, 'test');
-	const service = new IndexService(engine);
+	const service = new IndexService(engine, options);
 	return {
 		service,
 		engine,
@@ -67,6 +68,52 @@ function countLoads(service: IndexService): { reads(): number } {
 		return real(uri, text);
 	};
 	return { reads: () => calls };
+}
+
+/** Counts text reads and workspace load-many calls per URI across a rebuild. */
+function countTextReads(service: IndexService): {
+	reads(): number;
+	byUri(): ReadonlyMap<string, number>;
+} {
+	const internals = service as unknown as {
+		readText(uri: vscode.Uri, maxBytes: number): Promise<string>;
+	};
+	const real = internals.readText.bind(service);
+	let calls = 0;
+	const uris = new Map<string, number>();
+	internals.readText = async (uri, maxBytes) => {
+		calls++;
+		uris.set(uri.toString(), (uris.get(uri.toString()) ?? 0) + 1);
+		return real(uri, maxBytes);
+	};
+	return { reads: () => calls, byUri: () => uris };
+}
+
+/** Records the reset argument and file count of each load-many window. */
+function countLoadMany(service: IndexService): {
+	calls: Array<{ files: number; reset: boolean }>;
+} {
+	const workspace = engineWorkspace(service) as unknown as {
+		loadMany(
+			files: readonly { uri: string; text: string }[],
+			reset?: boolean
+		): Promise<FileIndex[]>;
+	};
+	const real = workspace.loadMany.bind(workspace);
+	const calls: Array<{ files: number; reset: boolean }> = [];
+	workspace.loadMany = async (files, reset) => {
+		calls.push({ files: files.length, reset: reset !== false });
+		return real(files, reset);
+	};
+	return { calls };
+}
+
+function normalized(files: readonly FileIndex[]): FileIndex[] {
+	return [...files].sort((left, right) => left.uri.localeCompare(right.uri));
+}
+
+function tempCache(): string {
+	return fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-index-cache-'));
 }
 
 suite('index service rebuild race (extension)', function () {
@@ -284,6 +331,190 @@ suite('index service rebuild race (extension)', function () {
 		} finally {
 			handle.dispose();
 			fs.rmSync(uri.fsPath, { force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
+
+	test('editing one file of many re-reads only that file and matches a clean build', async () => {
+		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+		const first = path.join(workspaceRoot(), `index-incremental-a-${suffix}.arxml`);
+		const secondPath = path.join(workspaceRoot(), `index-incremental-b-${suffix}.arxml`);
+		const cacheDir = tempCache();
+		const handle = await startService({
+			cacheDir,
+			cacheKey: `incremental-${suffix}`,
+			windowBytes: 1
+		});
+		let clean: ServiceHandle | undefined;
+		try {
+			fs.writeFileSync(first, module('IncrementalA'));
+			fs.writeFileSync(secondPath, module('IncrementalB'));
+			await handle.service.rebuild();
+			const cachedUri = vscode.Uri.file(first).toString();
+			const before = (await handle.service.snapshotAsync()).find((file) => file.uri === cachedUri);
+			assert.ok(before, 'the first build indexed the file');
+
+			const reads = countTextReads(handle.service);
+			const loads = countLoadMany(handle.service);
+			fs.writeFileSync(first, module('IncrementalChangedLonger'));
+			await handle.service.rebuild();
+			assert.strictEqual(reads.reads(), 1, 'only the changed file is read');
+			assert.strictEqual(reads.byUri().get(cachedUri), 1);
+			assert.strictEqual(
+				loads.calls.reduce((total, call) => total + call.files, 0),
+				1,
+				'only the changed file is loaded into the engine'
+			);
+
+			clean = await startService({ windowBytes: 1 });
+			await clean.service.rebuild();
+			const dirtySnapshot = normalized(await handle.service.snapshotAsync());
+			const cleanSnapshot = normalized(await clean.service.snapshotAsync());
+			const dirtyFile = dirtySnapshot.find((file) => file.uri === cachedUri);
+			const cleanFile = cleanSnapshot.find((file) => file.uri === cachedUri);
+			assert.ok(dirtyFile && cleanFile);
+			assert.deepStrictEqual(dirtyFile, cleanFile, 'incremental and clean answers agree');
+			assert.deepStrictEqual(handle.service.stats(), clean.service.stats());
+		} finally {
+			clean?.dispose();
+			handle.dispose();
+			fs.rmSync(first, { force: true, maxRetries: 10, retryDelay: 50 });
+			fs.rmSync(secondPath, { force: true, maxRetries: 10, retryDelay: 50 });
+			fs.rmSync(cacheDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
+
+	test('windowed load covers every window and resets only the first', async () => {
+		assert.strictEqual(WINDOW_BYTES, 32 * 1024 * 1024);
+		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+		const paths = [1, 2, 3].map((n) =>
+			path.join(workspaceRoot(), `index-window-${n}-${suffix}.arxml`)
+		);
+		const handle = await startService({ windowBytes: 1 });
+		try {
+			paths.forEach((file, index) => fs.writeFileSync(file, module(`Window${index}`)));
+			const loads = countLoadMany(handle.service);
+			await handle.service.rebuild();
+			const uris = new Set(paths.map((file) => vscode.Uri.file(file).toString()));
+			const snapshot = await handle.service.snapshotAsync();
+			const indexed = new Set(snapshot.map((file) => file.uri));
+			for (const uri of uris) {
+				assert.ok(indexed.has(uri), `the union includes ${uri}`);
+			}
+			assert.ok(loads.calls.length >= 2, 'the build ran more than one window');
+			assert.strictEqual(
+				loads.calls.filter((call) => call.reset).length,
+				1,
+				'only the first window resets the engine workspace'
+			);
+			assert.ok(loads.calls[0].reset, 'the first window resets');
+		} finally {
+			handle.dispose();
+			for (const file of paths) {
+				fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 50 });
+			}
+		}
+	});
+
+	test('a superseding build resumes without rereading completed windows', async () => {
+		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+		const paths = [1, 2, 3].map((n) =>
+			path.join(workspaceRoot(), `index-cancel-${n}-${suffix}.arxml`)
+		);
+		const handle = await startService({ windowBytes: 1 });
+		try {
+			paths.forEach((file, index) => fs.writeFileSync(file, module(`Cancel${index}`)));
+			const firstUri = vscode.Uri.file(paths[0]).toString();
+			const reads = countTextReads(handle.service);
+			const workspace = engineWorkspace(handle.service) as unknown as {
+				loadMany(
+					files: readonly { uri: string; text: string }[],
+					reset?: boolean
+				): Promise<FileIndex[]>;
+			};
+			const realMany = workspace.loadMany.bind(workspace);
+			let triggered = false;
+			let incompletePublished = false;
+			const internals = handle.service as unknown as {
+				publish(): void;
+			};
+			const realPublish = internals.publish.bind(handle.service);
+			internals.publish = () => {
+				if (handle.service.lastIncomplete) {
+					incompletePublished = true;
+				}
+				realPublish();
+			};
+			workspace.loadMany = async (files, reset) => {
+				const loaded = await realMany(files, reset);
+				if (!triggered && files.some((file) => file.uri === firstUri)) {
+					triggered = true;
+					void handle.service.rebuild();
+				}
+				return loaded;
+			};
+			await handle.service.rebuild();
+			assert.ok(triggered, 'the older build was superseded between windows');
+			assert.ok(incompletePublished, 'the cancelled build published incomplete');
+			assert.strictEqual(reads.byUri().get(firstUri), 1, 'window 1 was not reread');
+			const indexed = new Set((await handle.service.snapshotAsync()).map((file) => file.uri));
+			for (const file of paths) {
+				assert.ok(indexed.has(vscode.Uri.file(file).toString()));
+			}
+		} finally {
+			handle.dispose();
+			for (const file of paths) {
+				fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 50 });
+			}
+		}
+	});
+
+	test('cache restore reads zero unchanged files and only changed ones after restart', async () => {
+		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+		const paths = [1, 2, 3].map((n) =>
+			path.join(workspaceRoot(), `index-cache-${n}-${suffix}.arxml`)
+		);
+		const cacheDir = tempCache();
+		const cacheKey = `restart-${suffix}`;
+		const cacheFile = path.join(cacheDir, 'workspace-index', `${cacheKey}.jsonl`);
+		const handles: ServiceHandle[] = [];
+		try {
+			paths.forEach((file, index) => fs.writeFileSync(file, module(`Cache${index}`)));
+			const first = await startService({ cacheDir, cacheKey, windowBytes: 1 });
+			handles.push(first);
+			await first.service.rebuild();
+			const stats = first.service.stats();
+			assert.ok(fs.existsSync(cacheFile), 'the finished build persisted the JSONL cache');
+			first.dispose();
+			handles.pop();
+
+			const second = await startService({ cacheDir, cacheKey, windowBytes: 1 });
+			handles.push(second);
+			const unchangedReads = countTextReads(second.service);
+			await second.service.rebuild();
+			assert.strictEqual(unchangedReads.reads(), 0, 'unchanged files are never read on restart');
+			assert.deepStrictEqual(second.service.stats(), stats);
+
+			second.dispose();
+			handles.pop();
+			paths.forEach((file, index) => fs.writeFileSync(file, module(`RestartChanged${index}Longer`)));
+			const third = await startService({ cacheDir, cacheKey, windowBytes: 1 });
+			handles.push(third);
+			const changedReads = countTextReads(third.service);
+			await third.service.rebuild();
+			assert.strictEqual(changedReads.reads(), 3, 'three changed files are reread');
+			for (const file of paths) {
+				assert.strictEqual(changedReads.byUri().get(vscode.Uri.file(file).toString()), 1);
+			}
+			const elements = (await third.service.snapshotAsync()).flatMap((file) => file.elements);
+			assert.ok(elements.some((element) => element.path === '/Race/RestartChanged0Longer'));
+		} finally {
+			for (const handle of handles) {
+				handle.dispose();
+			}
+			for (const file of paths) {
+				fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 50 });
+			}
+			fs.rmSync(cacheDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
 });

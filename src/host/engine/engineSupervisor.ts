@@ -328,6 +328,10 @@ export class EngineSupervisor implements CoreEngine {
 		return this.withEngine((engine) => engine.loadWorkspaceMany(files, reset));
 	}
 
+	public async upsertWorkspace(files: readonly FileIndex[]): Promise<void> {
+		return this.withEngine((engine) => engine.upsertWorkspace(files));
+	}
+
 	public async workspaceSnapshot(): Promise<FileIndex[]> {
 		return this.withEngine((engine) => engine.workspaceSnapshot());
 	}
@@ -882,6 +886,7 @@ export async function createEngineSupervisor(options: EngineSupervisorOptions): 
 			loadWorkspace: (uri, text) => supervisor.loadWorkspace(uri, text),
 			parseWorkspaceFile: (uri, text) => supervisor.parseWorkspaceFile(uri, text),
 			loadWorkspaceMany: (files, reset) => supervisor.loadWorkspaceMany(files, reset),
+			upsertWorkspace: (files) => supervisor.upsertWorkspace(files),
 			workspaceSnapshot: () => supervisor.workspaceSnapshot(),
 			removeWorkspace: (uri) => supervisor.removeWorkspace(uri),
 			workspaceStats: () => supervisor.workspaceStats(),

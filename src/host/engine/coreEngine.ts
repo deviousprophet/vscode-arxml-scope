@@ -217,6 +217,8 @@ export interface CoreEngine {
 	loadWorkspace(uri: string, text: string): Promise<FileIndex>;
 	/** Parses one text without changing the engine workspace index. */
 	parseWorkspaceFile(uri: string, text: string): Promise<FileIndex>;
+	/** Restores cached projections into the engine workspace without text. */
+	upsertWorkspace(files: readonly FileIndex[]): Promise<void>;
 	/** Parses one batch of supplied texts; `reset` clears the workspace first. */
 	loadWorkspaceMany(
 		files: readonly { uri: string; text: string }[],
@@ -365,6 +367,33 @@ async function openChunked(
 	}
 }
 
+/** Uploads one large workspace file in raw chunks and returns its projection. */
+async function loadWorkspaceChunked(
+	client: EngineClient,
+	uri: string,
+	bytes: Buffer
+): Promise<FileIndex> {
+	const begin = await client.request('index.load.begin', { uri });
+	const uploadId = begin.header.uploadId;
+	if (typeof uploadId !== 'number') {
+		throw new Error('engine did not return an upload id');
+	}
+	try {
+		for (let seq = 0, at = 0; at < bytes.length; seq++, at += UPLOAD_CHUNK) {
+			await client.request(
+				'index.load.chunk',
+				{ uploadId, seq },
+				bytes.subarray(at, Math.min(at + UPLOAD_CHUNK, bytes.length))
+			);
+		}
+		const loaded = await client.request('index.load.end', { uploadId }, undefined, 120_000);
+		return parseJson<FileIndex>(loaded);
+	} catch (error) {
+		void client.request('upload.abort', { uploadId }, undefined, 2_000).catch(() => undefined);
+		throw error;
+	}
+}
+
 function hasSides(envelope: Record<string, unknown>): boolean {
 	return isObject(envelope.left) && isObject(envelope.right);
 }
@@ -443,6 +472,9 @@ export function createEngine(client: EngineClient, version: string): CoreEngine 
 			return parseJson<FileIndex>(projected);
 		},
 		loadWorkspace: async (uri, text) => {
+			if (Buffer.byteLength(text) > DATAGRAM_LIMIT) {
+				return loadWorkspaceChunked(client, uri, Buffer.from(text, 'utf8'));
+			}
 			const loaded = await client.request('index.load', { uri }, text, 60_000);
 			return parseJson<FileIndex>(loaded);
 		},
@@ -450,7 +482,23 @@ export function createEngine(client: EngineClient, version: string): CoreEngine 
 			const parsed = await client.request('index.file', { uri }, text, 60_000);
 			return parseJson<FileIndex>(parsed);
 		},
+		upsertWorkspace: async (files) => {
+			for (const file of files) {
+				await client.request('index.upsert', {}, JSON.stringify(file), 60_000);
+			}
+		},
 		loadWorkspaceMany: async (files, reset) => {
+			if (files.length === 1 && Buffer.byteLength(files[0].text) > DATAGRAM_LIMIT) {
+				if (reset) {
+					await client.request('index.loadMany', { reset: true }, '[]', 60_000);
+				}
+				const file = await loadWorkspaceChunked(
+					client,
+					files[0].uri,
+					Buffer.from(files[0].text, 'utf8')
+				);
+				return [file];
+			}
 			const loaded = await client.request(
 				'index.loadMany',
 				{ reset },
