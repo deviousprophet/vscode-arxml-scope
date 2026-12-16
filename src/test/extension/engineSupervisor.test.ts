@@ -70,7 +70,12 @@ class FakeClient {
 				throw new EngineError('engine exited (1, crash)', 'exited');
 			}
 			return this.chunk({}, Buffer.from(JSON.stringify({ at: 0, remove: 0, rows: [], structural: false })));
-		}
+		},
+		'doc.rows': () =>
+			this.chunk(
+				{ chunk: { seq: 0, last: true, total: 2 } },
+				Buffer.from(JSON.stringify([{ id: 'a' }, { id: 'b' }]))
+			)
 	};
 
 	public async request(op: string, header: Record<string, unknown> = {}, body?: string | Buffer): Promise<EngineChunk> {
@@ -78,8 +83,16 @@ class FakeClient {
 		return handler === undefined ? this.chunk({ ok: true }) : handler(header, body);
 	}
 
-	public async requestStream(op: string, header: Record<string, unknown> = {}): Promise<EngineChunk[]> {
-		return [await this.request(op, header)];
+	public async requestStream(
+		op: string,
+		header: Record<string, unknown> = {},
+		_body?: string | Buffer,
+		_timeoutMs?: number,
+		onChunk?: (chunk: EngineChunk) => void
+	): Promise<EngineChunk[]> {
+		const chunk = await this.request(op, header);
+		onChunk?.(chunk);
+		return [chunk];
 	}
 
 	public crash(): void {
@@ -280,6 +293,25 @@ suite('engine supervisor', () => {
 		engine.dispose();
 		await new Promise((resolve) => setTimeout(resolve, 200));
 		assert.strictEqual(clients.length, 1, 'no process was spawned after dispose');
+	});
+
+	test('documentRows forwards each chunk and returns the flattened rows', async () => {
+		const { start } = fakeSpawner();
+		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
+		try {
+			const docId = await engine.openDocument('mem://rows.arxml', () => '<A/>', ROW_OPTIONS);
+			const chunks: Array<{ count: number; total: number | undefined; last: boolean }> = [];
+			const rows = await engine.documentRows(docId, ROW_OPTIONS, (chunk) => {
+				chunks.push({ count: chunk.rows.length, total: chunk.total, last: chunk.last });
+			});
+			assert.deepStrictEqual(chunks, [{ count: 2, total: 2, last: true }]);
+			assert.deepStrictEqual(
+				rows.map((row) => row.id),
+				['a', 'b']
+			);
+		} finally {
+			engine.dispose();
+		}
 	});
 
 	test('formats every health field', async () => {

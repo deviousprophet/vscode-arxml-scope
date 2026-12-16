@@ -20,12 +20,14 @@ import type {
 import type { FindMatch, FindOptions } from '../core/searchModel';
 import {
 	buildSyntheticDocument,
+	createSyntheticDocumentBuilder,
 	displayForRaw,
 	escapeNewlines,
 	searchRangeOnLine,
 	spanTextForRaw,
 	syntheticRowLine,
 	type SyntheticDocument,
+	type SyntheticDocumentBuilder,
 	type SyntheticLine,
 	type FieldSpan,
 	selectionInsideField
@@ -191,6 +193,8 @@ interface PendingRows {
 }
 let pendingRows: PendingRows | undefined;
 const rowBatches = new RowBatchStore();
+/** Incremental document builder for the rows of the open stream. */
+let rowStreamBuilder: SyntheticDocumentBuilder | undefined;
 /** Row ids a merge copy wrote into this document and the user has not saved. */
 let copiedIds = new Set<string>();
 /** True once the host proves it speaks the revisioned edit protocol. */
@@ -2041,8 +2045,21 @@ function overlayEditOnLine(line: SyntheticLine, edit: QueuedEdit): void {
 
 function overlayLocalEdits(doc: SyntheticDocument): void {
 	const local = latestLocalEdits();
-	for (const line of doc.lines) {
-		overlayLocalOnLine(line, local);
+	if (local.length > 0) {
+		const touched = new Set(local.map((edit) => edit.nodeId));
+		for (let index = 0; index < doc.lines.length; index += 1) {
+			const base = doc.lines[index];
+			if (base.rowId === undefined || !touched.has(base.rowId)) {
+				continue;
+			}
+			const line: SyntheticLine = {
+				...base,
+				fieldSpans: base.fieldSpans.map((span) => ({ ...span })),
+				searchSpans: base.searchSpans.map((span) => ({ ...span }))
+			};
+			overlayLocalOnLine(line, local);
+			doc.lines[index] = line;
+		}
 	}
 	doc.text = doc.lines.map((line) => line.text).join('\n');
 }
@@ -2114,22 +2131,69 @@ function applyRows(nextRows: EcucRow[], nextHeader?: EditorDocumentHeader, nextS
 	flushAfterRows();
 }
 
-function rebuildRows(nextRows: EcucRow[], nextHeader?: EditorDocumentHeader, nextSelectedId?: string): void {
+function rebuildRows(
+	nextRows: EcucRow[],
+	nextHeader?: EditorDocumentHeader,
+	nextSelectedId?: string,
+	stream?: { builder: SyntheticDocumentBuilder; complete: boolean }
+): void {
 	const anchor = captureCursor();
 	const viewState = currentViewState();
 	rows = Array.isArray(nextRows) ? nextRows : [];
 	indexRows();
-	remapDraftsAfterRename();
-	recoverReturnedStaleDrafts();
+	if (stream === undefined || stream.complete) {
+		remapDraftsAfterRename();
+		recoverReturnedStaleDrafts();
+	}
 	if (nextHeader !== undefined) {
 		header = nextHeader;
 	}
-	documentModel = buildSyntheticDocument(rows, header);
+	documentModel = stream === undefined ? buildSyntheticDocument(rows, header) : stream.builder.append(rows, stream.complete);
 	overlayLocalEdits(documentModel);
 	replaceModelText(viewState);
-	applySelection(nextSelectedId);
+	if (stream !== undefined && !stream.complete) {
+		// The remaining rows are still streaming; keep the host selection even
+		// while its row has not arrived in the prefix yet.
+		if (nextSelectedId !== undefined) {
+			selectedId = nextSelectedId;
+		}
+	} else {
+		applySelection(nextSelectedId);
+	}
 	refreshRows();
-	resolvedRenames = new Map();
+	if (stream === undefined || stream.complete) {
+		resolvedRenames = new Map();
+	}
+	applyDecorations();
+	restoreCursor(anchor);
+	invalidateNativeFind();
+}
+
+/** Extends the installed document with the next contiguous row prefix. */
+function appendRowPrefix(nextRows: EcucRow[], complete: boolean, builder: SyntheticDocumentBuilder): void {
+	const anchor = captureCursor();
+	const viewState = currentViewState();
+	const offset = rows.length;
+	for (let index = 0; index < nextRows.length; index += 1) {
+		const row = nextRows[index];
+		rows.push(row);
+		rowById.set(row.id, row);
+		rowIndexById.set(row.id, offset + index);
+	}
+	if (complete) {
+		remapDraftsAfterRename();
+		recoverReturnedStaleDrafts();
+	}
+	documentModel = builder.append(nextRows, complete);
+	overlayLocalEdits(documentModel);
+	replaceModelText(viewState);
+	if (complete) {
+		followDeadSelection();
+	}
+	refreshRows();
+	if (complete) {
+		resolvedRenames = new Map();
+	}
 	applyDecorations();
 	restoreCursor(anchor);
 	invalidateNativeFind();
@@ -3088,6 +3152,10 @@ function dispatchDocumentRowsMessage(message: EditorProviderToWebview): boolean 
 		handleDocumentRowsMessage(message);
 		return true;
 	}
+	if (message.type === 'parseProgress') {
+		handleParseProgressMessage(message);
+		return true;
+	}
 	return false;
 }
 
@@ -3241,6 +3309,8 @@ function handleDocumentMessage(message: EditorMessage<'document'>): void {
 		return;
 	}
 	abandonPendingRows();
+	rowStreamBuilder = undefined;
+	editorToolbar?.setProgress(undefined);
 	const expected = beginAuthoritativePush();
 	optimisticValues.clear();
 	applySettings(message.document.settings);
@@ -3260,16 +3330,46 @@ function handleDocumentRowsMessage(message: EditorMessage<'documentRows'>): void
 	if (message.revision < hostRevision || pendingRows === undefined) {
 		return;
 	}
-	const complete = rowBatches.accept(message);
-	if (complete === undefined) {
+	const accepted = rowBatches.accept(message);
+	if (accepted === undefined) {
 		return;
 	}
 	const pending = pendingRows;
+	if (accepted.rows.length > 0 || accepted.complete) {
+		if (rowStreamBuilder === undefined) {
+			rowStreamBuilder = createSyntheticDocumentBuilder(pending.header);
+			rebuildRows(accepted.rows, pending.header, pending.selectedId, {
+				builder: rowStreamBuilder,
+				complete: accepted.complete
+			});
+		} else {
+			appendRowPrefix(accepted.rows, accepted.complete, rowStreamBuilder);
+		}
+	}
+	if (!accepted.complete) {
+		return;
+	}
 	pendingRows = undefined;
-	applyRows(complete, pending.header, pending.selectedId);
+	rowStreamBuilder = undefined;
+	editorToolbar?.setProgress(undefined);
 	validateHistory(editorHistory.entries[editorHistory.cursor - 1]);
 	updateErrorState();
 	endAuthoritativePush(pending.expected);
+}
+
+function handleParseProgressMessage(message: EditorMessage<'parseProgress'>): void {
+	if (message.revision < hostRevision) {
+		return;
+	}
+	if (message.phase === 'ready') {
+		editorToolbar?.setProgress(undefined);
+		return;
+	}
+	const text =
+		message.rowsTotal === undefined
+			? `parsing ${message.rowsDone} rows`
+			: `parsing ${message.rowsDone}/${message.rowsTotal} rows`;
+	editorToolbar?.setProgress(text);
 }
 
 function handleDocumentPatchMessage(message: EditorMessage<'documentPatch'>): void {

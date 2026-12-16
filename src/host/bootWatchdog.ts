@@ -40,6 +40,8 @@ export function watchBoot(onSilent: () => void, timeoutMs: number): BootWatchdog
 export interface BootPhases {
 	/** The script started executing; switch from the script timeout to the ready timeout. */
 	scriptStarted(): void;
+	/** The page is still streaming rows; restart the ready timeout while work continues. */
+	progress(): void;
 	/** The editor is ready; settle both phases. */
 	ready(): void;
 	/** The panel went away. */
@@ -74,16 +76,26 @@ export function watchBootPhases(
 		callback();
 	};
 	scriptTimer = setTimeout(() => finish(onSilent.script), scriptTimeoutMs);
+	const armReadyTimer = (): void => {
+		if (readyTimer !== undefined) {
+			clearTimeout(readyTimer);
+		}
+		readyTimer = setTimeout(() => finish(onSilent.ready), readyTimeoutMs);
+	};
 	return {
 		scriptStarted(): void {
 			if (done) {
 				return;
 			}
 			clearTimeout(scriptTimer);
-			if (readyTimer !== undefined) {
-				clearTimeout(readyTimer);
+			armReadyTimer();
+		},
+		progress(): void {
+			if (done) {
+				return;
 			}
-			readyTimer = setTimeout(() => finish(onSilent.ready), readyTimeoutMs);
+			clearTimeout(scriptTimer);
+			armReadyTimer();
 		},
 		ready(): void {
 			finish(() => undefined);

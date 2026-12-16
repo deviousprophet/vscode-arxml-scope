@@ -20,8 +20,12 @@ interface Sequence {
 	next: number;
 	last: number;
 	batches: Map<number, EcucRow[]>;
-	/** Every contiguous row accepted so far, across calls. */
+}
+
+/** Newly drained contiguous prefix rows and whether that prefix reaches `last`. */
+export interface RowBatchAcceptance {
 	rows: EcucRow[];
+	complete: boolean;
 }
 
 /** Stores one batch; the caller only passes a batch it has not seen before. */
@@ -32,13 +36,17 @@ function storeBatch(sequence: Sequence, batch: RowBatch): void {
 	}
 }
 
-/** Appends every contiguous batch starting at `sequence.next`. */
-function drainBatches(sequence: Sequence): void {
+/** Drains every contiguous batch starting at `sequence.next`, or `undefined` when none. */
+function drainBatches(sequence: Sequence): EcucRow[] | undefined {
+	let drained = false;
+	const rows: EcucRow[] = [];
 	while (sequence.batches.has(sequence.next)) {
-		sequence.rows.push(...(sequence.batches.get(sequence.next) ?? []));
+		rows.push(...(sequence.batches.get(sequence.next) ?? []));
 		sequence.batches.delete(sequence.next);
 		sequence.next++;
+		drained = true;
 	}
+	return drained ? rows : undefined;
 }
 
 /** True once the contiguous prefix reaches the batch marked `last`. */
@@ -51,25 +59,29 @@ export class RowBatchStore {
 
 	/** Starts a store for `revision`, dropping any previous sequence. */
 	begin(revision: number): void {
-		this.sequence = { revision, next: 0, last: -1, batches: new Map(), rows: [] };
+		this.sequence = { revision, next: 0, last: -1, batches: new Map() };
 	}
 
 	/**
-	 * Accepts one batch. Returns the complete row list once the contiguous
-	 * sequence ends at the batch marked `last`; otherwise `undefined`.
+	 * Accepts one batch. Returns the newly drained contiguous prefix rows and
+	 * whether that prefix completes the sequence; `undefined` when stale,
+	 * duplicate, or still waiting for an earlier batch.
 	 */
-	accept(batch: RowBatch): EcucRow[] | undefined {
+	accept(batch: RowBatch): RowBatchAcceptance | undefined {
 		const sequence = this.current(batch);
 		if (sequence === undefined) {
 			return undefined;
 		}
 		storeBatch(sequence, batch);
-		drainBatches(sequence);
-		if (!isComplete(sequence)) {
+		const rows = drainBatches(sequence);
+		if (rows === undefined) {
 			return undefined;
 		}
-		this.sequence = undefined;
-		return sequence.rows;
+		const complete = isComplete(sequence);
+		if (complete) {
+			this.sequence = undefined;
+		}
+		return { rows, complete };
 	}
 
 	/** The open sequence this batch belongs to, or `undefined` when it is stale or a duplicate. */

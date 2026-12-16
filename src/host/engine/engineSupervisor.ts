@@ -35,6 +35,7 @@ import {
 	type EngineEditPlan,
 	type EngineEditRequest,
 	type EngineQuarantine,
+	type EngineRowChunk,
 	type EngineRowOptions,
 	type EngineRowPatch,
 	type EngineTextChange,
@@ -238,9 +239,13 @@ export class EngineSupervisor implements CoreEngine {
 		return this.withDocument(docId, (_live, engine, processId) => engine.updateDocument(processId, edits));
 	}
 
-	public async documentRows(docId: number, options: EngineRowOptions): Promise<EcucRow[]> {
+	public async documentRows(
+		docId: number,
+		options: EngineRowOptions,
+		onChunk?: (chunk: EngineRowChunk) => void
+	): Promise<EcucRow[]> {
 		return this.withDocument(docId, (_live, engine, processId) =>
-			engine.documentRows(processId, options)
+			engine.documentRows(processId, options, onChunk)
 		);
 	}
 
@@ -864,7 +869,7 @@ export async function createEngineSupervisor(options: EngineSupervisorOptions): 
 			openDocument: (uri, text, rowOptions) => supervisor.openDocument(uri, text, rowOptions),
 			planEdit: (docId, request) => supervisor.planEdit(docId, request),
 			updateDocument: (docId, edits) => supervisor.updateDocument(docId, edits),
-			documentRows: (docId, options) => supervisor.documentRows(docId, options),
+			documentRows: (docId, options, onChunk) => supervisor.documentRows(docId, options, onChunk),
 			computeDiff: (left, right, diffOptions) => supervisor.computeDiff(left, right, diffOptions),
 			patchDiff: (left, right, edit) => supervisor.patchDiff(left, right, edit),
 			planCopy: (request) => supervisor.planCopy(request),

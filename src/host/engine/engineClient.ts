@@ -77,6 +77,7 @@ interface Pending {
 	resolve: (chunks: EngineChunk[]) => void;
 	reject: (error: Error) => void;
 	streamed: EngineChunk[];
+	onChunk?: (chunk: EngineChunk) => void;
 }
 
 const MAX_FRAME = 64 * 1024 * 1024;
@@ -208,16 +209,18 @@ export class EngineClient {
 		op: string,
 		header: Record<string, unknown> = {},
 		body?: string | Buffer,
-		timeoutMs = 30_000
+		timeoutMs = 30_000,
+		onChunk?: (chunk: EngineChunk) => void
 	): Promise<EngineChunk[]> {
-		return this.send(op, header, body, timeoutMs);
+		return this.send(op, header, body, timeoutMs, onChunk);
 	}
 
 	private send(
 		op: string,
 		header: Record<string, unknown>,
 		body: string | Buffer | undefined,
-		timeoutMs: number
+		timeoutMs: number,
+		onChunk?: (chunk: EngineChunk) => void
 	): Promise<EngineChunk[]> {
 		if (this.closed) {
 			return Promise.reject(new EngineError('engine is not running', 'closed'));
@@ -227,14 +230,15 @@ export class EngineClient {
 		if (typeof frame === 'string') {
 			return Promise.reject(new EngineError(frame, 'protocol'));
 		}
-		return this.awaitReply(id, op, timeoutMs, frame);
+		return this.awaitReply(id, op, timeoutMs, frame, onChunk);
 	}
 
 	private awaitReply(
 		id: number,
 		op: string,
 		timeoutMs: number,
-		frame: Buffer
+		frame: Buffer,
+		onChunk?: (chunk: EngineChunk) => void
 	): Promise<EngineChunk[]> {
 		return new Promise<EngineChunk[]>((resolve, reject) => {
 			const timer = setTimeout(() => {
@@ -243,6 +247,7 @@ export class EngineClient {
 			}, timeoutMs);
 			this.pending.set(id, {
 				streamed: [],
+				onChunk,
 				resolve: (chunks) => {
 					clearTimeout(timer);
 					resolve(chunks);
@@ -321,7 +326,9 @@ export class EngineClient {
 			entry.reject(new EngineError(String(header.reason ?? 'engine request failed'), header.code));
 			return;
 		}
-		entry.streamed.push({ header, body });
+		const chunk: EngineChunk = { header, body };
+		entry.streamed.push(chunk);
+		entry.onChunk?.(chunk);
 		if (isLastChunk(header)) {
 			this.pending.delete(id);
 			entry.resolve(entry.streamed);

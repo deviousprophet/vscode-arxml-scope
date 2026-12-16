@@ -37,6 +37,8 @@ export interface DirtyBlock {
 
 export class EditorToolbar {
 	private callbacks: EditorToolbarCallbacks;
+	private block: DirtyBlock | undefined;
+	private progressText: string | undefined;
 	mounted: boolean;
 
 	constructor(callbacks: EditorToolbarCallbacks = {}) {
@@ -69,11 +71,27 @@ export class EditorToolbar {
 	 * unsaved-changes indicator; this slot reports states it cannot express.
 	 */
 	setStatus(block?: DirtyBlock): void {
+		this.block = block;
+		this.renderStatus();
+	}
+
+	/** Show non-blocking parsing progress in the status slot until a block or ready wins. */
+	setProgress(text?: string): void {
+		this.progressText = text !== undefined && text.length > 0 ? text : undefined;
+		this.renderStatus();
+	}
+
+	private renderStatus(): void {
 		const status = document.getElementById('editor-dirty-status');
 		if (!status) {
 			return;
 		}
-		const next = statusFor(block);
+		const next: StatusMarker =
+			this.block !== undefined
+				? statusFor(this.block)
+				: this.progressText === undefined
+					? statusFor(undefined)
+					: { text: this.progressText, title: this.progressText, hidden: false };
 		writeHidden(status, next.hidden);
 		writeText(status, next.text);
 		writeTitle(status, next.title);
