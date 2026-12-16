@@ -84,6 +84,14 @@ export type EditorProviderToWebview =
 	| { type: 'document'; document: EditorDocumentPayload }
 	/** One batch of the row store for a document revision. */
 	| ({ type: 'documentRows' } & EditorRowsBatch)
+	/** Row parser progress for one revision; one message per batch. */
+	| {
+			type: 'parseProgress';
+			revision: number;
+			phase: 'rows' | 'ready';
+			rowsDone: number;
+			rowsTotal?: number;
+	  }
 	/** Replace a contiguous row span after one edit; the rest of the store is untouched. */
 	| {
 			type: 'documentPatch';
@@ -172,6 +180,7 @@ export function editorMessageType(message: unknown): string | undefined {
 const PROVIDER_MESSAGE_TYPES: ReadonlySet<string> = new Set([
 	'document',
 	'documentRows',
+	'parseProgress',
 	'documentPatch',
 	'details',
 	'editResult',

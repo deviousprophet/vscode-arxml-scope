@@ -77,6 +77,7 @@ interface Pending {
 	resolve: (chunks: EngineChunk[]) => void;
 	reject: (error: Error) => void;
 	streamed: EngineChunk[];
+	onChunk?: (chunk: EngineChunk) => void;
 }
 
 type Lane = 'interactive' | 'background';
@@ -89,6 +90,7 @@ interface QueuedRequest {
 	lane: Lane;
 	resolve: (chunks: EngineChunk[]) => void;
 	reject: (error: Error) => void;
+	onChunk?: (chunk: EngineChunk) => void;
 }
 
 /** Interactive ops preempt queued background frames; `index.*` is always background. */
@@ -235,16 +237,18 @@ export class EngineClient {
 		op: string,
 		header: Record<string, unknown> = {},
 		body?: string | Buffer,
-		timeoutMs = 30_000
+		timeoutMs = 30_000,
+		onChunk?: (chunk: EngineChunk) => void
 	): Promise<EngineChunk[]> {
-		return this.send(op, header, body, timeoutMs);
+		return this.send(op, header, body, timeoutMs, onChunk);
 	}
 
 	private send(
 		op: string,
 		header: Record<string, unknown>,
 		body: string | Buffer | undefined,
-		timeoutMs: number
+		timeoutMs: number,
+		onChunk?: (chunk: EngineChunk) => void
 	): Promise<EngineChunk[]> {
 		if (this.closed) {
 			return Promise.reject(new EngineError('engine is not running', 'closed'));
@@ -256,7 +260,7 @@ export class EngineClient {
 		}
 		const lane = laneForOp(op);
 		return new Promise<EngineChunk[]>((resolve, reject) => {
-			this.queues[lane].push({ id, op, frame, timeoutMs, lane, resolve, reject });
+			this.queues[lane].push({ id, op, frame, timeoutMs, lane, resolve, reject, onChunk });
 			this.pump();
 		});
 	}
@@ -281,6 +285,7 @@ export class EngineClient {
 		}, next.timeoutMs);
 		const entry: Pending = {
 			streamed: [],
+			onChunk: next.onChunk,
 			resolve: (chunks) => {
 				clearTimeout(timer);
 				this.active = undefined;
@@ -364,7 +369,15 @@ export class EngineClient {
 			entry.reject(new EngineError(String(header.reason ?? 'engine request failed'), header.code));
 			return;
 		}
-		entry.streamed.push({ header, body });
+		const chunk: EngineChunk = { header, body };
+		entry.streamed.push(chunk);
+		try {
+			entry.onChunk?.(chunk);
+		} catch (error) {
+			this.pending.delete(id);
+			entry.reject(error instanceof Error ? error : new EngineError(String(error), 'protocol'));
+			return;
+		}
 		if (isLastChunk(header)) {
 			this.pending.delete(id);
 			entry.resolve(entry.streamed);

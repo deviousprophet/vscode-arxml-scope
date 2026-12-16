@@ -34,6 +34,21 @@ suite('two-phase boot watchdog', () => {
 		assert.strictEqual(warnings, 0);
 	});
 
+	test('progress while mounting restarts the ready phase instead of warning', async () => {
+		let warnings = 0;
+		const boot = watchBootPhases({ script: () => warnings++, ready: () => warnings++ }, 5, 15);
+		boot.scriptStarted();
+		await sleep(10);
+		boot.progress();
+		await sleep(10);
+		boot.progress();
+		await sleep(10);
+		assert.strictEqual(warnings, 0);
+		boot.ready();
+		await sleep(20);
+		assert.strictEqual(warnings, 0);
+	});
+
 	test('dispose cancels both phases', async () => {
 		let warnings = 0;
 		const boot = watchBootPhases({ script: () => warnings++, ready: () => warnings++ }, 5, 10);

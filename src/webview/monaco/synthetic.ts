@@ -9,7 +9,7 @@
 import type { EcucRow } from '../../core/ecuc/renderRows';
 import type { EditorDocumentHeader } from '../../webviewProtocol';
 import { diffCellValue, type DiffCell, type DiffDocument, type DiffRow } from '../../core/diff/diffModel';
-import { flattenRows, type FlatRow } from '../render/treeQuery';
+import { createFlattenStream, type FlatRow } from '../render/treeQuery';
 
 export type SyntheticLineKind =
 	| 'header'
@@ -389,44 +389,68 @@ export function buildSyntheticDocument(
 	rows: readonly EcucRow[],
 	header?: EditorDocumentHeader
 ): SyntheticDocument {
-	const builders = headerLines(header);
-	const flat = flattenRows(rows, { braces: true, moduleGaps: true });
+	return createSyntheticDocumentBuilder(header).append(rows, true);
+}
+
+/** Incremental builder for a row prefix that arrives in chunks. */
+export interface SyntheticDocumentBuilder {
+	/** Append the next row prefix; pass `complete` once the final rows arrived. */
+	append(rows: readonly EcucRow[], complete?: boolean): SyntheticDocument;
+}
+
+export function createSyntheticDocumentBuilder(
+	header?: EditorDocumentHeader
+): SyntheticDocumentBuilder {
+	const rows: EcucRow[] = [];
+	const flat = createFlattenStream({ braces: true, moduleGaps: true });
 	const state: DocumentBuildState = {
 		rows,
-		builders,
+		builders: [],
+		lines: [],
 		openBraceLines: new Map<string, number>(),
 		rowLine: new Map<string, number>(),
 		folding: []
 	};
-
-	for (const item of flat) {
-		appendFlatItem(state, item);
+	for (const builder of headerLines(header)) {
+		pushLine(state, builder);
 	}
-
-	builders.forEach((builder, index) => {
-		builder.line = index + 1;
-	});
-
-	const text = builders
-		.map((builder) => builder.parts.join(''))
-		.join('\n');
-	state.folding.sort((left, right) => left.startLine - right.startLine);
-	const lines: SyntheticLine[] = builders.map(toSyntheticLine);
-
-	return { text, lines, rowLine: state.rowLine, foldingRanges: state.folding };
+	return {
+		append(nextRows: readonly EcucRow[], complete = false): SyntheticDocument {
+			for (const row of nextRows) {
+				rows.push(row);
+			}
+			for (const item of flat.append(nextRows, complete)) {
+				appendFlatItem(state, item);
+			}
+			state.folding.sort((left, right) => left.startLine - right.startLine);
+			return {
+				text: state.lines.map((line) => line.text).join('\n'),
+				lines: state.lines.slice(),
+				rowLine: state.rowLine,
+				foldingRanges: state.folding.slice()
+			};
+		}
+	};
 }
 
 interface DocumentBuildState {
-	rows: readonly EcucRow[];
+	rows: EcucRow[];
 	builders: LineBuilder[];
+	lines: SyntheticLine[];
 	openBraceLines: Map<string, number>;
 	rowLine: Map<string, number>;
 	folding: FoldingRange[];
 }
 
+function pushLine(state: DocumentBuildState, builder: LineBuilder): void {
+	builder.line = state.builders.length + 1;
+	state.builders.push(builder);
+	state.lines.push(toSyntheticLine(builder));
+}
+
 function appendFlatItem(state: DocumentBuildState, item: FlatRow): void {
 	if (item.type === 'module-gap') {
-		state.builders.push(startLine('module-gap'));
+		pushLine(state, startLine('module-gap'));
 		return;
 	}
 	if (item.type === 'comment') {
@@ -441,12 +465,12 @@ function appendFlatItem(state: DocumentBuildState, item: FlatRow): void {
 }
 
 function appendCommentRow(state: DocumentBuildState, item: Extract<FlatRow, { type: 'comment' }>): void {
-	state.builders.push(buildCommentLine(item.text, item.level, state.rows[item.rowIndex].id));
+	pushLine(state, buildCommentLine(item.text, item.level, state.rows[item.rowIndex].id));
 }
 
 function appendNodeRow(state: DocumentBuildState, item: Extract<FlatRow, { type: 'node' }>): void {
 	const row = state.rows[item.rowIndex];
-	state.builders.push(buildNodeLine(row));
+	pushLine(state, buildNodeLine(row));
 	const line = state.builders.length;
 	state.rowLine.set(row.id, line);
 	if (row.hasChildren && !row.empty) {
@@ -459,7 +483,7 @@ function appendBraceRow(
 	item: Extract<FlatRow, { type: 'brace-open' | 'brace-close' }>
 ): void {
 	const row = state.rows[item.rowIndex];
-	state.builders.push(buildBraceLine(item.type === 'brace-open', item.level, row.id));
+	pushLine(state, buildBraceLine(item.type === 'brace-open', item.level, row.id));
 	const line = state.builders.length;
 	if (item.type === 'brace-open') {
 		// The range starts on the owning node line, which is where Monaco's

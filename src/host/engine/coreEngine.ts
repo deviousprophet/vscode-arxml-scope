@@ -187,6 +187,13 @@ export interface EngineTextHover {
 	range: Range;
 }
 
+/** One parsed `doc.rows` chunk delivered before the stream finishes. */
+export interface EngineRowChunk {
+	rows: EcucRow[];
+	total?: number;
+	last: boolean;
+}
+
 export interface CoreEngine {
 	readonly kind: EngineKind;
 	/** The protocol version the running engine reported during the handshake. */
@@ -197,7 +204,11 @@ export interface CoreEngine {
 	/** Applies text changes; `patch` is absent when the answer was not a row patch. */
 	updateDocument(docId: number, edits: readonly EngineTextChange[]): Promise<EngineRowPatch | undefined>;
 	/** The document's full row store, with definition metadata from the engine workspace. */
-	documentRows(docId: number, options: EngineRowOptions): Promise<EcucRow[]>;
+	documentRows(
+		docId: number,
+		options: EngineRowOptions,
+		onChunk?: (chunk: EngineRowChunk) => void
+	): Promise<EcucRow[]>;
 	/** The workspace-index projection for an open document, built without re-reading XML. */
 	indexProjection?(docId: number, file: string): Promise<FileIndex>;
 	/** The projection for an open document selected by its URI. */
@@ -406,9 +417,26 @@ export function createEngine(client: EngineClient, version: string): CoreEngine 
 			}
 			return parseJson<EngineRowPatch>(updated);
 		},
-		documentRows: async (docId, options) => {
-			const chunks = await client.requestStream('doc.rows', { docId, options }, undefined, 60_000);
-			return chunks.flatMap((chunk) => parseJson<EcucRow[]>(chunk));
+		documentRows: async (docId, options, onChunk) => {
+			const parsed: EcucRow[][] = [];
+			const chunks = await client.requestStream(
+				'doc.rows',
+				{ docId, options },
+				undefined,
+				60_000,
+				onChunk === undefined
+					? undefined
+					: (chunk) => {
+							const rows = parseJson<EcucRow[]>(chunk);
+							parsed.push(rows);
+							onChunk({
+								rows,
+								total: chunk.header.chunk?.total,
+								last: chunk.header.chunk?.last === true
+							});
+						}
+			);
+			return chunks.flatMap((chunk, index) => parsed[index] ?? parseJson<EcucRow[]>(chunk));
 		},
 		indexProjection: async (docId, file) => {
 			const projected = await client.request('doc.index', { docId, file });

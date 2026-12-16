@@ -130,19 +130,25 @@ interface FlattenContext {
 	collapsed: ReadonlySet<string> | undefined;
 	braces: boolean;
 	moduleGaps: boolean;
+	streaming: boolean;
 	out: FlatRow[];
 	open: OpenBrace[];
 	hasModule: boolean;
 	index: number;
 }
 
-function createFlattenContext(rows: readonly TreeRow[], options: FlattenOptions): FlattenContext {
+function createFlattenContext(
+	rows: readonly TreeRow[],
+	options: FlattenOptions,
+	streaming = false
+): FlattenContext {
 	return {
 		rows,
 		count: rows.length,
 		collapsed: options.collapsed,
 		braces: options.braces === true,
 		moduleGaps: options.moduleGaps === true,
+		streaming,
 		out: [],
 		open: [],
 		hasModule: false,
@@ -151,7 +157,8 @@ function createFlattenContext(rows: readonly TreeRow[], options: FlattenOptions)
 }
 
 function subtreeEnd(context: FlattenContext, index: number): number {
-	return Math.min(context.count, index + Math.max(0, context.rows[index].subtreeSize) + 1);
+	const end = index + Math.max(0, context.rows[index].subtreeSize) + 1;
+	return context.streaming ? end : Math.min(context.count, end);
 }
 
 function isCollapsed(context: FlattenContext, row: TreeRow): boolean {
@@ -243,6 +250,35 @@ export function flattenRows(rows: readonly TreeRow[], options: FlattenOptions = 
 	}
 	closeOpenBraces(context);
 	return context.out;
+}
+
+/** Incremental display-list flattening for rows that arrive in prefixes. */
+export interface FlattenStream {
+	/** Consume new rows; pass `complete` on the final prefix to close open braces. */
+	append(rows: readonly TreeRow[], complete?: boolean): FlatRow[];
+}
+
+export function createFlattenStream(options: FlattenOptions = {}): FlattenStream {
+	const rows: TreeRow[] = [];
+	const context = createFlattenContext(rows, options, true);
+	context.rows = rows;
+	return {
+		append(nextRows: readonly TreeRow[], complete = false): FlatRow[] {
+			for (const row of nextRows) {
+				rows.push(row);
+			}
+			context.count = rows.length;
+			while (context.index < context.count) {
+				appendRow(context);
+			}
+			if (complete) {
+				closeOpenBraces(context);
+			}
+			const produced = context.out;
+			context.out = [];
+			return produced;
+		}
+	};
 }
 
 /**

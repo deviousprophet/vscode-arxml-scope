@@ -39,7 +39,7 @@ import {
 } from './ecucDocument';
 import type { DetectedEncoding } from '../core/text/encoding';
 import { LineIndex } from '../core/text/offsets';
-import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineQuarantine, EngineRowOptions, EngineRowPatch } from './engine/coreEngine';
+import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineQuarantine, EngineRowChunk, EngineRowOptions, EngineRowPatch } from './engine/coreEngine';
 import { isParameterValuePatch } from './engine/coreEngine';
 import { followReference, nodeIdForRange, revealRangeInTextEditor } from './navigation';
 import { watchBootPhases, type BootPhases } from './bootWatchdog';
@@ -310,17 +310,24 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	}
 
 	/** Engine-built rows, annotated from its own workspace instead of a host lookup. */
-	private async engineRows(session: EditorSession): Promise<ReturnType<typeof buildRows>['rows']> {
+	private async engineRows(
+		session: EditorSession,
+		onChunk?: (chunk: EngineRowChunk) => void
+	): Promise<ReturnType<typeof buildRows>['rows']> {
 		const engine = this.engine;
 		if (engine === undefined || session.engineDocId === undefined) {
 			throw new Error('no engine document');
 		}
 		const settings = editorSettings();
-		return engine.documentRows(session.engineDocId, {
-			sort: settings.sort,
-			sortExcept: settings.sortExcept,
-			conditions: Object.fromEntries(this.conditionValues())
-		});
+		return engine.documentRows(
+			session.engineDocId,
+			{
+				sort: settings.sort,
+				sortExcept: settings.sortExcept,
+				conditions: Object.fromEntries(this.conditionValues())
+			},
+			onChunk
+		);
 	}
 
 	/**
@@ -341,14 +348,22 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 				return;
 			}
 			const batch = rows.slice(seq * ROW_BATCH, (seq + 1) * ROW_BATCH);
+			const final = seq === last;
 			await panel.webview.postMessage({
 				type: 'documentRows',
 				revision,
 				seq,
-				last: seq === last,
+				last: final,
 				rows: batch
 			});
-			if (seq < last) {
+			await panel.webview.postMessage({
+				type: 'parseProgress',
+				revision,
+				phase: final ? 'ready' : 'rows',
+				rowsDone: Math.min(rows.length, (seq + 1) * ROW_BATCH),
+				rowsTotal: rows.length
+			});
+			if (!final) {
 				await new Promise<void>((resolve) => setImmediate(resolve));
 			}
 		}
@@ -536,8 +551,25 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			const revision = document.version;
 			const scanned = scanModel();
 			const current = this.selections.get(key);
-			const post = (rows: ReturnType<typeof buildRows>['rows']): void => {
+			const header = documentHeader(scanned);
+			const postDocument = (): void => {
 				session.detailsRequest++;
+				session.lastDetailsKey = undefined;
+				void panel.webview.postMessage({
+					type: 'document',
+					document: {
+						selectedId: current,
+						header,
+						settings: monacoSettings(),
+						revision,
+						dirty: document.dirty
+					},
+				});
+			};
+			const post = (rows: ReturnType<typeof buildRows>['rows']): void => {
+				// Header first, then bounded row batches. The page owns the row
+				// store; a re-scan replaces it without markup.
+				postDocument();
 				const selectedRow = current === undefined ? undefined : rows.find((row) => row.id === current);
 				session.lastDetailsKey =
 					selectedRow === undefined || current === undefined
@@ -546,18 +578,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 								definition: selectedRow.definition,
 								definitionCount: selectedRow.definitionCount
 							});
-				// Header first, then bounded row batches. The page owns the row
-				// store; a re-scan replaces it without markup.
-				void panel.webview.postMessage({
-					type: 'document',
-					document: {
-						selectedId: current,
-						header: documentHeader(scanned),
-						settings: monacoSettings(),
-						revision,
-						dirty: document.dirty
-					},
-				});
+				boot.progress();
 				void this.postRowBatches(panel, document, revision, rows);
 			};
 			const active = bootSession;
@@ -565,11 +586,61 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			if (engineSession !== undefined) {
 				// The engine is the single row producer. The TypeScript build is
 				// only the fallback when the engine cannot answer.
-				void this.engineRows(engineSession)
-					.then((rows) => {
-						if (document.version === revision) {
-							post(rows);
+				postDocument();
+				const started = Date.now();
+				let seq = 0;
+				let rowsDone = 0;
+				let rowsTotal: number | undefined;
+				let firstChunkAt: number | undefined;
+				let lastChunkAt: number | undefined;
+				const onChunk = (chunk: EngineRowChunk): void => {
+					if (document.version !== revision) {
+						return;
+					}
+					const now = Date.now();
+					if (firstChunkAt === undefined) {
+						firstChunkAt = now;
+						boot.progress();
+					}
+					lastChunkAt = now;
+					rowsDone += chunk.rows.length;
+					if (chunk.total !== undefined) {
+						rowsTotal = chunk.total;
+					}
+					const selectedRow = current === undefined ? undefined : chunk.rows.find((row) => row.id === current);
+					if (selectedRow !== undefined && current !== undefined) {
+						session.lastDetailsKey = detailsIdentity(current, {
+							definition: selectedRow.definition,
+							definitionCount: selectedRow.definitionCount
+						});
+					}
+					const batchSeq = seq++;
+					void panel.webview.postMessage({
+						type: 'documentRows',
+						revision,
+						seq: batchSeq,
+						last: chunk.last,
+						rows: chunk.rows
+					});
+					void panel.webview.postMessage({
+						type: 'parseProgress',
+						revision,
+						phase: chunk.last ? 'ready' : 'rows',
+						rowsDone,
+						...(rowsTotal === undefined ? {} : { rowsTotal })
+					});
+				};
+				void this.engineRows(engineSession, onChunk)
+					.then(() => {
+						if (document.version !== revision) {
+							return;
 						}
+						const end = Date.now();
+						this.log(
+							`[boot] ${path.basename(document.uri.fsPath)} rows ${end - started}ms batches ${seq} first-chunk ${
+								firstChunkAt === undefined ? 'n/a' : firstChunkAt - started
+							}ms last-chunk ${lastChunkAt === undefined ? 'n/a' : lastChunkAt - started}ms`
+						);
 					})
 					.catch((error) => {
 						this.log(
