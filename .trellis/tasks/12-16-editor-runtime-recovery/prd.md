@@ -1,0 +1,98 @@
+# PRD — Editor runtime recovery after large-file close and search/diff liveness
+
+## Source report (user, 2026-12-16, v0.19.0)
+
+1. A large file is opened, closed, then another file is opened: from then on the
+   extension stops working until `Developer: Reload Window`.
+2. Search is unreliable: the same keywords sometimes find matches and sometimes
+   find nothing. The first search of a query is noticeably slower than the 2nd
+   search for the same query in the same session.
+3. The extension may hang in workspace validation or workspace indexing.
+4. The diff view no longer shows a real semantic diff.
+
+Nothing here is a feature request; every item is a **liveness/regression** claim.
+
+## Verified mechanisms (evidence, not opinion)
+
+| # | Claim | Evidence in tree | Status |
+|---|---|---|---|
+| 1 | Engine document outlives its closed editor when the panel disposes *while* `engine.openDocument` is still in flight: `session.engineDocId` is assigned after the `await`, and `panel.onDidDispose` only closes a non-`undefined` id | `src/host/ecucCustomEditorProvider.ts:1808-1832` (open), `:636-645` (dispose) | confirmed by code |
+| 2 | That leaked `LiveDocument` then belongs to a disposed document; the supervisor keeps it in `documents`, replays it on every engine restart, and its `readText` closure still reads a disposed `EcucDocument` | `src/host/engine/engineSupervisor.ts:208-228, 652-700, 700-730` | confirmed by code |
+| 3 | The supervisor reaches a permanent `failed` state after 5 consecutive process failures; every later request rejects with `unavailable` and only a window reload clears it | `engineSupervisor.ts:59, 104-130, 760-815`; `engineStatus.ts` | confirmed by code |
+| 4 | A process exit with no request in flight quarantines `failedUri ?? activeUri`, i.e. the *last* document touched, not a culprit; all of that document's engine ids are dropped | `engineSupervisor.ts:702-730` | confirmed by code |
+| 5 | `doc.close` is fire-and-forget at dispose (`void this.engine?.closeDocument(...)`) and is never awaited or cancelled | `ecucCustomEditorProvider.ts:641-643` | confirmed by code |
+| 6 | The page's find dedup set `nativeFindRequested` is cleared only on the success path (`takeNativeFindQuery`); a request that is never answered leaves the key set forever, and every later search for that query returns nothing | `src/webview/editorMonaco.ts:2344-2360, 2455-2480` | confirmed by code |
+| 7 | `handleFind` awaits `session.engineOpening` outside any `try`, so a rejected open is an unhandled rejection with **no** `findResult`, which is exactly the unanswered request in #6 | `ecucCustomEditorProvider.ts:942-966`, `:915-935` | confirmed by code |
+| 8 | The find cache is invalidated only on row patches/model rebuilds (`invalidateNativeFind`), so a settled empty result stays authoritative | `editorMonaco.ts:2135, 2310, 2474, 2936, 3349` | confirmed by code |
+| 9 | The engine is one blocking request loop: while `index.loadMany` / `doc.open` run, `doc.search`, `doc.rows` and every other request waits | `rust/arxml-engine/src/main.rs:195-250` | confirmed by code |
+| 10 | Validation resubscribes to *every* index notification, and `recordFile` notifies per file, so one workspace rebuild schedules validation repeatedly; each pass then awaits `index.snapshotAsync()`, which is queued behind the rebuild in `EngineWorkspace` | `src/host/indexService.ts:452-470, 800-812`; `src/host/validationService.ts:271-330, 405-440`; `src/host/engine/engineWorkspace.ts:170-200` | confirmed by code |
+| 11 | Semantic diff silently degrades above a hard scoring budget / oversized bucket: the engine falls back to name-key pairing | `rust/arxml-core/src/diff.rs:895, 1175-1224, 1314-1378, 2789-2800` | confirmed by code; user-visible impact needs a repro |
+| 12 | The page shows only "N container(s) could not be paired semantically" and never the reason (budget vs fallback), so a degraded diff looks like a broken semantic diff | `src/webview/diffMonaco.ts:727-734, 751` | confirmed by code |
+
+Not yet proven, and therefore left to a child task instead of a guessed patch:
+which of #1/#3/#4 actually produces the user's "dead until reload", and whether
+#11/#12 alone explain "not semantic anymore".
+
+## Task map
+
+Wave 1 — liveness of what exists today:
+
+- `12-16-engine-doc-lifecycle` — #1-#5, plus a real end-to-end repro of the
+  close-then-reopen report. **Root-cause owner for claim 1.**
+- `12-16-find-reliability` — #6-#10 (search half) and first-query latency.
+- `12-16-index-validation-liveness` — #9-#10 (index/validation half).
+- `12-16-diff-semantic-parity` — #11-#12 and the parity check against the
+  TypeScript reference (`src/core/diff/diffModel.ts`).
+
+Wave 2 — progressive and incremental behaviour requested after wave 1 was
+planned (source: "user opens a large file and nothing tells them parsing is in
+progress"; "incremental parsing and incremental search"):
+
+- `12-16-progressive-first-paint` — rows paint while parsing; parse progress
+  message and watchdog liveness (P1+P2).
+- `12-16-incremental-search-freshness` — per-row haystack, revision-keyed
+  results, revision fence on every rows/search answer (P4+P5).
+- `12-16-incremental-parse-resync` — range reparse and `doc.change`, full path
+  as the fallback (P3).
+
+Execution order across both waves (see `HANDOFF.md` for the full plan):
+
+```
+engine-doc-lifecycle  ─┐
+find-reliability ──────┼─▶ index-validation-liveness ─▶ progressive-first-paint
+index-validation-liveness (interactive lane) ─────────▶ find-reliability re-measure
+progressive-first-paint ─────────────▶ incremental-search-freshness
+progressive-first-paint + search ────▶ incremental-parse-resync
+diff-semantic-parity (independent, can run in parallel at any point)
+```
+
+Dependency notes: `find-reliability` needs `index-validation-liveness` only for
+its *measurement* (the lane makes first search fast); it can land before it.
+`incremental-search-freshness` needs `find-reliability`'s settled-request
+contract and `progressive-first-paint`'s stream-complete signal.
+`incremental-parse-resync` needs both wave-2 predecessors because it changes what
+"revision" means for a row set.
+
+## Cross-child acceptance criteria
+
+1. A scripted run opens a large fixture, closes it, opens a second fixture and
+   proves that rows, search, index status and validation still answer without a
+   window reload. The same script fails on `main`.
+2. For 20 consecutive queries (mixed hit/no-hit, same query repeated after a row
+   change) the page shows either matches or a definitive "0 matches"; no query is
+   ever permanently silent.
+3. First and second search of the same query differ by a bounded amount that is
+   written down in the child PRD, not "feels faster".
+4. Validation and indexing reach `idle` within a stated bound after the last file
+   change; no repeated full passes for one rebuild.
+5. The diff page reports *why* pairing degraded when it degrades, and the engine
+   and TypeScript implementations agree on the semantic pairing for the parity
+   fixtures.
+6. Gates stay green: `npm run check-types`, `npm run lint`, `npm test`,
+   `npm run engine:smoke`, `npm run rust:test`.
+
+## Out of scope
+
+- New search features (fuzzy, multi-file search, regex options).
+- Changing the diff visual design or the Monaco pin.
+- macOS support, new engine protocol operations that are not required by a fix.

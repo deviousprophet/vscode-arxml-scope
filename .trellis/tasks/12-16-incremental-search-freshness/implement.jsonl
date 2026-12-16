@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Find/replace contract and generation guards"}
+{"file": ".trellis/spec/frontend/components/component-search-bar.md", "reason": "Search UI expectations"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "Where revision state is owned"}

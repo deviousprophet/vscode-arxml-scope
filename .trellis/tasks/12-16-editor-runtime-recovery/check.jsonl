@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Gate list for the integration review"}
+{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Verify the integration scenario against the documented contracts"}
