@@ -56,7 +56,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 	const bootLog = vscode.window.createOutputChannel('ARXML Scope Editor');
 	context.subscriptions.push(bootLog);
 	const indexService = new IndexService(resolvedEngine, {
-		...(context.storageUri === undefined ? {} : { cacheDir: context.storageUri.fsPath }),
 		log: (line) => bootLog.appendLine(line)
 	});
 	context.subscriptions.push(indexService);

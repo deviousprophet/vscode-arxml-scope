@@ -47,7 +47,6 @@ function fileOf(uri: string, label = 'File'): FileIndex {
 class FakeWorkspaceEngine implements WorkspaceEngine {
 	public readonly files = new Map<string, FileIndex>();
 	public readonly loads: string[] = [];
-	public readonly upserts: FileIndex[][] = [];
 	public failed = false;
 	public rejectNext = false;
 	private readonly listeners = new Set<(change: { state: EngineProcessState }) => void>();
@@ -90,14 +89,6 @@ class FakeWorkspaceEngine implements WorkspaceEngine {
 	public async removeWorkspace(uri: string): Promise<void> {
 		this.failIfAsked();
 		this.files.delete(uri);
-	}
-
-	public async upsertWorkspace(files: readonly FileIndex[]): Promise<void> {
-		this.failIfAsked();
-		this.upserts.push([...files]);
-		for (const file of files) {
-			this.files.set(file.uri, file);
-		}
 	}
 
 	public async resolveWorkspaceTarget(path$: string): Promise<ElementResolution> {
@@ -214,26 +205,6 @@ suite('engine workspace (extension)', () => {
 			['file:///a.arxml', 'file:///b.arxml'],
 			'the restarted engine serves the replayed files'
 		);
-	});
-
-	test('REC-19 restored projections replay through upsert without reading text', async () => {
-		const engine = new FakeWorkspaceEngine();
-		const reloaded: string[] = [];
-		const workspace = new EngineWorkspace(engine, async (uris) => {
-			reloaded.push(...uris);
-			return uris.map((uri) => ({ uri, text: '<AUTOSAR/>' }));
-		});
-		const cached = fileOf('file:///cached.arxml', 'Cached');
-		await workspace.upsert([cached]);
-		assert.strictEqual(engine.upserts.length, 1);
-		assert.strictEqual(engine.loads.length, 0, 'restore does not parse text');
-		engine.restart();
-		assert.strictEqual(engine.files.size, 0);
-
-		const snapshot = await workspace.snapshot();
-		assert.deepStrictEqual(reloaded, [], 'restored uris are not reloaded as text');
-		assert.deepStrictEqual(engine.upserts[1], [cached], 'replay re-upserts the projection');
-		assert.deepStrictEqual(snapshot.map((file) => file.uri), ['file:///cached.arxml']);
 	});
 
 	test('a reload drops URIs whose text is no longer readable', async () => {

@@ -10,13 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - ECUC Values documents stream rows from the engine in batches, painting the first rows while parsing continues with a `parsing N/M rows` progress indicator
-- Workspace indexing prioritizes the active file and related files ahead of the remaining workspace, and preserves the cached index across restarts for unchanged files
+- Workspace indexing prioritizes the active file and related files ahead of the remaining workspace and skips unchanged files on later rebuilds
 - Cross-file definition details refresh only for the selected node, and the semantic diff reports budget-limited or fallback pairing with a match-mode switch in the notice
 - Validation status and tooltips report demand, rebuild and deferred-pass counts
 
 ### Changed
 
-- Opening and indexing large ARXML files uses chunked transfers, and workspace rebuilds process files in bounded windows so unchanged files are not re-read
+- Opening and indexing large ARXML files uses chunked transfers, and workspace rebuilds process files in bounded windows
 - Interactive navigation and search requests take priority over background index work, and demand files jump ahead of background batches within a rebuild
 - Validation passes wait for a complete index rebuild and settle only when the index revision or validation settings change
 - Localized structural ECUC edits reparse only the affected module or container, falling back to a full reparse when the edit crosses node boundaries

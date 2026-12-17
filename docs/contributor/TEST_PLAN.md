@@ -457,13 +457,11 @@ Added with the `12-16-editor-runtime-recovery` task tree. Each ID names the beha
 | REC-16 | a process failure while replaying an open quarantines the replayed document | `src/test/extension/engineSupervisor.test.ts` |
 | REC-17 | documentRows forwards each chunk and returns the flattened rows | `src/test/extension/engineSupervisor.test.ts` |
 | REC-18 | an index change does not re-push the open document | `src/test/extension/indexDefinitions.test.ts` |
-| REC-19 | restored projections replay through upsert without reading text | `src/test/extension/indexEngineWorkspace.test.ts` |
 | REC-20 | queued demand index work and doc.open frames precede the background backlog | `src/test/extension/indexEngineWorkspace.test.ts` |
 | REC-21 | a key that arrives mid-build is read once during drain | `src/test/extension/indexService.test.ts` |
 | REC-22 | editing one file of many re-reads only that file and matches a clean build | `src/test/extension/indexService.test.ts` |
 | REC-23 | windowed load covers every window and resets only the first | `src/test/extension/indexService.test.ts` |
 | REC-24 | a superseding build resumes without rereading completed windows | `src/test/extension/indexService.test.ts` |
-| REC-25 | cache restore reads zero unchanged files and only changed ones after restart | `src/test/extension/indexService.test.ts` |
 | REC-26 | prioritize marks the opened file and its directory siblings, not unrelated files | `src/test/extension/indexService.test.ts` |
 | REC-27 | demand cap keeps the opened directory only and reports truncation | `src/test/extension/indexService.test.ts` |
 | REC-28 | demand-first rebuild batches put demand files first and match a clean build | `src/test/extension/indexService.test.ts` |

@@ -21,7 +21,6 @@ export type WorkspaceEngine = Pick<
 	CoreEngine,
 	| 'loadWorkspace'
 	| 'loadWorkspaceMany'
-	| 'upsertWorkspace'
 	| 'parseWorkspaceFile'
 	| 'workspaceSnapshot'
 	| 'removeWorkspace'
@@ -79,8 +78,6 @@ interface QueuedWork {
 export class EngineWorkspace {
 	/** URIs whose text the engine currently holds; replay reloads exactly these. */
 	private readonly indexed = new Set<string>();
-	/** Cached projections restored without text; replay upserts these instead of reading. */
-	private readonly restored = new Map<string, FileIndex>();
 	/** One queue per priority class; interactive > demand > background. */
 	private readonly queues: Record<WorkPriority, QueuedWork[]> = { interactive: [], demand: [], background: [] };
 	private readonly idleWaiters: Array<() => void> = [];
@@ -100,7 +97,6 @@ export class EngineWorkspace {
 
 	public dispose(): void {
 		this.indexed.clear();
-		this.restored.clear();
 	}
 
 	public load(uri: string, text: string, priority?: WorkPriority): Promise<FileIndex> {
@@ -108,7 +104,6 @@ export class EngineWorkspace {
 			async () => {
 				const file = await this.engine.loadWorkspace(uri, text, priority);
 				this.indexed.add(uri);
-				this.restored.delete(uri);
 				return file;
 			},
 			true,
@@ -119,20 +114,6 @@ export class EngineWorkspace {
 	/** Parses a document for a read-only feature; it never enters the workspace. */
 	public parse(uri: string, text: string): Promise<FileIndex> {
 		return this.schedule(() => this.engine.parseWorkspaceFile(uri, text), false);
-	}
-
-	/** Restores cached projections without text; replay re-upserts them. */
-	public upsert(files: readonly FileIndex[]): Promise<void> {
-		return this.schedule(async () => {
-			if (files.length === 0) {
-				return;
-			}
-			await this.engine.upsertWorkspace(files);
-			for (const file of files) {
-				this.restored.set(file.uri, file);
-				this.indexed.delete(file.uri);
-			}
-		});
 	}
 
 	/** Replaces the whole workspace with these texts and remembers their URIs. */
@@ -146,11 +127,9 @@ export class EngineWorkspace {
 				const loaded = await this.loadBatches(files, reset, priority);
 				if (reset) {
 					this.indexed.clear();
-					this.restored.clear();
 				}
 				for (const file of files) {
 					this.indexed.add(file.uri);
-					this.restored.delete(file.uri);
 				}
 				return loaded;
 			},
@@ -167,7 +146,6 @@ export class EngineWorkspace {
 		return this.schedule(async () => {
 			await this.engine.removeWorkspace(uri);
 			this.indexed.delete(uri);
-			this.restored.delete(uri);
 		});
 	}
 
@@ -232,19 +210,11 @@ export class EngineWorkspace {
 	/** Re-reads the indexed files and replaces the restarted engine's workspace. */
 	private async replay(): Promise<void> {
 		const uris = [...this.indexed];
-		const restored = [...this.restored.values()];
 		const texts = await this.reload(uris);
 		await this.loadBatches(texts, true);
 		this.indexed.clear();
 		for (const file of texts) {
 			this.indexed.add(file.uri);
-		}
-		if (restored.length > 0) {
-			await this.engine.upsertWorkspace(restored);
-			for (const file of restored) {
-				this.restored.set(file.uri, file);
-				this.indexed.delete(file.uri);
-			}
 		}
 	}
 

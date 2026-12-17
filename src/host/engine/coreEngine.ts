@@ -221,8 +221,6 @@ export interface CoreEngine {
 	loadWorkspace(uri: string, text: string, priority?: WorkPriority): Promise<FileIndex>;
 	/** Parses one text without changing the engine workspace index. */
 	parseWorkspaceFile(uri: string, text: string): Promise<FileIndex>;
-	/** Restores cached projections into the engine workspace without text. */
-	upsertWorkspace(files: readonly FileIndex[]): Promise<void>;
 	/** Parses one batch of supplied texts; `reset` clears the workspace first. */
 	loadWorkspaceMany(
 		files: readonly { uri: string; text: string }[],
@@ -504,11 +502,6 @@ export function createEngine(client: EngineClient, version: string): CoreEngine 
 		parseWorkspaceFile: async (uri, text) => {
 			const parsed = await client.request('index.file', { uri }, text, 60_000);
 			return parseJson<FileIndex>(parsed);
-		},
-		upsertWorkspace: async (files) => {
-			for (const file of files) {
-				await client.request('index.upsert', {}, JSON.stringify(file), 60_000);
-			}
 		},
 		loadWorkspaceMany: async (files, reset, priority) => {
 			if (files.length === 1 && Buffer.byteLength(files[0].text) > DATAGRAM_LIMIT) {

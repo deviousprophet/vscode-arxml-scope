@@ -333,7 +333,6 @@ impl Engine {
             "index.loadMany" => self.workspace_load_many(id, &mut out, header, body),
             "index.snapshot" => self.workspace_snapshot(id, &mut out),
             "index.replaceAll" => self.workspace_replace_all(id, &mut out, body),
-            "index.upsert" => self.workspace_upsert(id, &mut out, body),
             "index.remove" => self.workspace_remove(id, &mut out, header),
             "index.stats" => self.workspace_stats(id, &mut out),
             "index.fileList" => self.workspace_file_list(id, &mut out),
@@ -763,18 +762,6 @@ impl Engine {
         let files: Vec<FileIndex> = serde_json::from_slice(body)
             .map_err(|error| format!("workspace files are not valid FileIndex JSON: {error}"))?;
         self.workspace.replace_all(files);
-        write_json(out, id, &self.workspace.stats())
-    }
-
-    fn workspace_upsert(
-        &mut self,
-        id: u64,
-        out: &mut impl Write,
-        body: &[u8],
-    ) -> Result<(), String> {
-        let file: FileIndex = serde_json::from_slice(body)
-            .map_err(|error| format!("workspace file is not valid FileIndex JSON: {error}"))?;
-        self.workspace.upsert(file);
         write_json(out, id, &self.workspace.stats())
     }
 
@@ -1616,42 +1603,34 @@ mod tests {
                 2,
                 &mut chunk_out,
                 &json!({"uploadId": upload_id, "seq": 0}),
-                text[..split].as_bytes(),
+                &text.as_bytes()[..split],
             )
             .unwrap();
-        assert_eq!(frames(&chunk_out)[0].0["received"].as_u64(), Some(split as u64));
+        assert_eq!(
+            frames(&chunk_out)[0].0["received"].as_u64(),
+            Some(split as u64)
+        );
         engine
             .upload_chunk(
                 3,
                 &mut chunk_out,
                 &json!({"uploadId": upload_id, "seq": 1}),
-                text[split..].as_bytes(),
+                &text.as_bytes()[split..],
             )
             .unwrap();
         let mut end_out = Vec::new();
         engine
             .load_end(4, &mut end_out, &json!({"uploadId": upload_id}))
             .unwrap();
-        let body: Vec<u8> = frames(&end_out).into_iter().flat_map(|(_, body)| body).collect();
+        let body: Vec<u8> = frames(&end_out)
+            .into_iter()
+            .flat_map(|(_, body)| body)
+            .collect();
         let loaded: FileIndex = serde_json::from_slice(&body).unwrap();
         assert_eq!(loaded.uri, uri);
         assert!(!loaded.elements.is_empty());
         let restored = engine.workspace.file(uri).unwrap();
         assert_eq!(restored.elements.len(), loaded.elements.len());
-    }
-
-    #[test]
-    fn workspace_upsert_restores_a_projection_without_text() {
-        let mut engine = engine();
-        let uri = "file:///restored.arxml";
-        let text = include_str!("../../../examples/synthetic-ecuc.arxml");
-        let file = arxml_core::index::build_file_index(uri, text);
-        let mut out = Vec::new();
-        let body = serde_json::to_vec(&file).unwrap();
-        engine.workspace_upsert(1, &mut out, &body).unwrap();
-        let restored = engine.workspace.file(uri).unwrap();
-        assert_eq!(restored.elements.len(), file.elements.len());
-        assert_eq!(engine.workspace.size(), 1);
     }
 
     #[test]

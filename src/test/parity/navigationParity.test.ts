@@ -86,8 +86,8 @@ async function applyMutation(client: EngineClient, files: FileIndex[], mutation:
 			element.definitionRef = mutation.definitionRef;
 		}
 	}
-	const upsert = await client.request('index.upsert', {}, JSON.stringify(file), 60_000);
-	assert.ok(upsert.header.ok, engineFailure(upsert));
+	const replace = await client.request('index.replaceAll', {}, JSON.stringify(files), 60_000);
+	assert.ok(replace.header.ok, engineFailure(replace));
 	return body(await client.request('index.snapshot')) as FileIndex[];
 }
 

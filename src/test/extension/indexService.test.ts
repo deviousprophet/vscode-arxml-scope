@@ -5,7 +5,6 @@
  */
 import * as assert from 'assert';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
@@ -121,10 +120,6 @@ function countLoadMany(service: IndexService): {
 
 function normalized(files: readonly FileIndex[]): FileIndex[] {
 	return [...files].sort((left, right) => left.uri.localeCompare(right.uri));
-}
-
-function tempCache(): string {
-	return fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-index-cache-'));
 }
 
 suite('index service rebuild race (extension)', function () {
@@ -349,12 +344,7 @@ suite('index service rebuild race (extension)', function () {
 		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 		const first = path.join(workspaceRoot(), `index-incremental-a-${suffix}.arxml`);
 		const secondPath = path.join(workspaceRoot(), `index-incremental-b-${suffix}.arxml`);
-		const cacheDir = tempCache();
-		const handle = await startService({
-			cacheDir,
-			cacheKey: `incremental-${suffix}`,
-			windowBytes: 1
-		});
+		const handle = await startService({ windowBytes: 1 });
 		let clean: ServiceHandle | undefined;
 		try {
 			fs.writeFileSync(first, module('IncrementalA'));
@@ -390,7 +380,6 @@ suite('index service rebuild race (extension)', function () {
 			handle.dispose();
 			fs.rmSync(first, { force: true, maxRetries: 10, retryDelay: 50 });
 			fs.rmSync(secondPath, { force: true, maxRetries: 10, retryDelay: 50 });
-			fs.rmSync(cacheDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
 
@@ -476,56 +465,6 @@ suite('index service rebuild race (extension)', function () {
 			for (const file of paths) {
 				fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 50 });
 			}
-		}
-	});
-
-	test('REC-25 cache restore reads zero unchanged files and only changed ones after restart', async () => {
-		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-		const paths = [1, 2, 3].map((n) =>
-			path.join(workspaceRoot(), `index-cache-${n}-${suffix}.arxml`)
-		);
-		const cacheDir = tempCache();
-		const cacheKey = `restart-${suffix}`;
-		const cacheFile = path.join(cacheDir, 'workspace-index', `${cacheKey}.jsonl`);
-		const handles: ServiceHandle[] = [];
-		try {
-			paths.forEach((file, index) => fs.writeFileSync(file, module(`Cache${index}`)));
-			const first = await startService({ cacheDir, cacheKey, windowBytes: 1 });
-			handles.push(first);
-			await first.service.rebuild();
-			const stats = first.service.stats();
-			assert.ok(fs.existsSync(cacheFile), 'the finished build persisted the JSONL cache');
-			first.dispose();
-			handles.pop();
-
-			const second = await startService({ cacheDir, cacheKey, windowBytes: 1 });
-			handles.push(second);
-			const unchangedReads = countTextReads(second.service);
-			await second.service.rebuild();
-			assert.strictEqual(unchangedReads.reads(), 0, 'unchanged files are never read on restart');
-			assert.deepStrictEqual(second.service.stats(), stats);
-
-			second.dispose();
-			handles.pop();
-			paths.forEach((file, index) => fs.writeFileSync(file, module(`RestartChanged${index}Longer`)));
-			const third = await startService({ cacheDir, cacheKey, windowBytes: 1 });
-			handles.push(third);
-			const changedReads = countTextReads(third.service);
-			await third.service.rebuild();
-			assert.strictEqual(changedReads.reads(), 3, 'three changed files are reread');
-			for (const file of paths) {
-				assert.strictEqual(changedReads.byUri().get(vscode.Uri.file(file).toString()), 1);
-			}
-			const elements = (await third.service.snapshotAsync()).flatMap((file) => file.elements);
-			assert.ok(elements.some((element) => element.path === '/Race/RestartChanged0Longer'));
-		} finally {
-			for (const handle of handles) {
-				handle.dispose();
-			}
-			for (const file of paths) {
-				fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 50 });
-			}
-			fs.rmSync(cacheDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
 

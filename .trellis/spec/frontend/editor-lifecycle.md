@@ -61,8 +61,7 @@ TypeScript fallback.
   a large workspace can exceed the 64 MiB host frame cap. `doc.rows` keeps its
   per-chunk JSON arrays. A single workspace file above the host frame limit is
   uploaded through additive `index.load.begin`/`index.load.chunk`/`index.load.end`
-  frames mirroring `doc.open.*`; `index.upsert` restores cached `FileIndex`
-  projections without reading text.
+  frames mirroring `doc.open.*`.
 - Engine requests use three priority lanes: interactive `doc.*`/`text.*`/`diff.*`/
   `copy.*`/`hello`, then demanded `index.*` work, then background `index.*` work.
   Only one frame is in flight; the timeout starts when that frame is written.
