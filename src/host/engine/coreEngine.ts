@@ -64,6 +64,10 @@ export interface EngineRowPatch {
 	rows: EcucRow[];
 	/** False when rows did not shift, so the page can replace them in place. */
 	structural: boolean;
+	/** Additive protocol metadata: the engine's localized path or its full fallback. */
+	reparse?: 'full' | 'local';
+	/** Why the engine took its full rescan path; absent on localized patches. */
+	reparseReason?: string;
 }
 
 /**

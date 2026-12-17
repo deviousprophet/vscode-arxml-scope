@@ -141,6 +141,8 @@ interface EditorSession {
 	state: { stale: boolean };
 	/** True when the last applied change cannot alter the file's index projection. Starts false. */
 	indexStable: boolean;
+	/** True once a full-reparse reason was written to the boot log for this document. */
+	reparseLogged: boolean;
 	/** True when the page mounted and is listening. */
 	ready: boolean;
 	/** Serializes host writes for this document so acknowledgements cannot race. */
@@ -685,6 +687,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			bootStart,
 			state,
 			indexStable: false,
+			reparseLogged: false,
 			quarantined: false,
 			released: false,
 			ready: false,
@@ -2260,7 +2263,23 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	): Promise<void> {
 		const patch = await this.patchFor(session, changes);
 		session.indexStable = isParameterValuePatch(patch);
-		if (patch === undefined || patch.structural) {
+		if (patch === undefined) {
+			session.rescan();
+			return;
+		}
+		if (patch.reparse === 'full') {
+			if (!session.reparseLogged) {
+				session.reparseLogged = true;
+				const reason = patch.reparseReason ?? 'unknown';
+				this.log(
+					`[boot] ${path.basename(session.document.uri.fsPath)} reparse: full (${reason})`
+				);
+			}
+			session.rescan();
+			return;
+		}
+		// Patches from older engines have no reparse field; keep the full fallback for them.
+		if (patch.structural && patch.reparse !== 'local') {
 			session.rescan();
 			return;
 		}

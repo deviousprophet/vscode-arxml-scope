@@ -21,6 +21,38 @@ pub use rows::{build_rows, Row, RowOptions};
 pub use scanner::scan_ecuc_values;
 pub use text::SourceText;
 
+/// Rollback switch: `false` always takes the whole-document rescan.
+const LOCAL_REPARSE_ENABLED: bool = true;
+/// A localized splice refuses size deltas above this many UTF-16 units.
+const MAX_LOCAL_DELTA_UTF16: i64 = 4 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LocalUnit {
+    Container {
+        range: Range,
+        packages: Vec<String>,
+        module: String,
+        ancestors: Vec<String>,
+    },
+    Module {
+        range: Range,
+        packages: Vec<String>,
+    },
+    Package {
+        range: Range,
+    },
+}
+
+impl LocalUnit {
+    fn range(&self) -> Range {
+        match self {
+            LocalUnit::Container { range, .. }
+            | LocalUnit::Module { range, .. }
+            | LocalUnit::Package { range } => *range,
+        }
+    }
+}
+
 /// One editable field that can be applied without a full re-parse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FieldKind {
@@ -80,6 +112,10 @@ impl Document {
 
     pub fn text(&self) -> &SourceText {
         &self.text
+    }
+
+    pub fn spans(&self) -> &model::SpanMap {
+        &self.model.spans
     }
 
     pub fn model(&self) -> &EcucDocumentModel {
@@ -177,10 +213,289 @@ impl Document {
             next.push_str(&text[end_byte.min(text.len())..]);
             text = next;
         }
-        self.text = SourceText::new(text);
+        let next = SourceText::new(text);
+        match self.try_local_reparse(changes, &next) {
+            Ok(patch) => {
+                self.text = next;
+                patch
+            }
+            Err(reason) => {
+                self.text = next;
+                let previous = std::mem::take(&mut self.rows);
+                self.rescan();
+                diff_rows_full(&previous, &self.rows, Some(reason.as_str()))
+            }
+        }
+    }
+
+    /// Localized structural reparse: maps the edit to the smallest enclosing
+    /// container/module/package, reparses only that element, splices it into the
+    /// nested model, index and rows, and returns the row replacement.
+    fn try_local_reparse(
+        &mut self,
+        changes: &[(usize, usize, String)],
+        next: &SourceText,
+    ) -> Result<Patch, String> {
+        if !LOCAL_REPARSE_ENABLED {
+            return Err("disabled".to_string());
+        }
+        if changes.is_empty() {
+            return Err("empty-edit".to_string());
+        }
+        let old_len = self.text.len_utf16();
+        let mut total_delta: i64 = 0;
+        for (start, end, new_text) in changes {
+            if start > end || *end > old_len {
+                return Err("invalid-change".to_string());
+            }
+            total_delta += text::utf16_len(new_text) as i64 - (*end - *start) as i64;
+        }
+        if total_delta.abs() > MAX_LOCAL_DELTA_UTF16 {
+            return Err("size-delta".to_string());
+        }
+        if next.len_utf16() as i64 != old_len as i64 + total_delta {
+            return Err("invalid-change".to_string());
+        }
+
+        let mut selected: Option<LocalUnit> = None;
+        for (start, end, _) in changes {
+            let unit = self.unit_for_span(*start, *end)?;
+            match &selected {
+                Some(previous) if previous != &unit => {
+                    return Err("cross-node".to_string());
+                }
+                Some(_) => {}
+                None => selected = Some(unit),
+            }
+        }
+        let unit = selected.expect("non-empty changes selected a unit");
+        let old_range = unit.range();
+        let base = old_range.start as usize;
+        let new_end_i = old_range.end as i64 + total_delta;
+        if new_end_i < base as i64 || new_end_i as usize > next.len_utf16() {
+            return Err("size-delta".to_string());
+        }
+        let expected = Range {
+            start: base as u32,
+            end: new_end_i as u32,
+        };
+        let slice = next.slice_utf16(base, new_end_i as usize).to_string();
+        let mut row_scope: Option<(usize, usize, usize)> = None;
+
+        match unit {
+            LocalUnit::Container {
+                range,
+                packages,
+                module,
+                ancestors,
+            } => {
+                let (module_index, container_indices) =
+                    Self::container_path(&self.model.modules, range)
+                        .ok_or_else(|| "missing-unit".to_string())?;
+                row_scope = self
+                    .index
+                    .id_of(self.model.modules[module_index].range)
+                    .and_then(|id| self.module_row_block(id))
+                    .map(|(start, end)| (module_index, start, end));
+                let (mut fragment, mut container) =
+                    scanner::scan_local_container(slice, &packages, &module, &ancestors)
+                        .ok_or_else(|| "malformed-fragment".to_string())?;
+                fragment.shift(0, base as i32);
+                model::shift_container_tree(&mut container, 0, base as i32);
+                if container.range != expected {
+                    return Err("malformed-fragment".to_string());
+                }
+                self.model.shift(range.end, total_delta as i32);
+                self.model
+                    .path_index
+                    .splice_range(range, fragment.path_index.entries().to_vec());
+                self.model.spans.remove_range(range);
+                self.model.spans.append(&fragment.spans);
+                replace_container_at(
+                    &mut self.model.modules[module_index],
+                    &container_indices,
+                    container,
+                );
+            }
+            LocalUnit::Module { range, packages } => {
+                let mut fragment = scanner::scan_local_module(slice, &packages)
+                    .ok_or_else(|| "malformed-fragment".to_string())?;
+                fragment.shift(0, base as i32);
+                let position = self
+                    .model
+                    .modules
+                    .iter()
+                    .position(|module| module.range == range)
+                    .ok_or_else(|| "missing-unit".to_string())?;
+                row_scope = self
+                    .index
+                    .id_of(range)
+                    .and_then(|id| self.module_row_block(id))
+                    .map(|(start, end)| (position, start, end));
+                if fragment.modules.len() != 1 || fragment.modules[0].range != expected {
+                    return Err("malformed-fragment".to_string());
+                }
+                self.model.shift(range.end, total_delta as i32);
+                self.model.modules[position] = fragment.modules.remove(0);
+                self.model
+                    .path_index
+                    .splice_range(range, fragment.path_index.entries().to_vec());
+                self.model.spans.remove_range(range);
+                self.model.spans.append(&fragment.spans);
+            }
+            LocalUnit::Package { range } => {
+                let mut fragment = scanner::scan_local_package(slice)
+                    .ok_or_else(|| "malformed-fragment".to_string())?;
+                fragment.shift(0, base as i32);
+                if !fragment
+                    .path_index
+                    .entries()
+                    .iter()
+                    .any(|(_, entry)| *entry == expected)
+                {
+                    return Err("malformed-fragment".to_string());
+                }
+                self.model.shift(range.end, total_delta as i32);
+                splice_package_modules(
+                    &mut self.model.modules,
+                    range,
+                    expected.end,
+                    fragment.modules,
+                );
+                splice_package_entries(
+                    &mut self.model.packages,
+                    range,
+                    expected.end,
+                    fragment.packages,
+                );
+                self.model
+                    .path_index
+                    .splice_range(range, fragment.path_index.entries().to_vec());
+                self.model.spans.remove_range(range);
+                self.model.spans.append(&fragment.spans);
+            }
+        }
+
+        self.suffix_index = PathSuffixIndex::build(&self.model.path_index);
+        self.index = build_node_index(&self.model);
+        if let Some((module_index, start, end)) = row_scope {
+            if let Some(new_rows) = rows::build_rows_for_module(
+                &self.model,
+                &self.suffix_index,
+                &self.options,
+                &self.index,
+                module_index,
+            ) {
+                let keeps_block = !new_rows.is_empty()
+                    && start < self.rows.len()
+                    && end <= self.rows.len()
+                    && new_rows[0].id == self.rows[start].id
+                    && new_rows[0].posinset == self.rows[start].posinset
+                    && new_rows[0].setsize == self.rows[start].setsize;
+                if keeps_block {
+                    let patch = diff_rows_at(&self.rows[start..end], &new_rows, start);
+                    self.rows.splice(start..end, new_rows);
+                    return Ok(patch);
+                }
+            }
+        }
         let previous = std::mem::take(&mut self.rows);
-        self.rescan();
-        diff_rows(&previous, &self.rows)
+        self.rows = build_rows(&self.model, &self.suffix_index, &self.options);
+        Ok(diff_rows(&previous, &self.rows))
+    }
+
+    /// Finds one module's contiguous row block by its stable module id.
+    fn module_row_block(&self, module_id: &str) -> Option<(usize, usize)> {
+        let position = self
+            .rows
+            .iter()
+            .position(|row| row.kind == "module" && row.id == module_id)?;
+        let end = position + 1 + self.rows[position].subtree_size as usize;
+        (end <= self.rows.len()).then_some((position, end))
+    }
+
+    fn unit_for_span(&self, start: usize, end: usize) -> Result<LocalUnit, String> {
+        let container_start = deepest_container_at(&self.model.modules, start);
+        let container_end = deepest_container_at(&self.model.modules, end);
+        if container_start != container_end {
+            return Err("slot-boundary".to_string());
+        }
+        if let Some(owner) = container_start {
+            let containing = deepest_container_span(&self.model.modules, start, end);
+            if containing != Some(owner) {
+                return Err("slot-boundary".to_string());
+            }
+            return self
+                .container_unit(owner)
+                .ok_or_else(|| "missing-unit".to_string());
+        }
+        let module_start = module_at(&self.model.modules, start);
+        let module_end = module_at(&self.model.modules, end);
+        if module_start != module_end {
+            return Err("slot-boundary".to_string());
+        }
+        if let Some(index) = module_start {
+            let range = self.model.modules[index].range;
+            if !((range.start as usize) < start && end < (range.end as usize)) {
+                return Err("slot-boundary".to_string());
+            }
+            return Ok(LocalUnit::Module {
+                range,
+                packages: package_chain_for(&self.model, range),
+            });
+        }
+        let package_start = deepest_package_at(&self.model, start);
+        let package_end = deepest_package_at(&self.model, end);
+        if package_start != package_end {
+            return Err("slot-boundary".to_string());
+        }
+        if let Some(range) = package_start {
+            let containing = deepest_package_span(&self.model, start, end);
+            if containing != Some(range) {
+                return Err("slot-boundary".to_string());
+            }
+            return Ok(LocalUnit::Package { range });
+        }
+        Err("outside-node".to_string())
+    }
+
+    fn container_unit(&self, range: Range) -> Option<LocalUnit> {
+        for module in &self.model.modules {
+            let mut ancestors = Vec::new();
+            if container_ancestors(&module.containers, range, &mut ancestors) {
+                return Some(LocalUnit::Container {
+                    range,
+                    packages: package_chain_for(&self.model, module.range),
+                    module: module.short_name.clone(),
+                    ancestors,
+                });
+            }
+        }
+        None
+    }
+
+    fn container_path(modules: &[model::ModuleNode], range: Range) -> Option<(usize, Vec<usize>)> {
+        fn find(containers: &[model::ContainerNode], range: Range, path: &mut Vec<usize>) -> bool {
+            for (index, container) in containers.iter().enumerate() {
+                if container.range == range {
+                    path.push(index);
+                    return true;
+                }
+                path.push(index);
+                if find(&container.containers, range, path) {
+                    return true;
+                }
+                path.pop();
+            }
+            false
+        }
+        for (module_index, module) in modules.iter().enumerate() {
+            let mut path = Vec::new();
+            if find(&module.containers, range, &mut path) {
+                return Some((module_index, path));
+            }
+        }
+        None
     }
 
     fn apply_value_edit(&mut self, start: usize, end: usize, new_text: &str) -> Option<Patch> {
@@ -212,6 +527,8 @@ impl Document {
             remove: 1,
             rows: vec![self.rows[position].clone()],
             structural: false,
+            reparse: Reparse::Local,
+            reparse_reason: None,
         })
     }
 
@@ -253,6 +570,8 @@ impl Document {
                 remove: 1,
                 rows: vec![row],
                 structural: false,
+                reparse: Reparse::Local,
+                reparse_reason: None,
             });
         }
         if field == FieldKind::ShortName {
@@ -289,6 +608,8 @@ impl Document {
                 remove: 0,
                 rows: Vec::new(),
                 structural: false,
+                reparse: Reparse::Local,
+                reparse_reason: None,
             });
         }
         // A sibling with the old name would shift its ordinal when this one leaves the
@@ -369,6 +690,8 @@ impl Document {
             remove: block_end - position,
             rows: self.rows[position..block_end].to_vec(),
             structural: false,
+            reparse: Reparse::Local,
+            reparse_reason: None,
         })
     }
 
@@ -428,6 +751,162 @@ impl Document {
     }
 }
 
+fn deepest_container_at(modules: &[model::ModuleNode], point: usize) -> Option<Range> {
+    fn find(containers: &[model::ContainerNode], point: usize) -> Option<Range> {
+        for container in containers {
+            if (container.range.start as usize) < point && point < (container.range.end as usize) {
+                return find(&container.containers, point).or(Some(container.range));
+            }
+        }
+        None
+    }
+    modules
+        .iter()
+        .find_map(|module| find(&module.containers, point))
+}
+
+fn deepest_container_span(
+    modules: &[model::ModuleNode],
+    start: usize,
+    end: usize,
+) -> Option<Range> {
+    fn find(containers: &[model::ContainerNode], start: usize, end: usize) -> Option<Range> {
+        for container in containers {
+            if (container.range.start as usize) < start && end < (container.range.end as usize) {
+                return find(&container.containers, start, end).or(Some(container.range));
+            }
+        }
+        None
+    }
+    modules
+        .iter()
+        .find_map(|module| find(&module.containers, start, end))
+}
+
+fn module_at(modules: &[model::ModuleNode], point: usize) -> Option<usize> {
+    modules.iter().position(|module| {
+        (module.range.start as usize) < point && point < (module.range.end as usize)
+    })
+}
+
+fn deepest_package_at(model: &EcucDocumentModel, point: usize) -> Option<Range> {
+    model
+        .packages
+        .iter()
+        .filter(|entry| (entry.range.start as usize) < point && point < (entry.range.end as usize))
+        .min_by_key(|entry| entry.range.end - entry.range.start)
+        .map(|entry| entry.range)
+}
+
+fn deepest_package_span(model: &EcucDocumentModel, start: usize, end: usize) -> Option<Range> {
+    model
+        .packages
+        .iter()
+        .filter(|entry| (entry.range.start as usize) < start && end < (entry.range.end as usize))
+        .min_by_key(|entry| entry.range.end - entry.range.start)
+        .map(|entry| entry.range)
+}
+
+fn package_chain_for(model: &EcucDocumentModel, module_range: Range) -> Vec<String> {
+    model
+        .packages
+        .iter()
+        .filter(|entry| {
+            entry.range.start <= module_range.start && module_range.end <= entry.range.end
+        })
+        .max_by_key(|entry| entry.path.len())
+        .map(|entry| entry.path.clone())
+        .unwrap_or_default()
+}
+
+fn container_ancestors(
+    containers: &[model::ContainerNode],
+    target: Range,
+    ancestors: &mut Vec<String>,
+) -> bool {
+    for container in containers {
+        if container.range == target {
+            return true;
+        }
+        ancestors.push(container.short_name.clone());
+        if container_ancestors(&container.containers, target, ancestors) {
+            return true;
+        }
+        ancestors.pop();
+    }
+    false
+}
+
+fn replace_container_at(
+    module: &mut model::ModuleNode,
+    indices: &[usize],
+    replacement: model::ContainerNode,
+) {
+    let (last, parents) = indices.split_last().expect("a container path is non-empty");
+    let mut containers = &mut module.containers;
+    for index in parents {
+        containers = &mut containers[*index].containers;
+    }
+    containers[*last] = replacement;
+}
+
+fn splice_package_modules(
+    modules: &mut Vec<model::ModuleNode>,
+    old: Range,
+    new_end: u32,
+    new_modules: Vec<model::ModuleNode>,
+) {
+    let mut kept = Vec::with_capacity(modules.len());
+    let mut insert_at = None;
+    for module in modules.drain(..) {
+        let contained = module.range.start >= old.start && module.range.end <= old.end;
+        if contained {
+            insert_at.get_or_insert(kept.len());
+            continue;
+        }
+        if insert_at.is_none() && module.range.start >= new_end {
+            insert_at = Some(kept.len());
+        }
+        kept.push(module);
+    }
+    let at = insert_at.unwrap_or(kept.len());
+    kept.splice(at..at, new_modules);
+    *modules = kept;
+}
+
+fn splice_package_entries(
+    packages: &mut Vec<model::PackageEntry>,
+    old: Range,
+    new_end: u32,
+    new_packages: Vec<model::PackageEntry>,
+) {
+    let mut kept = Vec::with_capacity(packages.len());
+    let mut insert_at = None;
+    for entry in packages.drain(..) {
+        let contained = entry.range.start >= old.start && entry.range.end <= old.end;
+        if contained {
+            insert_at.get_or_insert(kept.len());
+            continue;
+        }
+        if insert_at.is_none() && entry.range.start >= new_end {
+            insert_at = Some(kept.len());
+        }
+        kept.push(entry);
+    }
+    let at = insert_at.unwrap_or(kept.len());
+    kept.splice(at..at, new_packages);
+    *packages = kept;
+}
+
+/// How the newest rows were produced: `local` reuses the prior parse or splices
+/// one reparsed subtree; `full` is the whole-document rescan fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reparse {
+    Local,
+    Full,
+}
+
 /// One contiguous replacement in display order.
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -437,10 +916,14 @@ pub struct Patch {
     pub rows: Vec<Row>,
     /// True when rows shifted; a false patch can be applied in place by the page.
     pub structural: bool,
+    pub reparse: Reparse,
+    /// Why the full path ran; recorded once per document in the host boot log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reparse_reason: Option<String>,
 }
 
 /// The prefix/suffix comparison that turns two row stores into one replacement.
-fn diff_rows(previous: &[Row], next: &[Row]) -> Patch {
+fn diff_rows_inner(previous: &[Row], next: &[Row]) -> Patch {
     let common = previous.len().min(next.len());
     let mut prefix = 0;
     while prefix < common && same_identity(&previous[prefix], &next[prefix]) {
@@ -462,7 +945,29 @@ fn diff_rows(previous: &[Row], next: &[Row]) -> Patch {
         remove,
         rows: inserted,
         structural: previous.len() != next.len(),
+        reparse: Reparse::Full,
+        reparse_reason: None,
     }
+}
+
+fn diff_rows(previous: &[Row], next: &[Row]) -> Patch {
+    let mut patch = diff_rows_inner(previous, next);
+    patch.reparse = Reparse::Local;
+    patch
+}
+
+fn diff_rows_at(previous: &[Row], next: &[Row], base_at: usize) -> Patch {
+    let mut patch = diff_rows_inner(previous, next);
+    patch.at += base_at;
+    patch.reparse = Reparse::Local;
+    patch
+}
+
+fn diff_rows_full(previous: &[Row], next: &[Row], reason: Option<&str>) -> Patch {
+    let mut patch = diff_rows_inner(previous, next);
+    patch.reparse = Reparse::Full;
+    patch.reparse_reason = reason.map(str::to_string);
+    patch
 }
 
 fn same_identity(left: &Row, right: &Row) -> bool {
@@ -1243,5 +1748,295 @@ mod tests {
             vec!["container:Pkg/Mod/Zzz#0", "container:Pkg/Mod/Zzzz#0"]
         );
         assert_matches_rebuild(&document);
+    }
+
+    fn assert_local_parity(document: &Document) {
+        let fresh = Document::new(document.text().as_str().to_string());
+        assert_eq!(
+            serde_json::to_value(document.rows()).unwrap(),
+            serde_json::to_value(fresh.rows()).unwrap(),
+            "rows match a full parse"
+        );
+        assert_eq!(
+            format!("{:?}", document.model().packages),
+            format!("{:?}", fresh.model().packages),
+            "packages match"
+        );
+        assert_eq!(
+            format!("{:?}", document.model().modules),
+            format!("{:?}", fresh.model().modules),
+            "modules match"
+        );
+        assert_eq!(
+            format!("{:?}", document.model().path_index.entries()),
+            format!("{:?}", fresh.model().path_index.entries()),
+            "path index matches"
+        );
+        assert_eq!(
+            document.model().spans,
+            fresh.model().spans,
+            "span map matches"
+        );
+        assert_eq!(
+            document.spans().len(),
+            fresh.spans().len(),
+            "span map count matches a full parse"
+        );
+    }
+
+    #[test]
+    fn inserting_a_parameter_localizes_to_its_container_and_matches_a_full_parse() {
+        let mut document = Document::new(DOC.to_string());
+        let marker = "<PARAMETER-VALUES>";
+        let at = document
+            .text()
+            .as_str()
+            .find(marker)
+            .expect("parameter values")
+            + marker.len();
+        let inserted = r#"
+                <ECUC-NUMERICAL-PARAM-VALUE>
+                  <DEFINITION-REF DEST="ECUC-INTEGER-PARAM-DEF">/Pkg/Mod/Cont/Q</DEFINITION-REF>
+                  <VALUE>2</VALUE>
+                </ECUC-NUMERICAL-PARAM-VALUE>"#;
+        let patch = document.apply_change(at, at, inserted);
+        assert_eq!(patch.reparse, Reparse::Local);
+        assert!(patch.structural);
+        assert!(document
+            .rows()
+            .iter()
+            .any(|row| row.id == "container:Pkg/Mod/Cont#0/param:Q#0"));
+        assert_local_parity(&document);
+    }
+
+    #[test]
+    fn deleting_a_parameter_localizes_to_its_container_and_matches_a_full_parse() {
+        let mut document = Document::new(DOC.to_string());
+        let marker = "<ECUC-NUMERICAL-PARAM-VALUE>";
+        let start = document.text().as_str().find(marker).expect("parameter");
+        let end = start
+            + document.text().as_str()[start..]
+                .find("</ECUC-NUMERICAL-PARAM-VALUE>")
+                .expect("parameter end")
+            + "</ECUC-NUMERICAL-PARAM-VALUE>".len();
+        let patch = document.apply_change(start, end, "");
+        assert_eq!(
+            patch.reparse,
+            Reparse::Local,
+            "reason: {:?}",
+            patch.reparse_reason
+        );
+        assert!(patch.structural);
+        assert!(!document
+            .rows()
+            .iter()
+            .any(|row| row.id == "container:Pkg/Mod/Cont#0/param:P#0"));
+        assert_local_parity(&document);
+    }
+
+    #[test]
+    fn deleting_a_whole_container_localizes_to_its_module_and_matches_a_full_parse() {
+        let mut document = Document::new(RENAME_DOC.to_string());
+        let beta = document
+            .text()
+            .as_str()
+            .find("<SHORT-NAME>Beta</SHORT-NAME>")
+            .unwrap();
+        let marker = "<ECUC-CONTAINER-VALUE>";
+        let start = document.text().as_str()[..beta]
+            .rfind(marker)
+            .expect("Beta container");
+        let end = beta
+            + document.text().as_str()[beta..]
+                .find("</ECUC-CONTAINER-VALUE>")
+                .expect("Beta end")
+            + "</ECUC-CONTAINER-VALUE>".len();
+        let patch = document.apply_change(start, end, "");
+        assert_eq!(patch.reparse, Reparse::Local);
+        assert_local_parity(&document);
+    }
+
+    #[test]
+    fn inserting_a_container_localizes_to_its_module_and_matches_a_full_parse() {
+        let mut document = Document::new(DOC.to_string());
+        let marker = "</CONTAINERS>";
+        let at = document
+            .text()
+            .as_str()
+            .find(marker)
+            .expect("containers end");
+        let inserted = r#"<ECUC-CONTAINER-VALUE>
+              <SHORT-NAME>Extra</SHORT-NAME>
+              <DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/Pkg/Mod/Extra</DEFINITION-REF>
+            </ECUC-CONTAINER-VALUE>
+            "#;
+        let patch = document.apply_change(at, at, inserted);
+        assert_eq!(
+            patch.reparse,
+            Reparse::Local,
+            "reason: {:?}",
+            patch.reparse_reason
+        );
+        assert!(patch.structural);
+        assert!(document
+            .rows()
+            .iter()
+            .any(|row| row.id == "container:Pkg/Mod/Extra#0"));
+        assert_local_parity(&document);
+    }
+
+    #[test]
+    fn inserting_a_module_localizes_to_its_package_and_matches_a_full_parse() {
+        let mut document = Document::new(DOC.to_string());
+        let marker = "</ELEMENTS>";
+        let at = document.text().as_str().find(marker).expect("elements end");
+        let inserted = r#"<ECUC-MODULE-CONFIGURATION-VALUES>
+          <SHORT-NAME>Mod2</SHORT-NAME>
+          <DEFINITION-REF DEST="ECUC-MODULE-DEF">/Pkg/Mod2</DEFINITION-REF>
+        </ECUC-MODULE-CONFIGURATION-VALUES>
+        "#;
+        let patch = document.apply_change(at, at, inserted);
+        assert_eq!(
+            patch.reparse,
+            Reparse::Local,
+            "reason: {:?}",
+            patch.reparse_reason
+        );
+        assert!(patch.structural);
+        assert!(document
+            .rows()
+            .iter()
+            .any(|row| row.id == "module:/Pkg/Mod2|Mod2#0"));
+        assert_local_parity(&document);
+    }
+
+    #[test]
+    fn edits_refused_by_the_localized_path_take_the_full_reparse() {
+        let mut document = Document::new(DOC.to_string());
+        let patch = document.apply_change(0, 0, " ");
+        assert_eq!(patch.reparse, Reparse::Full);
+        assert_eq!(patch.reparse_reason.as_deref(), Some("outside-node"));
+
+        let mut malformed = Document::new(DOC.to_string());
+        let marker = "<PARAMETER-VALUES>";
+        let at = malformed.text().as_str().find(marker).unwrap() + marker.len();
+        let patch = malformed.apply_change(at, at, "<ECUC-CONTAINER-VALUE>");
+        assert_eq!(patch.reparse, Reparse::Full);
+        assert_eq!(patch.reparse_reason.as_deref(), Some("malformed-fragment"));
+
+        let mut crossing = Document::new(RENAME_DOC.to_string());
+        let beta = crossing
+            .text()
+            .as_str()
+            .find("<SHORT-NAME>Beta</SHORT-NAME>")
+            .unwrap()
+            + "<SHORT-NAME>".len();
+        let alpha = crossing
+            .text()
+            .as_str()
+            .find("<SHORT-NAME>Alpha</SHORT-NAME>")
+            .unwrap()
+            + "<SHORT-NAME>".len();
+        // One change starting in one container and ending in a sibling crosses slots.
+        let patch = crossing.apply_change(alpha, beta + 4, "Cross");
+        assert_eq!(patch.reparse, Reparse::Full);
+        assert_eq!(patch.reparse_reason.as_deref(), Some("slot-boundary"));
+
+        let mut oversized = Document::new(DOC.to_string());
+        let marker = "<PARAMETER-VALUES>";
+        let at = oversized.text().as_str().find(marker).unwrap() + marker.len();
+        let huge = " ".repeat(MAX_LOCAL_DELTA_UTF16 as usize + 1);
+        let patch = oversized.apply_change(at, at, &huge);
+        assert_eq!(patch.reparse, Reparse::Full);
+        assert_eq!(patch.reparse_reason.as_deref(), Some("size-delta"));
+    }
+
+    fn fixture_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                fixture_files(&path, out);
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some("arxml") {
+                out.push(path);
+            }
+        }
+    }
+
+    fn assert_document_parity(document: &Document, label: &str) {
+        let fresh = Document::new(document.text().as_str().to_string());
+        assert_eq!(
+            serde_json::to_value(document.rows()).unwrap(),
+            serde_json::to_value(fresh.rows()).unwrap(),
+            "rows match a full parse for {label}"
+        );
+        assert_eq!(
+            format!("{:?}", document.model().packages),
+            format!("{:?}", fresh.model().packages),
+            "packages match for {label}"
+        );
+        assert_eq!(
+            format!("{:?}", document.model().modules),
+            format!("{:?}", fresh.model().modules),
+            "nodes/references/definitions match for {label}"
+        );
+        assert_eq!(
+            format!("{:?}", document.model().path_index.entries()),
+            format!("{:?}", fresh.model().path_index.entries()),
+            "path index matches for {label}"
+        );
+        assert_eq!(
+            document.model().spans,
+            fresh.model().spans,
+            "span map matches for {label}"
+        );
+    }
+
+    #[test]
+    fn fixture_corpus_local_splice_matches_full_parse() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/test/fixtures");
+        let mut files = Vec::new();
+        fixture_files(&root, &mut files);
+        files.sort();
+        let mut edits = 0;
+        let mut localized = 0;
+        for file in files {
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            let label = file.display().to_string();
+            if let Some(at) = text.find("</PARAMETER-VALUES>") {
+                let inserted = r#"<ECUC-NUMERICAL-PARAM-VALUE><DEFINITION-REF DEST="ECUC-INTEGER-PARAM-DEF">/Pkg/Mod/Inserted</DEFINITION-REF><VALUE>7</VALUE></ECUC-NUMERICAL-PARAM-VALUE>"#;
+                let mut document = Document::new(text.clone());
+                let patch = document.apply_change(at, at, inserted);
+                edits += 1;
+                if patch.reparse == Reparse::Local {
+                    localized += 1;
+                }
+                assert_document_parity(&document, &format!("{label} insert"));
+            }
+            if let (Some(start), Some(relative_end)) = (
+                text.find("<ECUC-NUMERICAL-PARAM-VALUE>"),
+                text.find("</ECUC-NUMERICAL-PARAM-VALUE>"),
+            ) {
+                if relative_end >= start {
+                    let end = relative_end + "</ECUC-NUMERICAL-PARAM-VALUE>".len();
+                    let mut document = Document::new(text.clone());
+                    let patch = document.apply_change(start, end, "");
+                    edits += 1;
+                    if patch.reparse == Reparse::Local {
+                        localized += 1;
+                    }
+                    assert_document_parity(&document, &format!("{label} delete"));
+                }
+            }
+        }
+        assert!(edits > 4, "corpus edits exercised: {edits}");
+        assert!(
+            localized * 2 >= edits,
+            "most corpus structural edits localized: {localized}/{edits}"
+        );
     }
 }

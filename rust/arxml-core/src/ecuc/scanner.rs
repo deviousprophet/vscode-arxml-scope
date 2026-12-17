@@ -173,6 +173,8 @@ struct Scanner<'a> {
     model: EcucDocumentModel,
     package_ranges: HashMap<String, Range>,
     pending_packages: Vec<Vec<String>>,
+    strict: bool,
+    mismatch: bool,
 }
 
 /// Scans an ECUC-Values ARXML text into its ARTEXT model.
@@ -190,6 +192,8 @@ pub fn scan_ecuc_values(text: String) -> EcucDocumentModel {
         },
         package_ranges: HashMap::new(),
         pending_packages: Vec::new(),
+        strict: false,
+        mismatch: false,
     };
     scanner.scan_all();
     for chain in scanner.pending_packages.clone() {
@@ -202,6 +206,151 @@ pub fn scan_ecuc_values(text: String) -> EcucDocumentModel {
         }
     }
     scanner.model
+}
+
+/// Scans one localized module element with its original package ancestors.
+/// Returns `None` unless the slice is one complete, cleanly closed module.
+pub fn scan_local_module(text: String, packages: &[String]) -> Option<EcucDocumentModel> {
+    let src = SourceText::new(text);
+    let mut scanner = Scanner {
+        src: &src,
+        text: src.as_str(),
+        len: src.as_str().len(),
+        at: 0,
+        stack: Vec::new(),
+        model: EcucDocumentModel {
+            path_index: PathIndex::default(),
+            ..Default::default()
+        },
+        package_ranges: HashMap::new(),
+        pending_packages: Vec::new(),
+        strict: false,
+        mismatch: false,
+    };
+    for package in packages {
+        scanner.push_fake(RecKind::Package, "AR-PACKAGE", package);
+    }
+    let expected_stack = packages.len();
+    scanner.strict = true;
+    scanner.scan_all();
+    if scanner.mismatch || scanner.stack.len() != expected_stack || scanner.model.modules.len() != 1
+    {
+        return None;
+    }
+    let module = &scanner.model.modules[0];
+    if module.range.start != 0 || module.range.end as usize != src.len_utf16() {
+        return None;
+    }
+    if module.containers.is_empty() && module.short_name.is_empty() {
+        return None;
+    }
+    Some(scanner.model)
+}
+
+/// Scans one localized container element with its original package/module/
+/// ancestor-container context. Returns `None` unless the slice is one complete,
+/// cleanly closed container.
+pub fn scan_local_container(
+    text: String,
+    packages: &[String],
+    module_short_name: &str,
+    container_ancestors: &[String],
+) -> Option<(EcucDocumentModel, ContainerNode)> {
+    let src = SourceText::new(text);
+    let mut scanner = Scanner {
+        src: &src,
+        text: src.as_str(),
+        len: src.as_str().len(),
+        at: 0,
+        stack: Vec::new(),
+        model: EcucDocumentModel {
+            path_index: PathIndex::default(),
+            ..Default::default()
+        },
+        package_ranges: HashMap::new(),
+        pending_packages: Vec::new(),
+        strict: false,
+        mismatch: false,
+    };
+    for package in packages {
+        scanner.push_fake(RecKind::Package, "AR-PACKAGE", package);
+    }
+    scanner.push_fake(
+        RecKind::Module,
+        "ECUC-MODULE-CONFIGURATION-VALUES",
+        module_short_name,
+    );
+    for ancestor in container_ancestors {
+        scanner.push_fake(RecKind::Container, "ECUC-CONTAINER-VALUE", ancestor);
+    }
+    let expected_stack = packages.len() + 1 + container_ancestors.len();
+    scanner.strict = true;
+    scanner.scan_all();
+    if scanner.mismatch
+        || scanner.stack.len() != expected_stack
+        || !scanner.model.modules.is_empty()
+    {
+        return None;
+    }
+    let parent_index = scanner.stack.len() - 1;
+    let container = {
+        let parent = scanner.stack[parent_index].rec.as_mut()?;
+        if parent.containers.len() != 1 {
+            return None;
+        }
+        parent.containers.pop()?
+    };
+    let node = scanner.to_container(container);
+    if node.range.start != 0 || node.range.end as usize != src.len_utf16() {
+        return None;
+    }
+    Some((scanner.model, node))
+}
+
+/// Scans one localized package element. Returns `None` unless the slice is one
+/// complete, cleanly closed package element.
+pub fn scan_local_package(text: String) -> Option<EcucDocumentModel> {
+    let src = SourceText::new(text);
+    let mut scanner = Scanner {
+        src: &src,
+        text: src.as_str(),
+        len: src.as_str().len(),
+        at: 0,
+        stack: Vec::new(),
+        model: EcucDocumentModel {
+            path_index: PathIndex::default(),
+            ..Default::default()
+        },
+        package_ranges: HashMap::new(),
+        pending_packages: Vec::new(),
+        strict: false,
+        mismatch: false,
+    };
+    scanner.strict = true;
+    scanner.scan_all();
+    if scanner.mismatch || !scanner.stack.is_empty() {
+        return None;
+    }
+    let len = src.len_utf16() as u32;
+    if !scanner
+        .model
+        .path_index
+        .entries()
+        .iter()
+        .any(|(_, range)| range.start == 0 && range.end == len)
+    {
+        return None;
+    }
+    for chain in scanner.pending_packages.clone() {
+        let key = format!("/{}", chain.join("/"));
+        if let Some(range) = scanner.package_ranges.get(&key).copied() {
+            scanner
+                .model
+                .packages
+                .push(PackageEntry { path: chain, range });
+        }
+    }
+    Some(scanner.model)
 }
 
 impl<'a> Scanner<'a> {
@@ -481,8 +630,14 @@ impl<'a> Scanner<'a> {
 
     fn close_element(&mut self, name: &str, end: usize) {
         let Some(index) = self.find_open_element(name) else {
+            if self.strict {
+                self.mismatch = true;
+            }
             return;
         };
+        if self.strict && index + 1 != self.stack.len() {
+            self.mismatch = true;
+        }
         let closing = self.stack.split_off(index);
         for entry in closing.into_iter().rev() {
             self.finish(entry, end);
@@ -620,6 +775,14 @@ impl<'a> Scanner<'a> {
         if rec.display_value.is_none() {
             rec.display_value = Some(decode_xml(&entry.text).trim().to_string());
         }
+        if let Some(range) = rec.range {
+            let parent = self.node_identity_path().unwrap_or_default();
+            let identity = format!(
+                "param:{parent}/{}",
+                rec.definition_ref.as_deref().unwrap_or(rec.name.as_str())
+            );
+            self.model.spans.record(identity, range);
+        }
         self.attach_child(rec);
     }
 
@@ -628,7 +791,54 @@ impl<'a> Scanner<'a> {
         rec.target_path = Some(structify(rec.target_raw.as_deref().unwrap_or("")));
         rec.context_paths = Some(rec.context_raw.iter().map(|path| structify(path)).collect());
         rec.context_raw.clear();
+        if let Some(range) = rec.range {
+            let parent = self.node_identity_path().unwrap_or_default();
+            let identity = format!(
+                "reference:{parent}/{}",
+                rec.short_name
+                    .as_deref()
+                    .unwrap_or(rec.definition_ref.as_deref().unwrap_or(rec.name.as_str()))
+            );
+            self.model.spans.record(identity, range);
+        }
         self.attach_child(rec);
+    }
+
+    fn node_identity_path(&self) -> Option<String> {
+        if self.nearest(&[RecKind::Container]).is_some() {
+            let mut chain = self.ancestor_short_names(&[RecKind::Package]);
+            if let Some(module) = self
+                .nearest(&[RecKind::Module])
+                .and_then(|index| self.stack[index].rec.as_ref())
+                .and_then(|rec| rec.short_name.clone())
+            {
+                chain.push(module);
+            }
+            chain.extend(self.ancestor_short_names(&[RecKind::Container]));
+            return Some(format!("/{}", chain.join("/")));
+        }
+        let index = self.nearest(&[RecKind::Module])?;
+        let rec = self.stack[index].rec.as_ref()?;
+        let mut chain = self.ancestor_short_names(&[RecKind::Package]);
+        if let Some(name) = rec.short_name.as_deref() {
+            chain.push(name.to_string());
+        }
+        Some(format!("/{}", chain.join("/")))
+    }
+
+    fn push_fake(&mut self, kind: RecKind, name: &str, short_name: &str) {
+        let mut rec = Rec::new(kind, name);
+        rec.short_name = Some(short_name.to_string());
+        self.stack.push(Entry {
+            name: name.to_string(),
+            start: 0,
+            text: String::new(),
+            text_start: -1,
+            text_end: -1,
+            rec: Some(rec),
+            attrs: None,
+            value_role: None,
+        });
     }
 
     fn finish_node(&mut self, rec: Rec) {
@@ -640,6 +850,7 @@ impl<'a> Scanner<'a> {
                 chain.push(short_name);
                 if let Some(range) = rec.range {
                     let key = format!("/{}", chain.join("/"));
+                    self.model.spans.record(format!("package:{key}"), range);
                     self.model.path_index.add(key.clone(), range);
                     self.package_ranges.insert(key, range);
                 }
@@ -648,9 +859,9 @@ impl<'a> Scanner<'a> {
                 if let Some(range) = rec.range {
                     let mut chain = pkg_chain.clone();
                     chain.push(short_name.clone());
-                    self.model
-                        .path_index
-                        .add(format!("/{}", chain.join("/")), range);
+                    let key = format!("/{}", chain.join("/"));
+                    self.model.spans.record(format!("module:{key}"), range);
+                    self.model.path_index.add(key, range);
                 }
                 let suffixes = rec.suffixes();
                 let containers = self.take_containers(rec.containers);
@@ -699,9 +910,9 @@ impl<'a> Scanner<'a> {
         rec.container_path = Some(path.clone());
         if let Some(range) = rec.range {
             path.push(short_name);
-            self.model
-                .path_index
-                .add(format!("/{}", path.join("/")), range);
+            let key = format!("/{}", path.join("/"));
+            self.model.spans.record(format!("container:{key}"), range);
+            self.model.path_index.add(key, range);
         }
         self.attach_child(rec);
     }
