@@ -1,2 +1,0 @@
-{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Verify document lifecycle and row patch rules"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Parse child gates: rescan/structureEdit suites, rust:test, engine:smoke"}

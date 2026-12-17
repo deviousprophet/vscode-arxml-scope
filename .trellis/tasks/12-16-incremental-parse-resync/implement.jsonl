@@ -1,4 +1,0 @@
-{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Engine document lifecycle, doc.update/rows contracts"}
-{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Cross-layer change checklist host/engine/page"}
-{"file": ".trellis/spec/frontend/testing.md", "reason": "Suites that guard node identity and structure edits"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Gate list for engine protocol changes"}
