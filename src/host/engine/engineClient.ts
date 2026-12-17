@@ -80,7 +80,11 @@ interface Pending {
 	onChunk?: (chunk: EngineChunk) => void;
 }
 
-type Lane = 'interactive' | 'background';
+export type WorkPriority = 'interactive' | 'demand' | 'background';
+type Lane = WorkPriority;
+
+/** How long a background frame waits after the last interactive request. */
+export const IDLE_MS = 750;
 
 interface QueuedRequest {
 	id: number;
@@ -88,13 +92,19 @@ interface QueuedRequest {
 	frame: Buffer;
 	timeoutMs: number;
 	lane: Lane;
+	/** Background build work drains only after `IDLE_MS` without interactive requests. */
+	idleGated: boolean;
 	resolve: (chunks: EngineChunk[]) => void;
 	reject: (error: Error) => void;
 	onChunk?: (chunk: EngineChunk) => void;
 }
 
-/** Interactive ops preempt queued background frames; `index.*` is always background. */
-function laneForOp(op: string): Lane {
+/**
+ * Interactive ops preempt queued demand and background frames; an explicit
+ * demand priority puts index work for demanded files ahead of background work.
+ * `index.*` without a demand priority stays background.
+ */
+function laneForOp(op: string, priority?: WorkPriority): Lane {
 	if (op === 'hello') {
 		return 'interactive';
 	}
@@ -103,7 +113,7 @@ function laneForOp(op: string): Lane {
 			return 'interactive';
 		}
 	}
-	return 'background';
+	return priority === 'interactive' ? 'interactive' : priority === 'demand' ? 'demand' : 'background';
 }
 
 const MAX_FRAME = 64 * 1024 * 1024;
@@ -177,11 +187,13 @@ export class EngineClient {
 	private readonly child: ChildProcessWithoutNullStreams;
 	private readonly onExit: ((error: EngineError) => void) | undefined;
 	private readonly pending = new Map<number, Pending>();
-	private readonly queues: Record<Lane, QueuedRequest[]> = { interactive: [], background: [] };
+	private readonly queues: Record<Lane, QueuedRequest[]> = { interactive: [], demand: [], background: [] };
 	private active: Pending | undefined;
 	private nextId = 1;
 	private buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
 	private closed = false;
+	private lastInteractiveAt: number | undefined;
+	private idleTimer: ReturnType<typeof setTimeout> | undefined;
 
 	private constructor(child: ChildProcessWithoutNullStreams, onExit?: (error: EngineError) => void) {
 		this.child = child;
@@ -223,9 +235,10 @@ export class EngineClient {
 		op: string,
 		header: Record<string, unknown> = {},
 		body?: string | Buffer,
-		timeoutMs = 30_000
+		timeoutMs = 30_000,
+		priority?: WorkPriority
 	): Promise<EngineChunk> {
-		const chunks = await this.send(op, header, body, timeoutMs);
+		const chunks = await this.send(op, header, body, timeoutMs, undefined, priority);
 		const last = chunks[chunks.length - 1] ?? { header: { ok: false }, body: Buffer.alloc(0) };
 		// An index projection may arrive as raw JSON split over several frames;
 		// callers parse it once, so join the bodies in order.
@@ -238,9 +251,10 @@ export class EngineClient {
 		header: Record<string, unknown> = {},
 		body?: string | Buffer,
 		timeoutMs = 30_000,
-		onChunk?: (chunk: EngineChunk) => void
+		onChunk?: (chunk: EngineChunk) => void,
+		priority?: WorkPriority
 	): Promise<EngineChunk[]> {
-		return this.send(op, header, body, timeoutMs, onChunk);
+		return this.send(op, header, body, timeoutMs, onChunk, priority);
 	}
 
 	private send(
@@ -248,7 +262,8 @@ export class EngineClient {
 		header: Record<string, unknown>,
 		body: string | Buffer | undefined,
 		timeoutMs: number,
-		onChunk?: (chunk: EngineChunk) => void
+		onChunk?: (chunk: EngineChunk) => void,
+		priority?: WorkPriority
 	): Promise<EngineChunk[]> {
 		if (this.closed) {
 			return Promise.reject(new EngineError('engine is not running', 'closed'));
@@ -258,19 +273,58 @@ export class EngineClient {
 		if (typeof frame === 'string') {
 			return Promise.reject(new EngineError(frame, 'protocol'));
 		}
-		const lane = laneForOp(op);
+		const lane = laneForOp(op, priority);
+		const idleGated = priority === 'background' && lane === 'background';
 		return new Promise<EngineChunk[]>((resolve, reject) => {
-			this.queues[lane].push({ id, op, frame, timeoutMs, lane, resolve, reject, onChunk });
+			if (lane === 'interactive' && op !== 'hello') {
+				this.lastInteractiveAt = Date.now();
+			}
+			this.queues[lane].push({ id, op, frame, timeoutMs, lane, idleGated, resolve, reject, onChunk });
 			this.pump();
 		});
 	}
 
-	/** Writes at most one frame in flight; interactive queues win the next slot. */
+	/**
+	 * Writes at most one frame in flight. Interactive frames win, then demand,
+	 * then background. Gated background build frames wait until no interactive
+	 * request arrived for `IDLE_MS`, checked between batches/frames.
+	 */
 	private pump(): void {
 		if (this.closed || this.active !== undefined) {
 			return;
 		}
-		const next = this.queues.interactive.shift() ?? this.queues.background.shift();
+		let next = this.queues.interactive.shift() ?? this.queues.demand.shift();
+		if (next === undefined) {
+			const background = this.queues.background;
+			if (background.length === 0) {
+				return;
+			}
+			const wait =
+				this.lastInteractiveAt === undefined ? 0 : this.lastInteractiveAt + IDLE_MS - Date.now();
+			// Legacy background lookups skip a gated build frame instead of waiting behind it.
+			let chosen = -1;
+			for (let index = 0; index < background.length; index++) {
+				if (background[index].idleGated && wait > 0) {
+					continue;
+				}
+				chosen = index;
+				break;
+			}
+			if (chosen < 0) {
+				if (this.idleTimer === undefined) {
+					this.idleTimer = setTimeout(() => {
+						this.idleTimer = undefined;
+						this.pump();
+					}, wait);
+				}
+				return;
+			}
+			next = background.splice(chosen, 1)[0];
+		}
+		if (this.idleTimer !== undefined) {
+			clearTimeout(this.idleTimer);
+			this.idleTimer = undefined;
+		}
 		if (next === undefined) {
 			return;
 		}
@@ -406,12 +460,16 @@ export class EngineClient {
 	}
 
 	private fail(error: Error): void {
+		if (this.idleTimer !== undefined) {
+			clearTimeout(this.idleTimer);
+			this.idleTimer = undefined;
+		}
 		for (const entry of this.pending.values()) {
 			entry.reject(error);
 		}
 		this.pending.clear();
 		this.active = undefined;
-		for (const lane of ['interactive', 'background'] as const) {
+		for (const lane of ['interactive', 'demand', 'background'] as const) {
 			for (const queued of this.queues[lane].splice(0)) {
 				queued.reject(error);
 			}

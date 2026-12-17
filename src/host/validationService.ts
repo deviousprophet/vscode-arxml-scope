@@ -37,6 +37,31 @@ function errorDetail(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
+/** Demand files first, then the rest, each in their original order. */
+function orderFilesDemandFirst(files: readonly FileIndex[], demand: ReadonlySet<string>): FileIndex[] {
+	if (demand.size === 0) {return [...files];}
+	const first: FileIndex[] = [];
+	const rest: FileIndex[] = [];
+	for (const file of files) {
+		(demand.has(file.uri) ? first : rest).push(file);
+	}
+	return [...first, ...rest];
+}
+
+/** Demand-file diagnostics first, then the rest, stable within each group. */
+function orderDiagnosticsDemandFirst(
+	diagnostics: readonly EcucDiagnostic[],
+	demand: ReadonlySet<string>
+): EcucDiagnostic[] {
+	if (demand.size === 0) {return [...diagnostics];}
+	const first: EcucDiagnostic[] = [];
+	const rest: EcucDiagnostic[] = [];
+	for (const diagnostic of diagnostics) {
+		(demand.has(diagnostic.file) ? first : rest).push(diagnostic);
+	}
+	return [...first, ...rest];
+}
+
 function resultTooltip(last: ValidationPass, passes: number, deferredPasses: number): string {
 	const noun = last.diagnostics === 1 ? 'problem' : 'problems';
 	const parts = [
@@ -303,6 +328,8 @@ export class ValidationService implements vscode.Disposable {
 	private settled?: PassIdentity;
 	/** Line starts from the validation snapshot, so ranges never query the live index. */
 	private lineStarts = new Map<string, readonly number[] | undefined>();
+	/** Publication order of the last pass, for the demand-order test. */
+	private publishedOrder: string[] = [];
 
 	constructor(private readonly index: IndexService) {
 		this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
@@ -331,6 +358,11 @@ export class ValidationService implements vscode.Disposable {
 	/** The published diagnostics for one file; used by the lifecycle tests. */
 	diagnosticsFor(uri: string): readonly vscode.Diagnostic[] {
 		return this.collection.get(vscode.Uri.parse(uri)) ?? [];
+	}
+
+	/** Files in the order their diagnostics were published in the last pass. */
+	lastPublishedFiles(): readonly string[] {
+		return this.publishedOrder;
 	}
 
 	/** The `Show Validation Status` payload: state, counts, last outcome and error. */
@@ -478,8 +510,9 @@ export class ValidationService implements vscode.Disposable {
 		startedAt: number,
 		deadline: number | undefined
 	): Promise<PassResult> {
-		const snapshot = createWorkspaceView(files);
-		this.lineStarts = new Map(files.map((file: FileIndex) => [file.uri, file.lineStarts]));
+		const ordered = orderFilesDemandFirst(files, this.index.demandSet());
+		const snapshot = createWorkspaceView(ordered);
+		this.lineStarts = new Map(ordered.map((file: FileIndex) => [file.uri, file.lineStarts]));
 		const elements = files.reduce((count, file) => count + file.elements.length, 0);
 		const references = files.reduce((count, file) => count + file.references.length, 0);
 		const budget: ValidationBudget = {
@@ -525,10 +558,12 @@ export class ValidationService implements vscode.Disposable {
 	private publish(diagnostics: readonly EcucDiagnostic[]): void {
 		const batch = createBatch();
 		const caps = validationCaps();
-		for (const diagnostic of diagnostics) {
+		const ordered = orderDiagnosticsDemandFirst(diagnostics, this.index.demandSet());
+		for (const diagnostic of ordered) {
 			this.addDiagnostic(batch, diagnostic, caps);
 		}
 		this.addHiddenSummaries(batch);
+		this.publishedOrder = [...batch.byFile.keys()];
 		this.collection.clear();
 		for (const [uri, list] of batch.byFile) {
 			this.collection.set(vscode.Uri.parse(uri), list);

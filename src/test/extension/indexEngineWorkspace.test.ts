@@ -4,9 +4,12 @@
  * only the host-side queue and the reload contract.
  */
 import * as assert from 'assert';
+import type { ChildProcessWithoutNullStreams } from 'child_process';
+import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { PassThrough } from 'stream';
 import * as vscode from 'vscode';
 
 import type {
@@ -21,7 +24,7 @@ import type { ElementResolution } from '../../core/index/workspaceView';
 import type { EngineProcessState } from '../../host/engine/engineHealth';
 import { EngineWorkspace, type WorkspaceEngine } from '../../host/engine/engineWorkspace';
 import { createEngine } from '../../host/engine/coreEngine';
-import { EngineClient } from '../../host/engine/engineClient';
+import { EngineClient, EXPECTED_PROTOCOL } from '../../host/engine/engineClient';
 import { enginePath } from '../../host/engine/engineLoader';
 import { IndexService } from '../../host/indexService';
 import { fixtureText } from '../core/modelTestUtils';
@@ -381,6 +384,112 @@ suite('engine workspace files (extension)', function () {
 			service.dispose();
 			client.dispose();
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
+
+	test('queued demand index work and doc.open frames precede the background backlog', async () => {
+		interface ScriptedHeader {
+			id: number;
+			op: string;
+		}
+		const stdin = new PassThrough();
+		const stdout = new PassThrough();
+		const stderr = new PassThrough();
+		const write = (header: Record<string, unknown>, bodyText = ''): void => {
+			const headerBytes = Buffer.from(JSON.stringify(header), 'utf8');
+			const body = Buffer.from(bodyText, 'utf8');
+			const prefix = Buffer.alloc(6);
+			prefix.writeUInt32LE(2 + headerBytes.length + body.length, 0);
+			prefix.writeUInt16LE(headerBytes.length, 4);
+			stdout.write(Buffer.concat([prefix, headerBytes, body]));
+		};
+		const frames: Array<{ op: string; body: string }> = [];
+		let buffer = Buffer.alloc(0);
+		stdin.on('data', (chunk: Buffer) => {
+			buffer = Buffer.concat([buffer, chunk]);
+			for (;;) {
+				if (buffer.length < 6) {return;}
+				const length = buffer.readUInt32LE(0);
+				if (buffer.length < 4 + length) {return;}
+				const headerLength = buffer.readUInt16LE(4);
+				const header = JSON.parse(buffer.subarray(6, 6 + headerLength).toString('utf8')) as ScriptedHeader;
+				const body = buffer.subarray(6 + headerLength, 4 + length).toString('utf8');
+				buffer = buffer.subarray(4 + length);
+				if (header.op === 'hello') {
+					write({ id: header.id, ok: true, protocol: EXPECTED_PROTOCOL, engine: 'fake' });
+					continue;
+				}
+				frames.push({ op: header.op, body });
+				setTimeout(() => write({ id: header.id, ok: true }), 4);
+			}
+		});
+		const child = Object.assign(new EventEmitter(), {
+			stdin,
+			stdout,
+			stderr,
+			pid: 1,
+			connected: false,
+			kill() {
+				return true;
+			}
+		}) as unknown as ChildProcessWithoutNullStreams;
+		const client = await EngineClient.start({
+			binary: process.execPath,
+			root: ROOT,
+			spawnProcess: () => child
+		});
+		try {
+			const requests: Array<Promise<unknown>> = [];
+			for (let index = 0; index < 50; index++) {
+				requests.push(
+					client.request(
+						'index.loadMany',
+						{},
+						JSON.stringify([{ uri: `file:///bg-${index}.arxml`, text: 'x' }]),
+						10_000,
+						'background'
+					)
+				);
+			}
+			requests.push(
+				client.request(
+					'index.loadMany',
+					{},
+					JSON.stringify([{ uri: 'file:///demand.arxml', text: 'x' }]),
+					10_000,
+					'demand'
+				)
+			);
+			requests.push(client.request('doc.open', { uri: 'file:///demand.arxml' }, 'x', 10_000));
+			await Promise.all(requests);
+			const backgroundPositions = frames
+				.map((frame, position) => ({
+					position,
+					isBackground: frame.op === 'index.loadMany' && frame.body.includes('bg-')
+				}))
+				.filter((entry) => entry.isBackground)
+				.map((entry) => entry.position);
+			const demandPosition = frames.findIndex(
+				(frame) => frame.op === 'index.loadMany' && frame.body.includes('demand.arxml')
+			);
+			const docPosition = frames.findIndex((frame) => frame.op === 'doc.open');
+			assert.strictEqual(backgroundPositions.length, 50, 'all 50 background frames were written');
+			assert.ok(demandPosition >= 0 && docPosition >= 0, 'demand and doc.open frames were written');
+			const threshold = Math.ceil(backgroundPositions.length * 0.9);
+			assert.ok(
+				backgroundPositions.filter((position) => position > demandPosition).length >= threshold,
+				`demand frame precedes >=90% of background frames; order=${frames.map((frame) => frame.op).join(',')}`
+			);
+			assert.ok(
+				backgroundPositions.filter((position) => position > docPosition).length >= threshold,
+				'doc.open frame precedes >=90% of background frames'
+			);
+			assert.ok(
+				backgroundPositions.filter((position) => position < demandPosition).length <= 1,
+				'at most one in-flight 4 MiB batch frame precedes demand'
+			);
+		} finally {
+			client.dispose();
 		}
 	});
 });

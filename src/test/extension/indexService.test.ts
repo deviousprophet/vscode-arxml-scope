@@ -14,7 +14,12 @@ import type { CoreEngine } from '../../host/engine/coreEngine';
 import type { FileIndex } from '../../core/index/indexModel';
 import { EngineClient } from '../../host/engine/engineClient';
 import { enginePath } from '../../host/engine/engineLoader';
-import { IndexService, WINDOW_BYTES, type IndexServiceOptions } from '../../host/indexService';
+import {
+	DEMAND_MAX_FILES,
+	IndexService,
+	WINDOW_BYTES,
+	type IndexServiceOptions
+} from '../../host/indexService';
 import { sleep } from './testUtils';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -89,21 +94,27 @@ function countTextReads(service: IndexService): {
 	return { reads: () => calls, byUri: () => uris };
 }
 
-/** Records the reset argument and file count of each load-many window. */
+/** Records the reset argument, priority and file count of each load-many batch. */
 function countLoadMany(service: IndexService): {
-	calls: Array<{ files: number; reset: boolean }>;
+	calls: Array<{ files: number; reset: boolean; priority?: string; uris: string[] }>;
 } {
 	const workspace = engineWorkspace(service) as unknown as {
 		loadMany(
 			files: readonly { uri: string; text: string }[],
-			reset?: boolean
+			reset?: boolean,
+			priority?: string
 		): Promise<FileIndex[]>;
 	};
 	const real = workspace.loadMany.bind(workspace);
-	const calls: Array<{ files: number; reset: boolean }> = [];
-	workspace.loadMany = async (files, reset) => {
-		calls.push({ files: files.length, reset: reset !== false });
-		return real(files, reset);
+	const calls: Array<{ files: number; reset: boolean; priority?: string; uris: string[] }> = [];
+	workspace.loadMany = async (files, reset, priority) => {
+		calls.push({
+			files: files.length,
+			reset: reset !== false,
+			priority,
+			uris: files.map((file) => file.uri)
+		});
+		return real(files, reset, priority);
 	};
 	return { calls };
 }
@@ -515,6 +526,241 @@ suite('index service rebuild race (extension)', function () {
 				fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 50 });
 			}
 			fs.rmSync(cacheDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
+
+	test('prioritize marks the opened file and its directory siblings, not unrelated files', async () => {
+		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+		const packageDir = path.join(workspaceRoot(), `index-demand-pkg-${suffix}`);
+		const otherDir = path.join(workspaceRoot(), `index-demand-other-${suffix}`);
+		fs.mkdirSync(packageDir, { recursive: true });
+		fs.mkdirSync(otherDir, { recursive: true });
+		const openFile = path.join(packageDir, 'open.arxml');
+		const siblingFiles = [path.join(packageDir, 'sib1.arxml'), path.join(packageDir, 'sib2.arxml')];
+		const unrelatedFile = path.join(otherDir, 'unrelated.arxml');
+		for (const file of [openFile, ...siblingFiles, unrelatedFile]) {
+			fs.writeFileSync(file, module('Demand'));
+		}
+		const logs: string[] = [];
+		const handle = await startService({ log: (line) => logs.push(line) });
+		try {
+			await handle.service.rebuild();
+			const openUri = vscode.Uri.file(openFile);
+			const tracked = handle.service.registerOpenDocument(openUri, () => module('Demand'));
+			await sleep(50);
+			await handle.service.whenEngineIndexSynced();
+			const demanded = handle.service.demandSet();
+			assert.ok(demanded.has(openUri.toString()), 'the opened file is demanded');
+			for (const sibling of siblingFiles) {
+				assert.ok(demanded.has(vscode.Uri.file(sibling).toString()), `sibling ${sibling} is demanded`);
+			}
+			assert.ok(
+				!demanded.has(vscode.Uri.file(unrelatedFile).toString()),
+				'an unrelated directory is not demanded'
+			);
+			assert.strictEqual(handle.service.progress().demandFiles, 3);
+			const tooltip = (handle.service as unknown as { status: { tooltip: string } }).status.tooltip;
+			assert.match(tooltip, /Demand: 3 files/);
+			assert.strictEqual(logs.filter((line) => line.includes('[index] demand')).length, 1);
+			handle.service.markProjectionStable(openUri);
+			assert.strictEqual(
+				logs.filter((line) => line.includes('[index] demand')).length,
+				1,
+				'a save of the same demand file does not reorder the set'
+			);
+			handle.service.markProjectionStable(vscode.Uri.file(unrelatedFile));
+			assert.strictEqual(
+				logs.filter((line) => line.includes('[index] demand')).length,
+				2,
+				'one boot-log line per demand reorder'
+			);
+			assert.ok(handle.service.demandSet().has(vscode.Uri.file(unrelatedFile).toString()));
+			tracked.dispose();
+		} finally {
+			handle.dispose();
+			fs.rmSync(packageDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+			fs.rmSync(otherDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
+
+	test('demand cap keeps the opened directory only and reports truncation', async () => {
+		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+		const capDir = path.join(workspaceRoot(), `index-demand-cap-${suffix}`);
+		fs.mkdirSync(capDir, { recursive: true });
+		const files: string[] = [];
+		for (let index = 0; index < DEMAND_MAX_FILES + 5; index++) {
+			const file = path.join(capDir, `cap-${String(index).padStart(3, '0')}.arxml`);
+			fs.writeFileSync(file, '<AUTOSAR/>');
+			files.push(file);
+		}
+		const logs: string[] = [];
+		const handle = await startService({ log: (line) => logs.push(line) });
+		try {
+			await handle.service.rebuild();
+			handle.service.prioritize(vscode.Uri.file(files[0]));
+			assert.strictEqual(handle.service.demandSet().size, DEMAND_MAX_FILES);
+			assert.strictEqual(handle.service.progress().demandFiles, DEMAND_MAX_FILES);
+			const tooltip = (handle.service as unknown as { status: { tooltip: string } }).status.tooltip;
+			assert.match(tooltip, /truncated/, 'the cap truncation is reported in the status tooltip');
+			assert.match(tooltip, new RegExp(`Demand: ${DEMAND_MAX_FILES} files`));
+			assert.ok(logs.some((line) => line.includes('truncated')), 'the boot log records truncation');
+		} finally {
+			handle.dispose();
+			fs.rmSync(capDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
+
+	test('demand-first rebuild batches put demand files first and match a clean build', async () => {
+		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+		const packageDir = path.join(workspaceRoot(), `zz-demand-order-${suffix}`);
+		fs.mkdirSync(packageDir, { recursive: true });
+		const backlog = [0, 1, 2, 3].map((index) =>
+			path.join(workspaceRoot(), `aa-demand-backlog-${suffix}-${index}.arxml`)
+		);
+		const openFile = path.join(packageDir, 'open.arxml');
+		const siblingFiles = [path.join(packageDir, 'sib1.arxml'), path.join(packageDir, 'sib2.arxml')];
+		for (const file of backlog) {fs.writeFileSync(file, module('Backlog'));}
+		for (const file of [openFile, ...siblingFiles]) {fs.writeFileSync(file, module('Demand'));}
+		const created = new Set([...backlog, openFile, ...siblingFiles].map((file) => vscode.Uri.file(file).toString()));
+		const backlogUris = new Set(backlog.map((file) => vscode.Uri.file(file).toString()));
+		const packageUris = new Set([openFile, ...siblingFiles].map((file) => vscode.Uri.file(file).toString()));
+		const handle = await startService({ windowBytes: 1 });
+		let clean: ServiceHandle | undefined;
+		let tracked: vscode.Disposable | undefined;
+		try {
+			const loads = countLoadMany(handle.service);
+			const workspace = engineWorkspace(handle.service) as unknown as {
+				loadMany(
+					files: readonly { uri: string; text: string }[],
+					reset?: boolean,
+					priority?: string
+				): Promise<FileIndex[]>;
+			};
+			const realMany = workspace.loadMany.bind(workspace);
+			let triggered = false;
+			let progressAtOpen: ReturnType<IndexService['progress']> | undefined;
+			workspace.loadMany = async (files, reset, priority) => {
+				if (!triggered) {
+					triggered = true;
+					tracked = handle.service.registerOpenDocument(vscode.Uri.file(openFile), () => module('Demand'));
+					progressAtOpen = handle.service.progress();
+				}
+				return realMany(files, reset, priority);
+			};
+			await handle.service.rebuild();
+			await sleep(50);
+			await handle.service.whenEngineIndexSynced();
+			assert.ok(progressAtOpen !== undefined);
+			assert.strictEqual(progressAtOpen.demandFiles, 3);
+			assert.ok(progressAtOpen.demandPending > 0, 'demand files are pending when the build starts');
+			assert.strictEqual(progressAtOpen.priority, 'demand');
+			const afterOpen = loads.calls.slice(1).flatMap((call) => call.uris).filter((uri) => created.has(uri));
+			const demandPositions = afterOpen
+				.map((uri, position) => (packageUris.has(uri) ? position : -1))
+				.filter((position) => position >= 0);
+			const backlogPositions = afterOpen
+				.map((uri, position) => (backlogUris.has(uri) ? position : -1))
+				.filter((position) => position >= 0);
+			assert.ok(demandPositions.length >= 3, `demand files were loaded after opening: ${afterOpen.join(',')}`);
+			const lastDemand = Math.max(...demandPositions);
+			assert.ok(
+				backlogPositions.every((position) => position > lastDemand),
+				`demand batches precede the remaining backlog: ${afterOpen.join(',')}`
+			);
+			assert.ok(
+				loads.calls.some((call) => call.priority === 'demand'),
+				'demand batches are marked with the demand priority'
+			);
+			await sleep(50);
+			await handle.service.whenEngineIndexSynced();
+			assert.strictEqual(handle.service.progress().demandPending, 0);
+			clean = await startService({ windowBytes: 1 });
+			await clean.service.rebuild();
+			const dirtySnapshot = normalized(await handle.service.snapshotAsync());
+			const cleanSnapshot = normalized(await clean.service.snapshotAsync());
+			const createdSnapshot = (snapshot: FileIndex[]): FileIndex[] =>
+				snapshot.filter((file) => created.has(file.uri));
+			assert.deepStrictEqual(createdSnapshot(dirtySnapshot), createdSnapshot(cleanSnapshot));
+			assert.deepStrictEqual(handle.service.stats(), clean.service.stats());
+		} finally {
+			tracked?.dispose();
+			handle.dispose();
+			clean?.dispose();
+			for (const file of backlog) {fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 50 });}
+			fs.rmSync(packageDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
+
+	test('a preempted rebuild never reports a file indexed without its projection', async () => {
+		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+		const files = [0, 1, 2, 3].map((index) =>
+			path.join(workspaceRoot(), `index-preempt-${suffix}-${index}.arxml`)
+		);
+		for (const file of files) {fs.writeFileSync(file, module('Preempt'));}
+		const handle = await startService({ windowBytes: 1 });
+		try {
+			const workspace = engineWorkspace(handle.service) as unknown as {
+				loadMany(
+					files: readonly { uri: string; text: string }[],
+					reset?: boolean,
+					priority?: string
+				): Promise<FileIndex[]>;
+			};
+			const realMany = workspace.loadMany.bind(workspace);
+			let triggered = false;
+			let tracked: vscode.Disposable | undefined;
+			workspace.loadMany = async (batch, reset, priority) => {
+				const loaded = await realMany(batch, reset, priority);
+				if (!triggered) {
+					triggered = true;
+					void handle.service.rebuild();
+					tracked = handle.service.registerOpenDocument(vscode.Uri.file(files[0]), () => module('Preempt'));
+				}
+				return loaded;
+			};
+			await handle.service.rebuild();
+			await sleep(50);
+			await handle.service.whenEngineIndexSynced();
+			const snapshot = await handle.service.snapshotAsync();
+			const snapshotUris = new Set(snapshot.map((file) => file.uri));
+			const internals = handle.service as unknown as { indexedFiles: Map<string, unknown> };
+			for (const key of internals.indexedFiles.keys()) {
+				assert.ok(snapshotUris.has(key), `indexed file without a projection: ${key}`);
+			}
+			assert.strictEqual(handle.service.stats().files, internals.indexedFiles.size);
+			tracked?.dispose();
+		} finally {
+			handle.dispose();
+			for (const file of files) {fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 50 });}
+		}
+	});
+
+	test('a demand re-read supersedes the cached projection before the next lookup', async () => {
+		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+		const file = path.join(workspaceRoot(), `index-demand-fresh-${suffix}.arxml`);
+		fs.writeFileSync(file, module('Old'));
+		const handle = await startService();
+		try {
+			await handle.service.rebuild();
+			const before = await handle.service.snapshotAsync();
+			assert.ok(before.some((entry) => entry.elements.some((element) => element.shortName === 'Old')));
+			fs.writeFileSync(file, module('New'));
+			const uri = vscode.Uri.file(file);
+			handle.service.markProjectionStable(uri);
+			assert.ok(handle.service.demandSet().has(uri.toString()));
+			await handle.service.reindexFile(uri);
+			await handle.service.whenEngineIndexSynced();
+			const after = await handle.service.snapshotAsync();
+			const fileIndex = after.find((entry) => entry.uri === uri.toString());
+			assert.ok(fileIndex?.elements.some((element) => element.shortName === 'New'));
+			assert.ok(!fileIndex?.elements.some((element) => element.shortName === 'Old'));
+			const cached = (
+				handle.service as unknown as { indexedFiles: Map<string, { file: FileIndex }> }
+			).indexedFiles.get(uri.toString());
+			assert.ok(cached?.file.elements.some((element) => element.shortName === 'New'));
+		} finally {
+			handle.dispose();
+			fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});
 });

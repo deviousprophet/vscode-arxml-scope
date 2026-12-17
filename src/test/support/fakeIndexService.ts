@@ -22,6 +22,9 @@ export interface FakeIndexService {
 	rebuildIncomplete: boolean;
 	/** Monotonic index revision used by the validation revision gate. */
 	revision: number;
+	/** Files the validation pass should process first (the demand set). */
+	demandFiles: Set<string>;
+	demandSet(): Set<string>;
 	subscribe(listener: () => void): IndexSubscription;
 	/** Emits one index notification, like the real service after a rebuild. */
 	notify(): void;
@@ -55,6 +58,7 @@ export function createFakeIndexService(): FakeIndexService {
 	let listener: (() => void) | undefined;
 	const pending: PendingSnapshot[] = [];
 	const state = { snapshotCalls: 0, idleCalls: 0, synced: true, rebuildIncomplete: false, revision: 0 };
+	const demandFiles = new Set<string>();
 	const takePending = (): PendingSnapshot => {
 		const next = pending.shift();
 		if (next === undefined) {
@@ -63,6 +67,10 @@ export function createFakeIndexService(): FakeIndexService {
 		return next;
 	};
 	return {
+		demandFiles,
+		demandSet() {
+			return new Set(demandFiles);
+		},
 		get snapshotCalls() {
 			return state.snapshotCalls;
 		},
