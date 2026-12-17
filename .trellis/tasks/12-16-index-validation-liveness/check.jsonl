@@ -1,2 +1,0 @@
-{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Verify priority queue placement, chunking rules and no-repaint contract"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Liveness child gates: index, validation, supervisor suites"}

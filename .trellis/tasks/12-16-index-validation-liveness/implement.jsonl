@@ -1,4 +1,0 @@
-{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Engine queue, chunking and index projection contracts"}
-{"file": ".trellis/spec/frontend/state-management.md", "reason": "Where index revision, validation state and progress are owned"}
-{"file": ".trellis/spec/frontend/testing.md", "reason": "Validation and index lifecycle test conventions"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Gate list for scheduler changes"}
