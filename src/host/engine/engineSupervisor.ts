@@ -22,7 +22,13 @@ import type {
 	IndexStats
 } from '../../core/index/indexModel';
 import type { ElementResolution } from '../../core/index/workspaceView';
-import { EngineError, EXPECTED_PROTOCOL, type EngineClient, type EngineSpawner } from './engineClient';
+import {
+	EngineError,
+	EXPECTED_PROTOCOL,
+	type EngineClient,
+	type EngineSpawner,
+	type WorkPriority
+} from './engineClient';
 import {
 	createEngine,
 	type CoreEngine,
@@ -35,6 +41,7 @@ import {
 	type EngineEditPlan,
 	type EngineEditRequest,
 	type EngineQuarantine,
+	type EngineRowChunk,
 	type EngineRowOptions,
 	type EngineRowPatch,
 	type EngineTextChange,
@@ -238,9 +245,13 @@ export class EngineSupervisor implements CoreEngine {
 		return this.withDocument(docId, (_live, engine, processId) => engine.updateDocument(processId, edits));
 	}
 
-	public async documentRows(docId: number, options: EngineRowOptions): Promise<EcucRow[]> {
+	public async documentRows(
+		docId: number,
+		options: EngineRowOptions,
+		onChunk?: (chunk: EngineRowChunk) => void
+	): Promise<EcucRow[]> {
 		return this.withDocument(docId, (_live, engine, processId) =>
-			engine.documentRows(processId, options)
+			engine.documentRows(processId, options, onChunk)
 		);
 	}
 
@@ -308,8 +319,8 @@ export class EngineSupervisor implements CoreEngine {
 		return undefined;
 	}
 
-	public async loadWorkspace(uri: string, text: string): Promise<FileIndex> {
-		return this.withEngine((engine) => engine.loadWorkspace(uri, text));
+	public async loadWorkspace(uri: string, text: string, priority?: WorkPriority): Promise<FileIndex> {
+		return this.withEngine((engine) => engine.loadWorkspace(uri, text, priority));
 	}
 
 	public async parseWorkspaceFile(uri: string, text: string): Promise<FileIndex> {
@@ -318,9 +329,10 @@ export class EngineSupervisor implements CoreEngine {
 
 	public async loadWorkspaceMany(
 		files: readonly { uri: string; text: string }[],
-		reset: boolean
+		reset: boolean,
+		priority?: WorkPriority
 	): Promise<FileIndex[]> {
-		return this.withEngine((engine) => engine.loadWorkspaceMany(files, reset));
+		return this.withEngine((engine) => engine.loadWorkspaceMany(files, reset, priority));
 	}
 
 	public async workspaceSnapshot(): Promise<FileIndex[]> {
@@ -581,6 +593,9 @@ export class EngineSupervisor implements CoreEngine {
 		}
 		this.startedAt = Date.now();
 		this.failedProcess = false;
+		// A new process has no crashed document; a failure attributed before the
+		// restart must not quarantine an unrelated file on a later idle exit.
+		this.failedUri = undefined;
 		this.setState('running');
 	}
 
@@ -602,7 +617,7 @@ export class EngineSupervisor implements CoreEngine {
 		const reason = this.lastError === undefined ? 'no engine process' : this.lastError;
 		return new EngineError(
 			`The Rust engine is unavailable after ${this.failures} attempts: ${reason}. ` +
-				'Run "ARXML Scope: Show Engine Status" for details, then reload the window or reinstall the extension.',
+				'Run "ARXML Scope: Show Engine Status" for details, then run "ARXML Scope: Restart Engine", click Reload, or reinstall the extension.',
 			'unavailable'
 		);
 	}
@@ -689,6 +704,11 @@ export class EngineSupervisor implements CoreEngine {
 		try {
 			document.processId = await engine.openDocument(document.uri, document.readText, document.options);
 			return document.processId;
+		} catch (error) {
+			if (isProcessFailure(error)) {
+				this.failedUri = document.uri;
+			}
+			throw error;
 		} finally {
 			this.activeUri = previous;
 		}
@@ -864,14 +884,15 @@ export async function createEngineSupervisor(options: EngineSupervisorOptions): 
 			openDocument: (uri, text, rowOptions) => supervisor.openDocument(uri, text, rowOptions),
 			planEdit: (docId, request) => supervisor.planEdit(docId, request),
 			updateDocument: (docId, edits) => supervisor.updateDocument(docId, edits),
-			documentRows: (docId, options) => supervisor.documentRows(docId, options),
+			documentRows: (docId, options, onChunk) => supervisor.documentRows(docId, options, onChunk),
 			computeDiff: (left, right, diffOptions) => supervisor.computeDiff(left, right, diffOptions),
 			patchDiff: (left, right, edit) => supervisor.patchDiff(left, right, edit),
 			planCopy: (request) => supervisor.planCopy(request),
 			projectionFor: (uri) => supervisor.projectionFor(uri),
-			loadWorkspace: (uri, text) => supervisor.loadWorkspace(uri, text),
+			loadWorkspace: (uri, text, priority) => supervisor.loadWorkspace(uri, text, priority),
 			parseWorkspaceFile: (uri, text) => supervisor.parseWorkspaceFile(uri, text),
-			loadWorkspaceMany: (files, reset) => supervisor.loadWorkspaceMany(files, reset),
+			loadWorkspaceMany: (files, reset, priority) =>
+				supervisor.loadWorkspaceMany(files, reset, priority),
 			workspaceSnapshot: () => supervisor.workspaceSnapshot(),
 			removeWorkspace: (uri) => supervisor.removeWorkspace(uri),
 			workspaceStats: () => supervisor.workspaceStats(),

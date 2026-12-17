@@ -13,13 +13,22 @@ import { formatEngineHealth } from '../../host/engine/engineHealth';
 
 const ROW_OPTIONS = { sort: 'all' as const, sortExcept: [] };
 
+function emptyFileIndex(uri: string): Record<string, unknown> {
+	return { uri, lineStarts: [], elements: [], references: [], definitions: [], packages: [] };
+}
+
 class FakeClient {
 	public closed = false;
 	public readonly pid: number;
 	public readonly opened = new Map<number, { uri: string; text: string }>();
+	public closeCount = 0;
+	/** Throw a process-exit failure while replaying `doc.open` for this URI. */
+	public failOpenUri: string | undefined;
 	private nextDocument = 1;
 	/** Crash the process instead of answering the update for this engine doc id. */
 	public crashOnUpdate: number | undefined;
+	/** Last priority lane passed to each workspace load op. */
+	public readonly lanes = new Map<string, string | undefined>();
 	private readonly onExit: ((error: EngineError) => void) | undefined;
 
 	public constructor(onExit?: (error: EngineError) => void, pid = 100) {
@@ -39,11 +48,17 @@ class FakeClient {
 		hello: () => this.chunk({ protocol: 1, engine: 'fake-1' }),
 		status: () => this.chunk({ memoryBytes: 12 * 1024 * 1024 }),
 		'doc.open': (header, body) => {
+			if (this.failOpenUri !== undefined && this.failOpenUri === String(header.uri)) {
+				this.failOpenUri = undefined;
+				this.closed = true;
+				throw new EngineError('engine exited (1, replay)', 'exited');
+			}
 			const docId = this.nextDocument++;
 			this.opened.set(docId, { uri: String(header.uri), text: String(body ?? '') });
 			return this.chunk({ docId });
 		},
 		'doc.close': (header) => {
+			this.closeCount += 1;
 			this.opened.delete(Number(header.docId));
 			return this.chunk({});
 		},
@@ -70,16 +85,47 @@ class FakeClient {
 				throw new EngineError('engine exited (1, crash)', 'exited');
 			}
 			return this.chunk({}, Buffer.from(JSON.stringify({ at: 0, remove: 0, rows: [], structural: false })));
-		}
+		},
+		'doc.rows': () =>
+			this.chunk(
+				{ chunk: { seq: 0, last: true, total: 2 } },
+				Buffer.from(JSON.stringify([{ id: 'a' }, { id: 'b' }]))
+			),
+		'index.load': (header) =>
+			this.chunk({}, Buffer.from(JSON.stringify(emptyFileIndex(String(header.uri))))),
+		'index.loadMany': (header, body) =>
+			this.chunk(
+				{},
+				Buffer.from(
+					JSON.stringify(
+						header.reset === true ? [] : (JSON.parse(String(body ?? '[]')) as Array<{ uri: string }>).map((file) => emptyFileIndex(file.uri))
+					)
+				)
+			)
 	};
 
-	public async request(op: string, header: Record<string, unknown> = {}, body?: string | Buffer): Promise<EngineChunk> {
+	public async request(
+		op: string,
+		header: Record<string, unknown> = {},
+		body?: string | Buffer,
+		_timeoutMs?: number,
+		priority?: string
+	): Promise<EngineChunk> {
+		this.lanes.set(op, priority);
 		const handler = this.handlers[op];
 		return handler === undefined ? this.chunk({ ok: true }) : handler(header, body);
 	}
 
-	public async requestStream(op: string, header: Record<string, unknown> = {}): Promise<EngineChunk[]> {
-		return [await this.request(op, header)];
+	public async requestStream(
+		op: string,
+		header: Record<string, unknown> = {},
+		_body?: string | Buffer,
+		_timeoutMs?: number,
+		onChunk?: (chunk: EngineChunk) => void
+	): Promise<EngineChunk[]> {
+		const chunk = await this.request(op, header);
+		onChunk?.(chunk);
+		return [chunk];
 	}
 
 	public crash(): void {
@@ -223,7 +269,15 @@ suite('engine supervisor', () => {
 		};
 		const supervisor = new EngineSupervisor({ binary: 'fake', root: '/', start, maxRestarts: 2 });
 		await assert.rejects(() => supervisor.start(), /spawn failed/);
-		await assert.rejects(() => supervisor.openDocument('mem://x.arxml', () => '', ROW_OPTIONS), /unavailable/);
+		await assert.rejects(
+			() => supervisor.openDocument('mem://x.arxml', () => '', ROW_OPTIONS),
+			(error: Error) => {
+				assert.match(error.message, /unavailable/);
+				assert.match(error.message, /Restart Engine/);
+				assert.doesNotMatch(error.message, /reload the window/i);
+				return true;
+			}
+		);
 		const health = await supervisor.health();
 		assert.strictEqual(health.state, 'failed');
 		assert.match(health.lastError ?? '', /spawn failed/);
@@ -273,6 +327,104 @@ suite('engine supervisor', () => {
 		}
 	});
 
+	test('REC-15 closing a document deletes its host id before the close frame and ignores unknown ids', async () => {
+		const { clients, start } = fakeSpawner();
+		const supervisor = new EngineSupervisor({ binary: 'fake', root: '/', start });
+		try {
+			await supervisor.start();
+			const docId = await supervisor.openDocument('mem://left.arxml', () => '<A/>', ROW_OPTIONS);
+			const documents = (supervisor as unknown as { documents: Map<number, unknown> }).documents;
+			assert.strictEqual(documents.size, 1);
+			await supervisor.closeDocument(docId);
+			assert.strictEqual(documents.size, 0, 'the host id is gone before the close frame');
+			assert.strictEqual(clients[0].closeCount, 1, 'one doc.close frame is sent');
+			await supervisor.closeDocument(docId);
+			await supervisor.closeDocument(9999);
+			assert.strictEqual(clients[0].closeCount, 1, 'an unknown id sends no close frame');
+		} finally {
+			supervisor.dispose();
+		}
+	});
+
+	test('REC-16 a process failure while replaying an open quarantines the replayed document', async () => {
+		const { clients, start } = fakeSpawner();
+		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
+		try {
+			const left = await engine.openDocument('mem://left.arxml', () => '<A/>', ROW_OPTIONS);
+			const right = await engine.openDocument('mem://right.arxml', () => '<B/>', ROW_OPTIONS);
+			clients[0].crash();
+			await waitForClients(clients, 2);
+			await waitForRunning(engine);
+			assert.strictEqual(
+				engine.quarantineFor?.('mem://left.arxml'),
+				undefined,
+				'an idle process exit quarantines nothing'
+			);
+
+			clients[1].failOpenUri = 'mem://left.arxml';
+			await assert.rejects(
+				() => engine.planEdit(left, { kind: 'value', nodeId: 'n', value: '2' }),
+				/engine exited/
+			);
+			assert.match(
+				engine.quarantineFor?.('mem://left.arxml')?.reason ?? '',
+				/engine exited/,
+				'a replay crash attributes the replayed document'
+			);
+			assert.strictEqual(engine.quarantineFor?.('mem://right.arxml'), undefined);
+
+			await waitForClients(clients, 3);
+			await waitForRunning(engine);
+			const planned = await engine.planEdit(right, { kind: 'value', nodeId: 'n', value: '2' });
+			assert.strictEqual(planned.ok, true, 'other documents replay on the replacement process');
+			await assert.rejects(
+				() => engine.planEdit(left, { kind: 'value', nodeId: 'n', value: '2' }),
+				/unknown document/
+			);
+		} finally {
+			engine.dispose();
+		}
+	});
+
+	test('a failed open does not leak its uri into a later idle exit', async () => {
+		const { clients, start } = fakeSpawner();
+		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
+		try {
+			clients[0].failOpenUri = 'mem://right.arxml';
+			await assert.rejects(
+				() => engine.openDocument('mem://right.arxml', () => '<B/>', ROW_OPTIONS),
+				/engine exited/
+			);
+			await waitForClients(clients, 2);
+			await waitForRunning(engine);
+			engine.clearQuarantine?.('mem://right.arxml');
+
+			clients[1].crash();
+			await waitForClients(clients, 3);
+			await waitForRunning(engine);
+			assert.strictEqual(
+				engine.quarantineFor?.('mem://right.arxml'),
+				undefined,
+				'an idle exit must not reuse a failure from the previous process'
+			);
+		} finally {
+			engine.dispose();
+		}
+	});
+
+	test('workspace loads forward their priority lane', async () => {
+		const { clients, start } = fakeSpawner();
+		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
+		try {
+			await engine.loadWorkspace('mem://a.arxml', '<A/>', 'demand');
+			await engine.loadWorkspaceMany([{ uri: 'mem://b.arxml', text: '<B/>' }], false, 'background');
+			assert.strictEqual(clients[0].lanes.get('index.load'), 'demand');
+			assert.strictEqual(clients[0].lanes.get('index.loadMany'), 'background');
+		} finally {
+			engine.dispose();
+		}
+	});
+
 	test('dispose stops restarts', async () => {
 		const { clients, start } = fakeSpawner();
 		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
@@ -280,6 +432,25 @@ suite('engine supervisor', () => {
 		engine.dispose();
 		await new Promise((resolve) => setTimeout(resolve, 200));
 		assert.strictEqual(clients.length, 1, 'no process was spawned after dispose');
+	});
+
+	test('REC-17 documentRows forwards each chunk and returns the flattened rows', async () => {
+		const { start } = fakeSpawner();
+		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
+		try {
+			const docId = await engine.openDocument('mem://rows.arxml', () => '<A/>', ROW_OPTIONS);
+			const chunks: Array<{ count: number; total: number | undefined; last: boolean }> = [];
+			const rows = await engine.documentRows(docId, ROW_OPTIONS, (chunk) => {
+				chunks.push({ count: chunk.rows.length, total: chunk.total, last: chunk.last });
+			});
+			assert.deepStrictEqual(chunks, [{ count: 2, total: 2, last: true }]);
+			assert.deepStrictEqual(
+				rows.map((row) => row.id),
+				['a', 'b']
+			);
+		} finally {
+			engine.dispose();
+		}
 	});
 
 	test('formats every health field', async () => {

@@ -7,6 +7,7 @@
  */
 import * as assert from 'assert';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
@@ -14,9 +15,13 @@ import { buildEcucArxml } from '../benchmarks/ecucLargeFixture';
 import { EcucCustomEditorProvider } from '../../host/ecucCustomEditorProvider';
 import { EcucDocument } from '../../host/ecucDocument';
 import { scanEcucValues } from '../../core/ecuc/scanner';
+import { createEngine } from '../../host/engine/coreEngine';
+import { EngineClient } from '../../host/engine/engineClient';
+import { enginePath } from '../../host/engine/engineLoader';
 import { sleep } from './testUtils';
 import { completedRows } from '../support/completedRows';
 
+const ROOT = path.resolve(__dirname, '..', '..', '..');
 const MiB = 1024 * 1024;
 const DEFAULT_FIXTURE_MIB = 25.9;
 const DEFAULT_FIXTURE_MODULES = 12;
@@ -105,8 +110,8 @@ register('LARGE-DOCUMENT-PROOF (opt-in)', function () {
 		const uri = vscode.Uri.file(file);
 		assert.ok(Buffer.byteLength(text) > MiB * 50, 'the fixture is above the old text-document ceiling');
 
-		const config = vscode.workspace.getConfiguration('arxmlScope.ecuc');
-		const savedLimit = config.get<number>('largeFileLimitMB');
+		const config = vscode.workspace.getConfiguration('arxmlScope.ecuc.editor');
+		const savedLimit = config.get<number>('largeFileMB');
 		const workspace = vscode.workspace as unknown as {
 			openTextDocument: typeof vscode.workspace.openTextDocument;
 		};
@@ -122,7 +127,7 @@ register('LARGE-DOCUMENT-PROOF (opt-in)', function () {
 		const stub = stubPanel();
 		let document: EcucDocument | undefined;
 		try {
-			await config.update('largeFileLimitMB', 1000, vscode.ConfigurationTarget.Workspace);
+			await config.update('largeFileMB', 1000, vscode.ConfigurationTarget.Workspace);
 			document = await provider.openCustomDocument(uri, { backupId: undefined, untitledDocumentData: undefined }, token);
 			provider.resolveCustomEditor(document, stub.panel, token);
 			await stub.send({ type: 'ready' });
@@ -156,9 +161,30 @@ register('LARGE-DOCUMENT-PROOF (opt-in)', function () {
 			assert.strictEqual(document.text, fs.readFileSync(uri.fsPath, 'utf8'));
 		} finally {
 			workspace.openTextDocument = openTextDocument;
-			await config.update('largeFileLimitMB', savedLimit, vscode.ConfigurationTarget.Workspace);
+			await config.update('largeFileMB', savedLimit, vscode.ConfigurationTarget.Workspace);
 			stub.dispose();
 			document?.dispose();
+			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		}
+	});
+
+	test('REC-31 100 MB workspace index load uses chunked upload and answers a projection', async () => {
+		const targetMiB = Number(process.env.ARXML_LARGE_DOC_PROOF_MIB ?? '100');
+		const moduleCount = Math.max(1, Math.round((targetMiB * DEFAULT_FIXTURE_MODULES) / DEFAULT_FIXTURE_MIB));
+		const text = buildEcucArxml('left', { moduleCount });
+		assert.ok(Buffer.byteLength(text) > 56 * MiB, 'the fixture exceeds the single-frame limit');
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-large-index-'));
+		const uri = path.join(dir, 'large-index.arxml');
+		const client = await EngineClient.start({ binary: enginePath(ROOT), root: ROOT });
+		try {
+			const engine = createEngine(client, 'large-index');
+			const loaded = await engine.loadWorkspace(uri, text);
+			assert.ok(loaded.elements.length > 0, 'the chunked workspace load produced a projection');
+			const docId = await engine.openDocument(uri, () => text, { sort: 'all', sortExcept: [] });
+			const projection = await engine.indexProjection?.(docId, uri);
+			assert.ok(projection && projection.elements.length > 0, 'the open document projection resolves');
+		} finally {
+			client.dispose();
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 		}
 	});

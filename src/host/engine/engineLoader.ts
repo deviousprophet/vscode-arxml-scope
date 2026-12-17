@@ -65,13 +65,13 @@ async function startClient(
 function startFailure(error: unknown, binary: string): Error {
 	if (isMissingBinary(error)) {
 		return new Error(
-			`ARXML Scope could not start its Rust engine because ${binary} is missing from this install. Reinstall or update the extension, then reload the window`,
+			`ARXML Scope could not start its Rust engine because ${binary} is missing from this install. Reinstall or update the extension, then run "ARXML Scope: Restart Engine" or click Reload`,
 			{ cause: error }
 		);
 	}
 	if (isProtocolMismatch(error)) {
 		return new Error(
-			'ARXML Scope could not start its Rust engine because the engine version does not match this extension. Reinstall or update the extension, then reload the window',
+			'ARXML Scope could not start its Rust engine because the engine version does not match this extension. Reinstall or update the extension, then run "ARXML Scope: Restart Engine" or click Reload',
 			{ cause: error }
 		);
 	}

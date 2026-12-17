@@ -432,3 +432,52 @@ neither is affected by the open warning.
     message shape.
 15. The fuzz corpus (gap 4), `cancel` (ENG-01) and ENG-07 have no follow-up task: the
     programme's tasks are archived, so they live here with their reasons.
+
+## REC — Editor runtime recovery, streaming, search and workspace scale
+
+Added with the `12-16-editor-runtime-recovery` task tree. Each ID names the behaviour asserted by the linked test.
+
+| ID | Case | Test |
+|---|---|---|
+| REC-01 | progress while mounting restarts the ready phase instead of warning | `src/test/extension/bootWatchdogPhases.test.ts` |
+| REC-02 | a find without an open engine answers with a findResult error | `src/test/extension/ecucCustomEditor.test.ts` |
+| REC-03 | a find refused by a disposed panel resolves without an unhandled rejection | `src/test/extension/ecucCustomEditor.test.ts` |
+| REC-04 | find answers are cached by revision and query until the document changes | `src/test/extension/ecucCustomEditor.test.ts` |
+| REC-05 | find answers while rows stream are partial and never cached as final | `src/test/extension/ecucCustomEditor.test.ts` |
+| REC-06 | disposing the panel during an in-flight engine open closes the produced document once | `src/test/extension/ecucCustomEditor.test.ts` |
+| REC-07 | disposing the document releases its engine document and leaves no duplicate close | `src/test/extension/ecucCustomEditor.test.ts` |
+| REC-08 | disposing the panel releases the engine id and a reopen gets a fresh id | `src/test/extension/ecucCustomEditor.test.ts` |
+| REC-09 | opening a document restarts a failed engine once and retries | `src/test/extension/ecucCustomEditor.test.ts` |
+| REC-10 | the panel Reload action restarts a failed engine before reopening | `src/test/extension/ecucCustomEditor.test.ts` |
+| REC-11 | an index notify refreshes only changed selected details and repaints no rows | `src/test/extension/ecucCustomEditor.test.ts` |
+| REC-12 | an interactive request overtakes queued background index frames | `src/test/extension/engine.test.ts` |
+| REC-13 | requestStream delivers each chunk to the callback before the reply finishes | `src/test/extension/engineProcessMachine.test.ts` |
+| REC-14 | a throwing chunk callback rejects its request and lets the queue continue | `src/test/extension/engineProcessMachine.test.ts` |
+| REC-15 | closing a document deletes its host id before the close frame and ignores unknown ids | `src/test/extension/engineSupervisor.test.ts` |
+| REC-16 | a process failure while replaying an open quarantines the replayed document | `src/test/extension/engineSupervisor.test.ts` |
+| REC-17 | documentRows forwards each chunk and returns the flattened rows | `src/test/extension/engineSupervisor.test.ts` |
+| REC-18 | an index change does not re-push the open document | `src/test/extension/indexDefinitions.test.ts` |
+| REC-20 | queued demand index work and doc.open frames precede the background backlog | `src/test/extension/indexEngineWorkspace.test.ts` |
+| REC-21 | a key that arrives mid-build is read once during drain | `src/test/extension/indexService.test.ts` |
+| REC-22 | editing one file of many re-reads only that file and matches a clean build | `src/test/extension/indexService.test.ts` |
+| REC-23 | windowed load covers every window and resets only the first | `src/test/extension/indexService.test.ts` |
+| REC-24 | a superseding build resumes without rereading completed windows | `src/test/extension/indexService.test.ts` |
+| REC-26 | prioritize marks the opened file and its directory siblings, not unrelated files | `src/test/extension/indexService.test.ts` |
+| REC-27 | demand cap keeps the opened directory only and reports truncation | `src/test/extension/indexService.test.ts` |
+| REC-28 | demand-first rebuild batches put demand files first and match a clean build | `src/test/extension/indexService.test.ts` |
+| REC-29 | a preempted rebuild never reports a file indexed without its projection | `src/test/extension/indexService.test.ts` |
+| REC-30 | a demand re-read supersedes the cached projection before the next lookup | `src/test/extension/indexService.test.ts` |
+| REC-31 | 100 MB workspace index load uses chunked upload and answers a projection | `src/test/extension/largeDocumentProof.test.ts` |
+| REC-32 | closing during boot then opening another fixture leaves the engine usable | `src/test/extension/openCloseReopen.test.ts` |
+| REC-33 | small fixtures, budget and oversized buckets match | `src/test/parity/diffParity.test.ts` |
+| REC-34 | 100 MB fixture matches | `src/test/parity/diffParity.test.ts` |
+| REC-35 | a dropped host answer reaches the deadline and the same query posts again | `src/test/webview/findRequestLifecycle.test.ts` |
+| REC-36 | a host answer settles once, caches the outcome and ignores a late duplicate | `src/test/webview/findRequestLifecycle.test.ts` |
+| REC-37 | a cached match answer avoids a repeat request until invalidation | `src/test/webview/findRequestLifecycle.test.ts` |
+| REC-38 | invalidation clears every pending timer | `src/test/webview/findRequestLifecycle.test.ts` |
+| REC-39 | 20 consecutive queries each end in matches or a definitive zero | `src/test/webview/findRequestLifecycle.test.ts` |
+| REC-40 | a stale answer is dropped and the revealed query asks again at the current revision | `src/test/webview/findRequestLifecycle.test.ts` |
+| REC-41 | a partial answer is replaced when the row stream completes | `src/test/webview/findRequestLifecycle.test.ts` |
+| REC-42 | source contract: the editor page delegates find requests to the lifecycle | `src/test/webview/findRequestLifecycle.test.ts` |
+| REC-43 | incremental prefix builds equal the all-at-once document across chunks | `src/test/webview/syntheticDocument.test.ts` |
+| REC-44 | incremental prefix builds place the module gap when a later module streams | `src/test/webview/syntheticDocument.test.ts` |

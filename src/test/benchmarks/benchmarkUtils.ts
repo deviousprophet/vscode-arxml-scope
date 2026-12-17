@@ -6,10 +6,12 @@
  * `_type` records and console messages; this module owns only the shapes they
  * genuinely share.
  */
+import { existsSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { buildDiffDocument } from '../../core/diff/diffModel';
 import type { DiffDocument } from '../../core/diff/diffModel';
 import type { EcucRow } from '../../core/ecuc/renderRows';
+import { engineBinaryPath } from '../../host/engine/engineClient';
 
 /** Synthetic ARXML indentation: two spaces per level unless a fixture differs. */
 export function indent(depth: number, size = 2): string {
@@ -38,6 +40,32 @@ export function benchmarkReporter(kind: string): (record: BenchmarkRecord) => vo
 	return (record) => {
 		console.log(JSON.stringify({ ...record, _type: kind }));
 	};
+}
+
+/** The staged engine binary, or a skipped record when the build has not staged it. */
+export function requireBenchmarkEngine(
+	report: (record: BenchmarkRecord) => void,
+	sourceMiB: number
+): string | undefined {
+	const binary = engineBinaryPath(process.cwd());
+	if (existsSync(binary)) {
+		return binary;
+	}
+	report({
+		sourceMiB,
+		status: 'skipped',
+		reason: `engine not built at ${binary}; run npm run engine:build`
+	});
+	return undefined;
+}
+
+/** Prints the shared failed record for an uncaught benchmark error. */
+export function reportBenchmarkFailure(report: (record: BenchmarkRecord) => void, error: unknown): void {
+	report({
+		sourceMiB: 0,
+		status: 'failed',
+		reason: error instanceof Error ? error.message : String(error)
+	});
 }
 
 export interface RetainedDelta {

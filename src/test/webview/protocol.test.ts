@@ -23,6 +23,8 @@ suite('webview protocol', () => {
 		const messages: EditorProviderToWebview[] = [
 			{ type: 'document', document: { revision: 1, dirty: true } },
 			{ type: 'documentRows', revision: 1, seq: 0, last: true, rows: [] },
+			{ type: 'parseProgress', revision: 1, phase: 'rows', rowsDone: 2000, rowsTotal: 4000 },
+			{ type: 'parseProgress', revision: 1, phase: 'ready', rowsDone: 4000 },
 			{
 				type: 'documentPatch',
 				patch: { at: 0, remove: 0, rows: [], structural: false },
@@ -84,6 +86,8 @@ suite('webview protocol', () => {
 			},
 			{ type: 'error', message: 'refresh failed' },
 			{ type: 'matchModeState', semantic: true },
+			{ type: 'semanticSkip', count: 2, reason: 'budget' },
+			{ type: 'semanticSkip', count: 0 },
 			{ type: 'labels', labels: ['a •', 'b'] },
 			{
 				type: 'documentPatch',

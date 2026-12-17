@@ -17,15 +17,17 @@ import type {
 	EditorRowPatch,
 	MonacoSettings
 } from '../webviewProtocol';
-import type { FindMatch, FindOptions } from '../core/searchModel';
+import type { FindMatch, FindOptions, FindResult } from '../core/searchModel';
 import {
 	buildSyntheticDocument,
+	createSyntheticDocumentBuilder,
 	displayForRaw,
 	escapeNewlines,
 	searchRangeOnLine,
 	spanTextForRaw,
 	syntheticRowLine,
 	type SyntheticDocument,
+	type SyntheticDocumentBuilder,
 	type SyntheticLine,
 	type FieldSpan,
 	selectionInsideField
@@ -48,6 +50,7 @@ import { localValueError } from '../core/ecuc/valueValidation';
 import { createEditorHistory, historyRowId, type EditorHistoryEntry } from './editorHistory';
 import { createEcucEditor, defineEcucTheme, ensureMonacoEnvironment, monaco, setModelFolding } from './monaco/setup';
 import { installFindBridge, startFindController, type MonacoFindMatch } from './monaco/findBridge';
+import { FindRequestLifecycle } from './monaco/findRequestLifecycle';
 import { EditorToolbar, type DirtyBlock } from './components/toolbar/toolbar';
 import {
 	getSidebarState,
@@ -96,10 +99,6 @@ let model: monaco.editor.ITextModel | undefined;
 let editorToolbar: EditorToolbar | undefined;
 let selectedId: string | undefined;
 let subtreeIds = new Set<string>();
-interface NativeFindQuery {
-	query: string;
-	options: FindOptions;
-}
 interface NativeFindState {
 	isRevealed: boolean;
 	isReplaceRevealed: boolean;
@@ -125,11 +124,14 @@ interface ReplaceTarget {
 	end: number;
 }
 type EditorMessage<T extends EditorProviderToWebview['type']> = Extract<EditorProviderToWebview, { type: T }>;
-let nativeFindCache = new Map<string, MonacoFindMatch[]>();
-let nativeFindQueries = new Map<string, NativeFindQuery>();
-let nativeFindRequested = new Set<string>();
-let nativeFindRequests = new Map<number, string>();
-let nativeFindRequestId = 0;
+const nativeFind = new FindRequestLifecycle<MonacoFindMatch>({
+	toMatches: nativeFindMatches,
+	post: (requestId, query, options) => postToHost({ type: 'find', requestId, query, options }),
+	refresh: refreshNativeFind,
+	reportError: (message) => setDetailsStatus({ message, kind: 'warn' }),
+	reportHint: () => setDetailsStatus({ message: 'Still searching...' }),
+	currentRevision: () => hostRevision
+});
 let nativeReplaceRequestId = 0;
 let applyingModel = false;
 /** True while a host document/patch is replacing the model and the selection. */
@@ -191,6 +193,8 @@ interface PendingRows {
 }
 let pendingRows: PendingRows | undefined;
 const rowBatches = new RowBatchStore();
+/** Incremental document builder for the rows of the open stream. */
+let rowStreamBuilder: SyntheticDocumentBuilder | undefined;
 /** Row ids a merge copy wrote into this document and the user has not saved. */
 let copiedIds = new Set<string>();
 /** True once the host proves it speaks the revisioned edit protocol. */
@@ -2041,8 +2045,21 @@ function overlayEditOnLine(line: SyntheticLine, edit: QueuedEdit): void {
 
 function overlayLocalEdits(doc: SyntheticDocument): void {
 	const local = latestLocalEdits();
-	for (const line of doc.lines) {
-		overlayLocalOnLine(line, local);
+	if (local.length > 0) {
+		const touched = new Set(local.map((edit) => edit.nodeId));
+		for (let index = 0; index < doc.lines.length; index += 1) {
+			const base = doc.lines[index];
+			if (base.rowId === undefined || !touched.has(base.rowId)) {
+				continue;
+			}
+			const line: SyntheticLine = {
+				...base,
+				fieldSpans: base.fieldSpans.map((span) => ({ ...span })),
+				searchSpans: base.searchSpans.map((span) => ({ ...span }))
+			};
+			overlayLocalOnLine(line, local);
+			doc.lines[index] = line;
+		}
 	}
 	doc.text = doc.lines.map((line) => line.text).join('\n');
 }
@@ -2114,22 +2131,69 @@ function applyRows(nextRows: EcucRow[], nextHeader?: EditorDocumentHeader, nextS
 	flushAfterRows();
 }
 
-function rebuildRows(nextRows: EcucRow[], nextHeader?: EditorDocumentHeader, nextSelectedId?: string): void {
+function rebuildRows(
+	nextRows: EcucRow[],
+	nextHeader?: EditorDocumentHeader,
+	nextSelectedId?: string,
+	stream?: { builder: SyntheticDocumentBuilder; complete: boolean }
+): void {
 	const anchor = captureCursor();
 	const viewState = currentViewState();
 	rows = Array.isArray(nextRows) ? nextRows : [];
 	indexRows();
-	remapDraftsAfterRename();
-	recoverReturnedStaleDrafts();
+	if (stream === undefined || stream.complete) {
+		remapDraftsAfterRename();
+		recoverReturnedStaleDrafts();
+	}
 	if (nextHeader !== undefined) {
 		header = nextHeader;
 	}
-	documentModel = buildSyntheticDocument(rows, header);
+	documentModel = stream === undefined ? buildSyntheticDocument(rows, header) : stream.builder.append(rows, stream.complete);
 	overlayLocalEdits(documentModel);
 	replaceModelText(viewState);
-	applySelection(nextSelectedId);
+	if (stream !== undefined && !stream.complete) {
+		// The remaining rows are still streaming; keep the host selection even
+		// while its row has not arrived in the prefix yet.
+		if (nextSelectedId !== undefined) {
+			selectedId = nextSelectedId;
+		}
+	} else {
+		applySelection(nextSelectedId);
+	}
 	refreshRows();
-	resolvedRenames = new Map();
+	if (stream === undefined || stream.complete) {
+		resolvedRenames = new Map();
+	}
+	applyDecorations();
+	restoreCursor(anchor);
+	invalidateNativeFind();
+}
+
+/** Extends the installed document with the next contiguous row prefix. */
+function appendRowPrefix(nextRows: EcucRow[], complete: boolean, builder: SyntheticDocumentBuilder): void {
+	const anchor = captureCursor();
+	const viewState = currentViewState();
+	const offset = rows.length;
+	for (let index = 0; index < nextRows.length; index += 1) {
+		const row = nextRows[index];
+		rows.push(row);
+		rowById.set(row.id, row);
+		rowIndexById.set(row.id, offset + index);
+	}
+	if (complete) {
+		remapDraftsAfterRename();
+		recoverReturnedStaleDrafts();
+	}
+	documentModel = builder.append(nextRows, complete);
+	overlayLocalEdits(documentModel);
+	replaceModelText(viewState);
+	if (complete) {
+		followDeadSelection();
+	}
+	refreshRows();
+	if (complete) {
+		resolvedRenames = new Map();
+	}
 	applyDecorations();
 	restoreCursor(anchor);
 	invalidateNativeFind();
@@ -2329,10 +2393,6 @@ function repaintLine(line: number, row: EcucRow): void {
 	pushModelLine(line, nextLine.text);
 }
 
-function nativeFindKey(query: string, options: FindOptions): string {
-	return `${options.caseSensitive ? 1 : 0}|${options.wholeWord ? 1 : 0}|${options.regex ? 1 : 0}|${query}`;
-}
-
 function nativeFindOptions(isRegex: boolean, matchCase: boolean, wordSeparators: string | null): FindOptions {
 	return {
 		caseSensitive: matchCase,
@@ -2342,22 +2402,11 @@ function nativeFindOptions(isRegex: boolean, matchCase: boolean, wordSeparators:
 }
 
 function requestNativeFind(query: string, options: FindOptions): void {
-	if (query === '') {
-		return;
-	}
-	const key = nativeFindKey(query, options);
-	if (nativeFindCache.has(key) || nativeFindRequested.has(key)) {
-		return;
-	}
-	nativeFindRequested.add(key);
-	nativeFindQueries.set(key, { query, options });
-	const requestId = (nativeFindRequestId += 1);
-	nativeFindRequests.set(requestId, key);
-	postToHost({ type: 'find', requestId, query, options });
+	nativeFind.request(query, options);
 }
 
 function nativeMatchesFor(query: string, options: FindOptions): MonacoFindMatch[] {
-	return nativeFindCache.get(nativeFindKey(query, options)) ?? [];
+	return nativeFind.matches(query, options);
 }
 
 function mapNativeMatches(result: { matches: FindMatch[] }): MonacoFindMatch[] {
@@ -2445,26 +2494,15 @@ function startNativeFind(
 	startFindController(controller, state, query, options);
 }
 
-function applyNativeFindResult(requestId: number, result: { matches: FindMatch[] }, error?: string): void {
-	const query = takeNativeFindQuery(requestId);
-	if (query === undefined) {
-		return;
+function applyNativeFindResult(requestId: number, result: FindResult, error?: string): void {
+	nativeFind.applyResult(requestId, result, error);
+	// A partial answer is cached for display and normally replaced when the row
+	// stream completes. If the stream already finished, no later prefix will
+	// invalidate it, so drop the stale prefix and ask once more.
+	if (result.partial === true && pendingRows === undefined) {
+		nativeFind.invalidate();
+		refreshRevealedFind();
 	}
-	if (error !== undefined) {
-		setDetailsStatus({ message: error, kind: 'warn' });
-	}
-	nativeFindCache.set(nativeFindKey(query.query, query.options), nativeFindMatches(result, error));
-	refreshNativeFind(query.query, query.options);
-}
-
-function takeNativeFindQuery(requestId: number): NativeFindQuery | undefined {
-	const key = nativeFindRequests.get(requestId);
-	if (key === undefined) {
-		return undefined;
-	}
-	nativeFindRequests.delete(requestId);
-	nativeFindRequested.delete(key);
-	return nativeFindQueries.get(key);
 }
 
 function nativeFindMatches(result: { matches: FindMatch[] }, error: string | undefined): MonacoFindMatch[] {
@@ -2472,10 +2510,7 @@ function nativeFindMatches(result: { matches: FindMatch[] }, error: string | und
 }
 
 function invalidateNativeFind(): void {
-	nativeFindCache.clear();
-	nativeFindQueries.clear();
-	nativeFindRequested.clear();
-	nativeFindRequests.clear();
+	nativeFind.invalidate();
 	refreshRevealedFind();
 }
 
@@ -2522,7 +2557,7 @@ function nativeReplaceTarget(): ReplaceTarget | undefined {
 }
 
 function replaceTargetAtCurrentMatch(state: NativeFindState): ReplaceTarget | undefined {
-	const matches = nativeFindCache.get(nativeFindKey(state.searchString, findOptionsFromState(state))) ?? [];
+	const matches = nativeFind.matches(state.searchString, findOptionsFromState(state));
 	const match = matchAtPosition(matches, state.matchesPosition - 1);
 	return match === undefined ? undefined : nativeTargetForRange(match.range);
 }
@@ -3067,8 +3102,44 @@ function registerEditorActions(): void {
 
 function dispatchDocumentMessage(message: EditorProviderToWebview): boolean {
 	return (
-		dispatchDocumentContent(message) || dispatchDocumentRowsMessage(message) || dispatchConditionsMessage(message)
+		dispatchDocumentContent(message) ||
+		dispatchDocumentRowsMessage(message) ||
+		dispatchDetailsMessage(message) ||
+		dispatchConditionsMessage(message)
 	);
+}
+
+/** Only the selected node's cross-file details changed; rows stay untouched. */
+function dispatchDetailsMessage(message: EditorProviderToWebview): boolean {
+	if (message.type !== 'details') {
+		return false;
+	}
+	handleDetailsMessage(message);
+	return true;
+}
+
+function handleDetailsMessage(message: EditorMessage<'details'>): void {
+	const at = rowIndexById.get(message.nodeId);
+	if (at === undefined) {
+		return;
+	}
+	const current = rows[at];
+	const next: EcucRow = { ...current };
+	if (message.definition === undefined) {
+		delete next.definition;
+	} else {
+		next.definition = message.definition;
+	}
+	if (message.definitionCount === undefined) {
+		delete next.definitionCount;
+	} else {
+		next.definitionCount = message.definitionCount;
+	}
+	rows[at] = next;
+	rowById.set(next.id, next);
+	if (selectedId === next.id) {
+		updateInspector();
+	}
 }
 
 function dispatchDocumentContent(message: EditorProviderToWebview): boolean {
@@ -3086,6 +3157,10 @@ function dispatchDocumentContent(message: EditorProviderToWebview): boolean {
 function dispatchDocumentRowsMessage(message: EditorProviderToWebview): boolean {
 	if (message.type === 'documentRows') {
 		handleDocumentRowsMessage(message);
+		return true;
+	}
+	if (message.type === 'parseProgress') {
+		handleParseProgressMessage(message);
 		return true;
 	}
 	return false;
@@ -3241,6 +3316,8 @@ function handleDocumentMessage(message: EditorMessage<'document'>): void {
 		return;
 	}
 	abandonPendingRows();
+	rowStreamBuilder = undefined;
+	editorToolbar?.setProgress(undefined);
 	const expected = beginAuthoritativePush();
 	optimisticValues.clear();
 	applySettings(message.document.settings);
@@ -3260,16 +3337,46 @@ function handleDocumentRowsMessage(message: EditorMessage<'documentRows'>): void
 	if (message.revision < hostRevision || pendingRows === undefined) {
 		return;
 	}
-	const complete = rowBatches.accept(message);
-	if (complete === undefined) {
+	const accepted = rowBatches.accept(message);
+	if (accepted === undefined) {
 		return;
 	}
 	const pending = pendingRows;
+	if (accepted.rows.length > 0 || accepted.complete) {
+		if (rowStreamBuilder === undefined) {
+			rowStreamBuilder = createSyntheticDocumentBuilder(pending.header);
+			rebuildRows(accepted.rows, pending.header, pending.selectedId, {
+				builder: rowStreamBuilder,
+				complete: accepted.complete
+			});
+		} else {
+			appendRowPrefix(accepted.rows, accepted.complete, rowStreamBuilder);
+		}
+	}
+	if (!accepted.complete) {
+		return;
+	}
 	pendingRows = undefined;
-	applyRows(complete, pending.header, pending.selectedId);
+	rowStreamBuilder = undefined;
+	editorToolbar?.setProgress(undefined);
 	validateHistory(editorHistory.entries[editorHistory.cursor - 1]);
 	updateErrorState();
 	endAuthoritativePush(pending.expected);
+}
+
+function handleParseProgressMessage(message: EditorMessage<'parseProgress'>): void {
+	if (message.revision < hostRevision) {
+		return;
+	}
+	if (message.phase === 'ready') {
+		editorToolbar?.setProgress(undefined);
+		return;
+	}
+	const text =
+		message.rowsTotal === undefined
+			? `parsing ${message.rowsDone} rows`
+			: `parsing ${message.rowsDone}/${message.rowsTotal} rows`;
+	editorToolbar?.setProgress(text);
 }
 
 function handleDocumentPatchMessage(message: EditorMessage<'documentPatch'>): void {

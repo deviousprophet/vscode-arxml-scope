@@ -18,6 +18,13 @@ export interface FakeIndexService {
 	readonly idleCalls: number;
 	/** What `whenEngineIndexSynced` reports: `false` models a busy queue. */
 	synced: boolean;
+	/** What `rebuildIncomplete` reports: `true` models a multi-window build in progress. */
+	rebuildIncomplete: boolean;
+	/** Monotonic index revision used by the validation revision gate. */
+	revision: number;
+	/** Files the validation pass should process first (the demand set). */
+	demandFiles: Set<string>;
+	demandSet(): Set<string>;
 	subscribe(listener: () => void): IndexSubscription;
 	/** Emits one index notification, like the real service after a rebuild. */
 	notify(): void;
@@ -50,7 +57,8 @@ export function fakeFile(
 export function createFakeIndexService(): FakeIndexService {
 	let listener: (() => void) | undefined;
 	const pending: PendingSnapshot[] = [];
-	const state = { snapshotCalls: 0, idleCalls: 0, synced: true };
+	const state = { snapshotCalls: 0, idleCalls: 0, synced: true, rebuildIncomplete: false, revision: 0 };
+	const demandFiles = new Set<string>();
 	const takePending = (): PendingSnapshot => {
 		const next = pending.shift();
 		if (next === undefined) {
@@ -59,6 +67,10 @@ export function createFakeIndexService(): FakeIndexService {
 		return next;
 	};
 	return {
+		demandFiles,
+		demandSet() {
+			return new Set(demandFiles);
+		},
 		get snapshotCalls() {
 			return state.snapshotCalls;
 		},
@@ -70,6 +82,18 @@ export function createFakeIndexService(): FakeIndexService {
 		},
 		set synced(value: boolean) {
 			state.synced = value;
+		},
+		get rebuildIncomplete() {
+			return state.rebuildIncomplete;
+		},
+		set rebuildIncomplete(value: boolean) {
+			state.rebuildIncomplete = value;
+		},
+		get revision() {
+			return state.revision;
+		},
+		set revision(value: number) {
+			state.revision = value;
 		},
 		subscribe(next: () => void): IndexSubscription {
 			listener = next;

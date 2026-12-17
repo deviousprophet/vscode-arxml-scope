@@ -25,7 +25,7 @@ use arxml_core::index::{
     resolve_definition, DefinitionUser, ElementRefusal, ElementResolution, FileIndex, IndexElement,
     IndexReference, WorkspaceIndex,
 };
-use arxml_core::search::{plan_replace, search_diff, search_rows, ReplaceRequest, SearchOptions};
+use arxml_core::search::{plan_replace, search_diff, ReplaceRequest, SearchOptions};
 use serde_json::{json, Value};
 
 const MAX_FRAME: usize = 64 * 1024 * 1024;
@@ -46,6 +46,7 @@ struct Frame {
 enum UploadKind {
     Open { options: RowOptions, uri: String },
     Resync { doc_id: u32 },
+    Load { uri: String },
 }
 
 struct Upload {
@@ -239,6 +240,13 @@ fn main() {
                 );
             }
         }
+        // The cold plain search answered with the existing matcher above; warm
+        // its haystack after the response is flushed so the next query reuses it.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            for document in engine.documents.values_mut() {
+                document.warm_search_haystack();
+            }
+        }));
     }
 }
 
@@ -304,6 +312,9 @@ impl Engine {
             "doc.open.begin" => self.open_begin(id, &mut out, header),
             "doc.open.chunk" => self.upload_chunk(id, &mut out, header, body),
             "doc.open.end" => self.open_end(id, &mut out, header),
+            "index.load.begin" => self.load_begin(id, &mut out, header),
+            "index.load.chunk" => self.upload_chunk(id, &mut out, header, body),
+            "index.load.end" => self.load_end(id, &mut out, header),
             "doc.resync.begin" => self.resync_begin(id, &mut out, header),
             "doc.resync.chunk" => self.upload_chunk(id, &mut out, header, body),
             "doc.resync.end" => self.resync_end(id, &mut out, header),
@@ -322,7 +333,6 @@ impl Engine {
             "index.loadMany" => self.workspace_load_many(id, &mut out, header, body),
             "index.snapshot" => self.workspace_snapshot(id, &mut out),
             "index.replaceAll" => self.workspace_replace_all(id, &mut out, body),
-            "index.upsert" => self.workspace_upsert(id, &mut out, body),
             "index.remove" => self.workspace_remove(id, &mut out, header),
             "index.stats" => self.workspace_stats(id, &mut out),
             "index.fileList" => self.workspace_file_list(id, &mut out),
@@ -417,6 +427,40 @@ impl Engine {
             },
         );
         upload_id
+    }
+
+    /// Opens a chunked workspace index load; mirrors the document upload path.
+    fn load_begin(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {
+        let uri = header
+            .get("uri")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let upload_id = self.start_upload(UploadKind::Load { uri });
+        write_frame(
+            out,
+            &json!({"id": id, "ok": true, "uploadId": upload_id}),
+            &[],
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    /// Upserts the assembled workspace load text and answers its `FileIndex`.
+    fn load_end(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {
+        let upload_id = upload_id(header)?;
+        let Some(upload) = self.uploads.remove(&upload_id) else {
+            return Err("unknown upload".to_string());
+        };
+        let UploadKind::Load { uri } = upload.kind else {
+            return Err("upload is not a workspace load".to_string());
+        };
+        let text = String::from_utf8(upload.bytes).map_err(|_| "index body is not UTF-8")?;
+        self.workspace.upsert_text(&uri, &text);
+        let index = self
+            .workspace
+            .file(&uri)
+            .ok_or("workspace load did not produce a file")?;
+        write_json_chunked(out, id, &index)
     }
 
     fn open_begin(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {
@@ -718,18 +762,6 @@ impl Engine {
         let files: Vec<FileIndex> = serde_json::from_slice(body)
             .map_err(|error| format!("workspace files are not valid FileIndex JSON: {error}"))?;
         self.workspace.replace_all(files);
-        write_json(out, id, &self.workspace.stats())
-    }
-
-    fn workspace_upsert(
-        &mut self,
-        id: u64,
-        out: &mut impl Write,
-        body: &[u8],
-    ) -> Result<(), String> {
-        let file: FileIndex = serde_json::from_slice(body)
-            .map_err(|error| format!("workspace file is not valid FileIndex JSON: {error}"))?;
-        self.workspace.upsert(file);
         write_json(out, id, &self.workspace.stats())
     }
 
@@ -1172,13 +1204,16 @@ impl Engine {
 
     fn doc_search(&mut self, id: u64, out: &mut impl Write, header: &Value) -> Result<(), String> {
         let document_id = doc_id(header)?;
-        let document = self.documents.get(&document_id).ok_or("unknown document")?;
+        let document = self
+            .documents
+            .get_mut(&document_id)
+            .ok_or("unknown document")?;
         let query = header
             .get("query")
             .and_then(Value::as_str)
             .ok_or("query is required")?;
         let options = search_options(header)?;
-        let result = search_rows(document.rows(), query, &options).map_err(search_error)?;
+        let result = document.search(query, &options).map_err(search_error)?;
         let body = serde_json::to_vec(&result).map_err(|error| error.to_string())?;
         write_frame(out, &json!({"id": id, "ok": true}), &body).map_err(|error| error.to_string())
     }
@@ -1549,6 +1584,53 @@ mod tests {
             .workspace_load_many(2, &mut out, &json!({"reset": false}), &next)
             .unwrap();
         assert_eq!(engine.workspace.size(), 2);
+    }
+
+    #[test]
+    fn chunked_index_load_assembles_text_and_projects() {
+        let mut engine = engine();
+        let uri = "file:///chunked.arxml";
+        let text = include_str!("../../../examples/synthetic-ecuc.arxml");
+        let split = text.char_indices().nth(text.chars().count() / 2).unwrap().0;
+        let mut begin_out = Vec::new();
+        engine
+            .load_begin(1, &mut begin_out, &json!({"uri": uri}))
+            .unwrap();
+        let upload_id = frames(&begin_out)[0].0["uploadId"].as_u64().unwrap();
+        let mut chunk_out = Vec::new();
+        engine
+            .upload_chunk(
+                2,
+                &mut chunk_out,
+                &json!({"uploadId": upload_id, "seq": 0}),
+                &text.as_bytes()[..split],
+            )
+            .unwrap();
+        assert_eq!(
+            frames(&chunk_out)[0].0["received"].as_u64(),
+            Some(split as u64)
+        );
+        engine
+            .upload_chunk(
+                3,
+                &mut chunk_out,
+                &json!({"uploadId": upload_id, "seq": 1}),
+                &text.as_bytes()[split..],
+            )
+            .unwrap();
+        let mut end_out = Vec::new();
+        engine
+            .load_end(4, &mut end_out, &json!({"uploadId": upload_id}))
+            .unwrap();
+        let body: Vec<u8> = frames(&end_out)
+            .into_iter()
+            .flat_map(|(_, body)| body)
+            .collect();
+        let loaded: FileIndex = serde_json::from_slice(&body).unwrap();
+        assert_eq!(loaded.uri, uri);
+        assert!(!loaded.elements.is_empty());
+        let restored = engine.workspace.file(uri).unwrap();
+        assert_eq!(restored.elements.len(), loaded.elements.len());
     }
 
     #[test]

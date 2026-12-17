@@ -209,6 +209,43 @@ impl PathIndex {
         &self.entries
     }
 
+    /// Replaces every entry whose range lies in `old` with `new_entries`,
+    /// preserving first-seen duplicate semantics and document order.
+    pub fn splice_range(&mut self, old: Range, new_entries: Vec<(String, Range)>) {
+        let mut before: Vec<(String, Range)> = Vec::with_capacity(self.entries.len());
+        let mut after: Vec<(String, Range)> = Vec::new();
+        let mut seen_removed = false;
+        for (path, range) in self.entries.drain(..) {
+            let contained = range.start >= old.start && range.end <= old.end;
+            if contained {
+                seen_removed = true;
+                continue;
+            }
+            if seen_removed {
+                after.push((path, range));
+            } else {
+                before.push((path, range));
+            }
+        }
+
+        let mut exact: HashMap<String, Range> = HashMap::new();
+        for (path, range) in before.iter().chain(new_entries.iter()) {
+            if exact.contains_key(path) {
+                continue;
+            }
+            exact.insert(path.clone(), *range);
+            self.entries.push((path.clone(), *range));
+        }
+        for (path, range) in after {
+            if exact.contains_key(&path) {
+                continue;
+            }
+            exact.insert(path.clone(), range);
+            self.entries.push((path, range));
+        }
+        self.exact = exact;
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -266,6 +303,10 @@ fn shift_reference(reference: &mut ReferenceNode, pos: u32, delta: i32) {
     shift_suffixes(&mut reference.suffixes, pos, delta);
 }
 
+pub fn shift_container_tree(container: &mut ContainerNode, pos: u32, delta: i32) {
+    shift_container(container, pos, delta);
+}
+
 fn shift_container(container: &mut ContainerNode, pos: u32, delta: i32) {
     shift_range(&mut container.range, pos, delta);
     shift_opt(&mut container.definition_ref_range, pos, delta);
@@ -299,6 +340,59 @@ impl EcucDocumentModel {
             shift_range(&mut package.range, pos, delta);
         }
         self.path_index.shift(pos, delta);
+        self.spans.shift(pos, delta);
+    }
+}
+
+/// Parsed ECUC element source spans keyed by element identity (package/container
+/// path keys and node-kind identities). It rides on the document model so a
+/// localized reparse can invalidate only the ranges it replaced.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpanMap {
+    by_identity: HashMap<String, Vec<Range>>,
+}
+
+impl SpanMap {
+    pub fn record(&mut self, identity: String, range: Range) {
+        let ranges = self.by_identity.entry(identity).or_default();
+        ranges.push(range);
+        ranges.sort_by_key(|range| (range.start, range.end));
+    }
+
+    pub fn get(&self, identity: &str) -> Option<&[Range]> {
+        self.by_identity.get(identity).map(Vec::as_slice)
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_identity.values().map(Vec::len).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_identity.is_empty()
+    }
+
+    /// Drops every span inside `old`, keeping identities that still have ranges.
+    pub fn remove_range(&mut self, old: Range) {
+        self.by_identity.retain(|_, ranges| {
+            ranges.retain(|range| !(range.start >= old.start && range.end <= old.end));
+            !ranges.is_empty()
+        });
+    }
+
+    pub fn append(&mut self, other: &SpanMap) {
+        for (identity, ranges) in &other.by_identity {
+            let target = self.by_identity.entry(identity.clone()).or_default();
+            target.extend(ranges.iter().copied());
+            target.sort_by_key(|range| (range.start, range.end));
+        }
+    }
+
+    pub fn shift(&mut self, pos: u32, delta: i32) {
+        for ranges in self.by_identity.values_mut() {
+            for range in ranges {
+                shift_range(range, pos, delta);
+            }
+        }
     }
 }
 
@@ -309,6 +403,8 @@ pub struct EcucDocumentModel {
     pub packages: Vec<PackageEntry>,
     pub modules: Vec<ModuleNode>,
     pub path_index: PathIndex,
+    #[serde(skip)]
+    pub spans: SpanMap,
 }
 
 /// The `DEFINITION-REF` tail.

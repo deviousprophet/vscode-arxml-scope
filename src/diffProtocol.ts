@@ -7,7 +7,7 @@
  * mode request and a reveal intent.
  */
 import type { CopyDirtyRows } from './core/copy/copyDirty';
-import type { DiffDocument } from './core/diff/diffModel';
+import type { DiffDocument, SemanticLimitReason } from './core/diff/diffModel';
 import type { DiffPatch } from './core/diff/diffPatch';
 import type { DiffFindResult, FindOptions } from './core/searchModel';
 
@@ -27,6 +27,8 @@ export type DiffProviderToWebview =
 	| { type: 'document'; document: DiffDocument; semantic: boolean }
 	/** The mode changed but the same document is still displayed. */
 	| { type: 'matchModeState'; semantic: boolean }
+	/** Semantic pairing stopped early; the page names the reason and offers the mode toggle. */
+	| { type: 'semanticSkip'; count: number; reason?: SemanticLimitReason }
 	/** The refresh failed; keep the last good document and show the banner. */
 	| { type: 'error'; message: string; action?: DiffNoticeAction }
 	/** Merge mode is on: the page shows copy arrows and accepts copy gestures. */
@@ -82,6 +84,7 @@ export function isDiffSide(value: unknown): value is 'left' | 'right' {
 const PROVIDER_MESSAGE_TYPES: ReadonlySet<string> = new Set([
 	'document',
 	'matchModeState',
+	'semanticSkip',
 	'error',
 	'mergeMode',
 	'labels',

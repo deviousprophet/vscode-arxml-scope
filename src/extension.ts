@@ -53,7 +53,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 
 	// The engine owns the workspace index. It starts in the background so a large
 	// workspace never delays activation.
-	const indexService = new IndexService(resolvedEngine);
+	const bootLog = vscode.window.createOutputChannel('ARXML Scope Editor');
+	context.subscriptions.push(bootLog);
+	const indexService = new IndexService(resolvedEngine, {
+		log: (line) => bootLog.appendLine(line)
+	});
 	context.subscriptions.push(indexService);
 	indexService.start();
 	const validationService = new ValidationService(indexService);
@@ -82,8 +86,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<ArxmlS
 	// stays available through *Open With…*. The custom document owns the buffer, so
 	// no TextDocument is created for the file.
 	// Condition values are per-workspace state, never a file beside the ARXML.
-	const bootLog = vscode.window.createOutputChannel('ARXML Scope Editor');
-	context.subscriptions.push(bootLog);
 	const ecucProvider = new EcucCustomEditorProvider(
 		new ConditionValueStore(context.workspaceState),
 		context.extensionUri,
