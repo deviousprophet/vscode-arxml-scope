@@ -13,6 +13,7 @@ import type {
 	IndexReference
 } from '../../core/index/indexModel';
 import type { ElementResolution } from '../../core/index/workspaceView';
+import type { WorkPriority } from './engineClient';
 import type { CoreEngine } from './coreEngine';
 
 /** The workspace-index surface the engine must expose. `CoreEngine` implements it. */
@@ -68,13 +69,23 @@ function batchTexts(
 	return batches;
 }
 
+interface QueuedWork {
+	run: () => Promise<unknown>;
+	replay: boolean;
+	resolve: (value: unknown) => void;
+	reject: (error: unknown) => void;
+}
+
 export class EngineWorkspace {
 	/** URIs whose text the engine currently holds; replay reloads exactly these. */
 	private readonly indexed = new Set<string>();
 	/** Cached projections restored without text; replay upserts these instead of reading. */
 	private readonly restored = new Map<string, FileIndex>();
+	/** One queue per priority class; interactive > demand > background. */
+	private readonly queues: Record<WorkPriority, QueuedWork[]> = { interactive: [], demand: [], background: [] };
+	private readonly idleWaiters: Array<() => void> = [];
+	private active = false;
 	private stale = false;
-	private queue: Promise<unknown> = Promise.resolve();
 
 	constructor(
 		private readonly engine: WorkspaceEngine,
@@ -92,13 +103,17 @@ export class EngineWorkspace {
 		this.restored.clear();
 	}
 
-	public load(uri: string, text: string): Promise<FileIndex> {
-		return this.schedule(async () => {
-			const file = await this.engine.loadWorkspace(uri, text);
-			this.indexed.add(uri);
-			this.restored.delete(uri);
-			return file;
-		});
+	public load(uri: string, text: string, priority?: WorkPriority): Promise<FileIndex> {
+		return this.schedule(
+			async () => {
+				const file = await this.engine.loadWorkspace(uri, text, priority);
+				this.indexed.add(uri);
+				this.restored.delete(uri);
+				return file;
+			},
+			true,
+			priority
+		);
 	}
 
 	/** Parses a document for a read-only feature; it never enters the workspace. */
@@ -123,20 +138,25 @@ export class EngineWorkspace {
 	/** Replaces the whole workspace with these texts and remembers their URIs. */
 	public loadMany(
 		files: readonly { uri: string; text: string }[],
-		reset = true
+		reset = true,
+		priority?: WorkPriority
 	): Promise<FileIndex[]> {
-		return this.schedule(async () => {
-			const loaded = await this.loadBatches(files, reset);
-			if (reset) {
-				this.indexed.clear();
-				this.restored.clear();
-			}
-			for (const file of files) {
-				this.indexed.add(file.uri);
-				this.restored.delete(file.uri);
-			}
-			return loaded;
-		});
+		return this.schedule(
+			async () => {
+				const loaded = await this.loadBatches(files, reset, priority);
+				if (reset) {
+					this.indexed.clear();
+					this.restored.clear();
+				}
+				for (const file of files) {
+					this.indexed.add(file.uri);
+					this.restored.delete(file.uri);
+				}
+				return loaded;
+			},
+			true,
+			priority
+		);
 	}
 
 	public snapshot(): Promise<FileIndex[]> {
@@ -183,24 +203,28 @@ export class EngineWorkspace {
 
 	/** Resolves after every queued operation has run. */
 	public whenIdle(): Promise<void> {
-		return this.queue.then(() => undefined);
+		if (!this.active && this.queues.interactive.length + this.queues.demand.length + this.queues.background.length === 0) {
+			return Promise.resolve();
+		}
+		return new Promise<void>((resolve) => this.idleWaiters.push(resolve));
 	}
 
 	/** Loads every batch; the workspace is replaced on the first one when `reset`. */
 	private async loadBatches(
 		files: readonly { uri: string; text: string }[],
-		reset: boolean
+		reset: boolean,
+		priority?: WorkPriority
 	): Promise<FileIndex[]> {
 		const batches = batchTexts(files);
 		if (batches.length === 0) {
 			if (reset) {
-				await this.engine.loadWorkspaceMany([], true);
+				await this.engine.loadWorkspaceMany([], true, priority);
 			}
 			return [];
 		}
 		const loaded: FileIndex[] = [];
 		for (const [index, batch] of batches.entries()) {
-			loaded.push(...(await this.engine.loadWorkspaceMany(batch, reset && index === 0)));
+			loaded.push(...(await this.engine.loadWorkspaceMany(batch, reset && index === 0, priority)));
 		}
 		return loaded;
 	}
@@ -233,27 +257,65 @@ export class EngineWorkspace {
 		return true;
 	}
 
-	private schedule<T>(run: () => Promise<T>, replay = true): Promise<T> {
-		const next = this.queue.then(async () => {
-			let replayed = false;
-			let result: T;
-			try {
-				replayed = await this.replayIfStale(replay);
-				result = await run();
-			} catch (error) {
-				// A failed replay keeps the stale flag set; retry once so the answer is
-				// never silently read from a workspace the host did not rebuild.
-				if (!replayed && (await this.replayIfStale(true))) {
-					result = await run();
-				} else {
-					throw error;
-				}
-			}
-			return result;
+	private schedule<T>(
+		run: () => Promise<T>,
+		replay = true,
+		priority: WorkPriority = 'background'
+	): Promise<T> {
+		return new Promise<T>((resolve, reject) => {
+			this.queues[priority].push({
+				run: run as () => Promise<unknown>,
+				replay,
+				resolve: resolve as (value: unknown) => void,
+				reject
+			});
+			this.pump();
 		});
-		// A failed operation must not poison the queue; the state listener marks
-		// the process stale and the next request replays in order.
-		this.queue = next.catch(() => undefined);
-		return next;
+	}
+
+	private pump(): void {
+		if (this.active) {
+			return;
+		}
+		const next =
+			this.queues.interactive.shift() ??
+			this.queues.demand.shift() ??
+			this.queues.background.shift();
+		if (next === undefined) {
+			for (const wake of this.idleWaiters.splice(0)) {
+				wake();
+			}
+			return;
+		}
+		this.active = true;
+		void this.run(next).then(
+			(value) => {
+				this.active = false;
+				next.resolve(value);
+				this.pump();
+			},
+			(error: unknown) => {
+				// A failed operation must not poison the queue; the state listener marks
+				// the process stale and the next request replays in order.
+				this.active = false;
+				next.reject(error);
+				this.pump();
+			}
+		);
+	}
+
+	private async run(next: QueuedWork): Promise<unknown> {
+		let replayed = false;
+		try {
+			replayed = await this.replayIfStale(next.replay);
+			return await next.run();
+		} catch (error) {
+			// A failed replay keeps the stale flag set; retry once so the answer is
+			// never silently read from a workspace the host did not rebuild.
+			if (!replayed && (await this.replayIfStale(true))) {
+				return await next.run();
+			}
+			throw error;
+		}
 	}
 }

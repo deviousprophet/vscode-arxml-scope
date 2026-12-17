@@ -287,4 +287,34 @@ suite('validation lifecycle', () => {
 			service.dispose();
 		}
 	});
+
+	test('VALID-15 demand file diagnostics are published before background files', async () => {
+		const fake = createFakeIndexService();
+		const service = serviceFor(fake);
+		try {
+			const demandUri = 'file:///demand.arxml';
+			fake.demandFiles.add(demandUri);
+			const demand = { uri: demandUri, elements: duplicateModules(demandUri, '/Pack/Demand/Module') };
+			const background = ['file:///bg1.arxml', 'file:///bg2.arxml'].map((uri, index) => ({
+				uri,
+				elements: duplicateModules(uri, `/Pack/Background${index}/Module`)
+			}));
+			fake.notify();
+			await waitFor('the snapshot', () => fake.snapshotCalls === 1);
+			// Discovery order puts the demand file last; the pass still processes and
+			// publishes it first.
+			fake.resolveNext([
+				...background.map((workspace) => fakeFile(workspace.uri, workspace.elements)),
+				fakeFile(demand.uri, demand.elements)
+			]);
+			await waitFor('the published outcome', () => !service.isRunning);
+			assert.ok(service.diagnosticsFor(demandUri).length > 0, 'the demand file has diagnostics');
+			const order = service.lastPublishedFiles();
+			assert.strictEqual(order.length, 3);
+			assert.strictEqual(order[0], demandUri, `demand file published first: ${order.join(',')}`);
+			assert.deepStrictEqual(order.slice(1), ['file:///bg1.arxml', 'file:///bg2.arxml']);
+		} finally {
+			service.dispose();
+		}
+	});
 });
