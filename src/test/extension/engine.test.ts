@@ -321,6 +321,8 @@ interface RowPatch {
 	remove: number;
 	rows: RowLike[];
 	structural: boolean;
+	reparse?: 'full' | 'local';
+	reparseReason?: string;
 }
 
 const ROW_OPTIONS = { sort: 'all' as const, sortExcept: [...SORT_EXCEPTIONS] };
@@ -686,6 +688,45 @@ suite('plan coverage: ENG', () => {
 				Number(reopened.header.textLength),
 				'the spliced bytes are the length a full open reports'
 			);
+		});
+	});
+
+	test('ENG-07 a localized structural edit answers a row patch equal to a full parse', async () => {
+		await withEngine(async (client) => {
+			const text = fs.readFileSync(fixture('editing/numeric.arxml'), 'utf8');
+			const docId = await openText(client, text, '/localized-structure.arxml');
+			const rows = await readRows(client, docId);
+			const at = text.indexOf('</PARAMETER-VALUES>');
+			assert.ok(at > 0, 'the fixture has parameter values to extend');
+			const inserted =
+				'<ECUC-NUMERICAL-PARAM-VALUE><DEFINITION-REF DEST="ECUC-INTEGER-PARAM-DEF">/PkgE/EditDefs/EditMod/EditCont/Extra</DEFINITION-REF><VALUE>3</VALUE></ECUC-NUMERICAL-PARAM-VALUE>';
+			const updatedText = text.slice(0, at) + inserted + text.slice(at);
+			const updated = await client.request('doc.update', {
+				docId,
+				edits: [{ start: at, end: at, text: inserted }]
+			});
+			const patch = JSON.parse(updated.body.toString('utf8')) as RowPatch;
+			assert.strictEqual(patch.reparse, 'local', 'the structural edit localized');
+			assert.strictEqual(patch.reparseReason, undefined, 'no full-reparse reason is reported');
+			assert.strictEqual(patch.structural, true, 'rows shifted for the new parameter');
+			const patched = [
+				...rows.slice(0, patch.at),
+				...patch.rows,
+				...rows.slice(patch.at + patch.remove)
+			];
+			const fullDocId = await openText(client, updatedText, '/localized-structure-full.arxml');
+			assert.deepStrictEqual(
+				patched,
+				await readRows(client, fullDocId),
+				'the localized patch equals a fresh full parse'
+			);
+			const refused = await client.request('doc.update', {
+				docId,
+				edits: [{ start: 0, end: 0, text: ' ' }]
+			});
+			const fallback = JSON.parse(refused.body.toString('utf8')) as RowPatch;
+			assert.strictEqual(fallback.reparse, 'full', 'an out-of-node edit falls back');
+			assert.strictEqual(fallback.reparseReason, 'outside-node', 'the fallback names its reason');
 		});
 	});
 
