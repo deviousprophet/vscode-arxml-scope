@@ -117,3 +117,10 @@ Each reverts alone with no persisted state.
 - Full host/webview `npm test` not run in this worktree by instruction; orchestrator must run it. The new extension and webview tests only compiled/typechecked here.
 - On the 102 MiB fixture, engine cold and after-edit timings are slower than the pre-change matcher path (43–58/46–48 ms vs 25–29/24–26 ms) because the mandated lazy haystack build copies/lowercases the searched fields; same-document repeat engine query is faster (15–16 vs 26–28 ms) and host repeat costs zero engine ops. If gates require no cold/after-edit regression, revisit build timing/trigger.
 - New engine haystack retains a lowercased copy of searched fields while open; dropped on changes/rescan/options.
+
+### Final integration measurement (orchestrator)
+
+- The earlier 43–58 ms cold/46–48 ms after-edit numbers were from the lazy build-on-first-query version and are superseded.
+- Final implementation: the cold plain query answers with the existing matcher and the engine warms the haystack only after the response is flushed. Measured on the same 107,014,362-byte fixture after the final merge: cold 27.8 ms, after-edit 26.6 ms, versus the recorded matcher-path baseline 25.8 ms / 25.0 ms (within run noise).
+- Identical repeat queries are answered by the host revision cache with zero engine calls (asserted by extension tests). Direct engine repeat still includes the post-response warm wait; it is not the host-path latency.
+- Full integration suite passed with 996 tests; the haystack is still dropped on edits, option changes and rescans, and the added route is covered by the Rust parity/fallback tests.

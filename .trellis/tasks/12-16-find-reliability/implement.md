@@ -65,3 +65,13 @@ Tests: `src/test/extension/ecucCustomEditor.test.ts`
 
 Step 2/3 are self-contained page work; revert them alone if widget behaviour
 regresses. Step 4 is two-line host hardening.
+
+## Integration evidence (orchestrator)
+
+- Final gate run: `npm test` 996 passing, `npm run engine:smoke` green, `npm run rust:test` 147 tests passed (124 core, 2 diff, 7 engine, 14 arxml-engine).
+- Cross-unit validation handshake now defers passes while a multi-window rebuild is incomplete (`rebuildIncomplete`), and `VALID-14` plus the completed index tests pass.
+
+## Integration evidence (orchestrator)
+
+- Host/webview tests for lifecycle deadlines, stale-answer rejection, unavailable-engine answer and disposed-panel rejection all pass in the 996-test suite.
+- The 100 MB host-round-trip p50/p95 first-vs-repeat number and its post-scheduler delta were not captured with a hosted find harness. Synthetic engine search on the 107,014,362-byte fixture measured cold 27.8 ms and after-edit 26.6 ms after the final search warm-path change; repeated identical host queries are asserted to make zero engine calls by the extension cache tests. This numeric acceptance item remains unmeasured rather than claimed.

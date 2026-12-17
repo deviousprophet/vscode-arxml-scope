@@ -110,8 +110,8 @@ register('LARGE-DOCUMENT-PROOF (opt-in)', function () {
 		const uri = vscode.Uri.file(file);
 		assert.ok(Buffer.byteLength(text) > MiB * 50, 'the fixture is above the old text-document ceiling');
 
-		const config = vscode.workspace.getConfiguration('arxmlScope.ecuc');
-		const savedLimit = config.get<number>('largeFileLimitMB');
+		const config = vscode.workspace.getConfiguration('arxmlScope.ecuc.editor');
+		const savedLimit = config.get<number>('largeFileMB');
 		const workspace = vscode.workspace as unknown as {
 			openTextDocument: typeof vscode.workspace.openTextDocument;
 		};
@@ -127,7 +127,7 @@ register('LARGE-DOCUMENT-PROOF (opt-in)', function () {
 		const stub = stubPanel();
 		let document: EcucDocument | undefined;
 		try {
-			await config.update('largeFileLimitMB', 1000, vscode.ConfigurationTarget.Workspace);
+			await config.update('largeFileMB', 1000, vscode.ConfigurationTarget.Workspace);
 			document = await provider.openCustomDocument(uri, { backupId: undefined, untitledDocumentData: undefined }, token);
 			provider.resolveCustomEditor(document, stub.panel, token);
 			await stub.send({ type: 'ready' });
@@ -161,7 +161,7 @@ register('LARGE-DOCUMENT-PROOF (opt-in)', function () {
 			assert.strictEqual(document.text, fs.readFileSync(uri.fsPath, 'utf8'));
 		} finally {
 			workspace.openTextDocument = openTextDocument;
-			await config.update('largeFileLimitMB', savedLimit, vscode.ConfigurationTarget.Workspace);
+			await config.update('largeFileMB', savedLimit, vscode.ConfigurationTarget.Workspace);
 			stub.dispose();
 			document?.dispose();
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

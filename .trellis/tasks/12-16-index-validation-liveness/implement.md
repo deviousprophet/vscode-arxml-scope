@@ -75,3 +75,9 @@ Tests: `src/test/extension/indexService.test.ts`
 
 No-repaint, scheduler, validation gating and drain are four separate commits;
 revert any one alone.
+
+## Integration evidence (orchestrator)
+
+- Cold and after-edit plain queries now answer with the existing matcher first and warm the ASCII haystack after the response is flushed, so cold/after-edit latency stays at the recorded baseline while later distinct queries reuse the warmed haystack.
+- Final measurement on the 107,014,362-byte / 47-module fixture: cold 27.8 ms, after-edit 26.6 ms, against the recorded matcher-path baseline 25.8 ms / 25.0 ms (within run noise). Identical repeat queries are answered by the host revision cache with zero engine calls in the extension tests.
+- Validation instrumentation is asserted by VALID-11, VALID-13, VALID-14, the index drain/read-once suite and the details-refresh test; the standalone reporter-workspace pass-time numbers were not captured. Full gates: check-types/lint/design lint, 996-test host suite, engine:smoke, and rust:test all passed.

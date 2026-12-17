@@ -85,3 +85,8 @@ Tests: `src/test/extension/bootWatchdogPhases.test.ts`
 
 Steps 2-4 alone fix "looks hung" with no model change. Step 5 is the visible
 prefix install and is a separate commit.
+
+## Integration evidence (orchestrator)
+
+- Opt-in 100 MB proof passed after fixing its stale config key to the registered `arxmlScope.ecuc.editor.largeFileMB`: `ARXML_LARGE_DOC_PROOF=1 ARXML_LARGE_DOC_PROOF_MIB=100 npx vscode-test --grep "LARGE-DOCUMENT-PROOF" --timeout 900000` -> 2 passing (46 s).
+- Engine-boundary measurement on the 107,014,362-byte / 47-module fixture: 289,379 rows in 73 streamed chunks; first chunk at 2,728 ms and complete at 4,328 ms (ratio 0.63 at the engine boundary). Page paint time-to-first-row vs time-to-complete was not separately instrumented under the headless host, so the <=50% page-paint gate remains unproven; row batches, progress, watchdog restart and revision guards are covered by the passing unit/host tests.
