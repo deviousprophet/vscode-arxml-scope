@@ -1,4 +1,0 @@
-{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Find/replace contract, generation guards and additive protocol"}
-{"file": ".trellis/spec/frontend/components/component-search-bar.md", "reason": "Search UI expectations"}
-{"file": ".trellis/spec/frontend/state-management.md", "reason": "Ownership of document revision and cache state"}
-{"file": ".trellis/spec/frontend/testing.md", "reason": "Rust and webview test conventions"}

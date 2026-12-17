@@ -1,2 +1,0 @@
-{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Verify find answer contract and revision semantics"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Search freshness child gates: rust search fixtures, copy parity"}
