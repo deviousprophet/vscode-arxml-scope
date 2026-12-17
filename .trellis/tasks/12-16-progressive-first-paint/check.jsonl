@@ -1,2 +1,0 @@
-{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Verify boot/watchdog and additive protocol rules"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Progressive child gates: rowBatches/synthetic equality tests"}
