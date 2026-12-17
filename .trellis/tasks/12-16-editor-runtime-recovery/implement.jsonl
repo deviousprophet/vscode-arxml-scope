@@ -1,5 +1,0 @@
-{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Runtime supervision, stable document handles and find/replace contracts for the whole tree"}
-{"file": ".trellis/spec/frontend/editor-lifecycle-diff-text.md", "reason": "Diff panel and text-provider contracts when reviewing the integration scenario"}
-{"file": ".trellis/spec/frontend/state-management.md", "reason": "Ownership of session, revision and index state across layers"}
-{"file": ".trellis/spec/frontend/testing.md", "reason": "Harness and test placement conventions for integration E2E"}
-{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Cross-layer change discipline for host, engine and page"}

@@ -1,3 +1,0 @@
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Parent gate list: check-types, lint, test, engine:smoke, rust:test"}
-{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Verify integration scenario against documented editor/supervision contracts"}
-{"file": ".trellis/spec/frontend/editor-lifecycle-diff-text.md", "reason": "Verify diff panel and text-provider paths still follow their contracts"}
