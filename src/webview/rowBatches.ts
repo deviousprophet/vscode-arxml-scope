@@ -23,7 +23,7 @@ interface Sequence {
 }
 
 /** Newly drained contiguous prefix rows and whether that prefix reaches `last`. */
-export interface RowBatchAcceptance {
+interface RowBatchAcceptance {
 	rows: EcucRow[];
 	complete: boolean;
 }

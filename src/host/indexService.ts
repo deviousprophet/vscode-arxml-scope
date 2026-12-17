@@ -48,7 +48,7 @@ const CACHE_VERSION = 1;
 const RESTORE_BATCH_FILES = 32;
 
 /** Cheap file identity; `hash` is reserved for explicit verification sets. */
-export interface FileStamp {
+interface FileStamp {
 	mtimeMs: number;
 	size: number;
 	hash?: string;
@@ -84,7 +84,7 @@ export interface IndexServiceOptions {
 }
 
 /** Build progress payload with the demand class visible to status/reporting. */
-export interface IndexProgress {
+interface IndexProgress {
 	priority: 'demand' | 'background';
 	demandPending: number;
 	demandFiles: number;
@@ -354,11 +354,6 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	/** Monotonic engine-mirror revision; providers use it only as a cache key. */
 	get revision(): number {
 		return this.revisionValue;
-	}
-
-	/** Revision of the derived demand set; increments whenever its priority order changes. */
-	get demandRevision(): number {
-		return this.demandRevisionValue;
 	}
 
 	/** The current demand set: opened/saved file, its directory siblings, then related targets. */
@@ -1451,6 +1446,22 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 	}
 
 	/** Atomically writes one JSONL record per file (temp + rename, streamed). */
+	/** Serialized JSONL lines for every cached file that is not an open buffer. */
+	private *cacheLines(): IterableIterator<string> {
+		for (const [uri, entry] of this.indexedFiles) {
+			if (entry.stamp.mtimeMs === OPEN_BUFFER_STAMP.mtimeMs && entry.stamp.size === OPEN_BUFFER_STAMP.size) {
+				continue;
+			}
+			const record: CachedRecord = {
+				version: CACHE_VERSION,
+				uri,
+				stamp: entry.stamp,
+				file: entry.file
+			};
+			yield `${JSON.stringify(record)}\n`;
+		}
+	}
+
 	private async writeCache(): Promise<void> {
 		const target = this.cachePath();
 		if (target === undefined) {
@@ -1460,17 +1471,8 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 		const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
 		const handle = await fs.open(temp, 'w');
 		try {
-			for (const [uri, entry] of this.indexedFiles) {
-				if (entry.stamp.mtimeMs === OPEN_BUFFER_STAMP.mtimeMs && entry.stamp.size === OPEN_BUFFER_STAMP.size) {
-					continue;
-				}
-				const record: CachedRecord = {
-					version: CACHE_VERSION,
-					uri,
-					stamp: entry.stamp,
-					file: entry.file
-				};
-				await handle.write(`${JSON.stringify(record)}\n`);
+			for (const line of this.cacheLines()) {
+				await handle.write(line);
 			}
 			await handle.close();
 			await fs.rename(temp, target);
@@ -1492,20 +1494,8 @@ export class IndexService implements vscode.Disposable, DefinitionSource {
 			mkdirSync(path.dirname(target), { recursive: true });
 			const fd = openSync(temp, 'w');
 			try {
-				for (const [uri, entry] of this.indexedFiles) {
-					if (
-						entry.stamp.mtimeMs === OPEN_BUFFER_STAMP.mtimeMs &&
-						entry.stamp.size === OPEN_BUFFER_STAMP.size
-					) {
-						continue;
-					}
-					const record: CachedRecord = {
-						version: CACHE_VERSION,
-						uri,
-						stamp: entry.stamp,
-						file: entry.file
-					};
-					writeSync(fd, `${JSON.stringify(record)}\n`);
+				for (const line of this.cacheLines()) {
+					writeSync(fd, line);
 				}
 			} finally {
 				closeSync(fd);

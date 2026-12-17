@@ -10,12 +10,12 @@ import type { FindMatch, FindOptions, FindResult } from '../../core/searchModel'
 export const FIND_TIMEOUT_MS = 35_000;
 export const FIND_HINT_MS = 2_000;
 
-export interface NativeFindQuery {
+interface NativeFindQuery {
 	query: string;
 	options: FindOptions;
 }
 
-export interface FindRequestLifecycleHandlers<TMatches> {
+interface FindRequestLifecycleHandlers<TMatches> {
 	/** Convert a host result to page matches; an error has no matches. */
 	toMatches(result: FindResult, error: string | undefined): TMatches[];
 	/** Post one `find` request to the host. */
@@ -30,7 +30,7 @@ export interface FindRequestLifecycleHandlers<TMatches> {
 	currentRevision(): number;
 }
 
-export function nativeFindKey(query: string, options: FindOptions): string {
+function nativeFindKey(query: string, options: FindOptions): string {
 	return `${options.caseSensitive ? 1 : 0}|${options.wholeWord ? 1 : 0}|${options.regex ? 1 : 0}|${query}`;
 }
 

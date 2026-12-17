@@ -253,7 +253,7 @@ export function flattenRows(rows: readonly TreeRow[], options: FlattenOptions = 
 }
 
 /** Incremental display-list flattening for rows that arrive in prefixes. */
-export interface FlattenStream {
+interface FlattenStream {
 	/** Consume new rows; pass `complete` on the final prefix to close open braces. */
 	append(rows: readonly TreeRow[], complete?: boolean): FlatRow[];
 }

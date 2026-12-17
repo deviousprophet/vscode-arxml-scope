@@ -28,7 +28,7 @@ import type {
 } from '../../core/index/indexModel';
 import type { ElementResolution } from '../../core/index/workspaceView';
 import type { Range } from '../../core/ecuc/model';
-import { EXPECTED_PROTOCOL, EngineError, type EngineClient, type WorkPriority } from './engineClient';
+import { EXPECTED_PROTOCOL, EngineError, type EngineClient, type EngineChunk, type WorkPriority } from './engineClient';
 import type { EngineHealth, EngineStateListener } from './engineHealth';
 
 export { EXPECTED_PROTOCOL };
@@ -344,14 +344,18 @@ function documentId(chunk: { header: Record<string, unknown> }): number {
 	return docId;
 }
 
-/** Uploads one large document in raw byte chunks and returns its process document id. */
-async function openChunked(
+/** Uploads one chunked payload; aborts the upload on any failure. */
+async function uploadChunked(
 	client: EngineClient,
-	uri: string,
-	options: EngineRowOptions,
-	bytes: Buffer
-): Promise<number> {
-	const begin = await client.request('doc.open.begin', { uri, options });
+	beginOp: string,
+	beginHeader: Record<string, unknown>,
+	chunkOp: string,
+	endOp: string,
+	bytes: Buffer,
+	timeoutMs: number | undefined,
+	priority: WorkPriority | undefined
+): Promise<EngineChunk> {
+	const begin = await client.request(beginOp, beginHeader, undefined, timeoutMs, priority);
 	const uploadId = begin.header.uploadId;
 	if (typeof uploadId !== 'number') {
 		throw new Error('engine did not return an upload id');
@@ -359,17 +363,38 @@ async function openChunked(
 	try {
 		for (let seq = 0, at = 0; at < bytes.length; seq++, at += UPLOAD_CHUNK) {
 			await client.request(
-				'doc.open.chunk',
+				chunkOp,
 				{ uploadId, seq },
-				bytes.subarray(at, Math.min(at + UPLOAD_CHUNK, bytes.length))
+				bytes.subarray(at, Math.min(at + UPLOAD_CHUNK, bytes.length)),
+				timeoutMs,
+				priority
 			);
 		}
-		const opened = await client.request('doc.open.end', { uploadId }, undefined, 120_000);
-		return documentId(opened);
+		return await client.request(endOp, { uploadId }, undefined, 120_000, priority);
 	} catch (error) {
 		void client.request('upload.abort', { uploadId }, undefined, 2_000).catch(() => undefined);
 		throw error;
 	}
+}
+
+/** Uploads one large document in raw byte chunks and returns its process document id. */
+async function openChunked(
+	client: EngineClient,
+	uri: string,
+	options: EngineRowOptions,
+	bytes: Buffer
+): Promise<number> {
+	const opened = await uploadChunked(
+		client,
+		'doc.open.begin',
+		{ uri, options },
+		'doc.open.chunk',
+		'doc.open.end',
+		bytes,
+		undefined,
+		undefined
+	);
+	return documentId(opened);
 }
 
 /** Uploads one large workspace file in raw chunks and returns its projection. */
@@ -379,27 +404,17 @@ async function loadWorkspaceChunked(
 	bytes: Buffer,
 	priority?: WorkPriority
 ): Promise<FileIndex> {
-	const begin = await client.request('index.load.begin', { uri }, undefined, 30_000, priority);
-	const uploadId = begin.header.uploadId;
-	if (typeof uploadId !== 'number') {
-		throw new Error('engine did not return an upload id');
-	}
-	try {
-		for (let seq = 0, at = 0; at < bytes.length; seq++, at += UPLOAD_CHUNK) {
-			await client.request(
-				'index.load.chunk',
-				{ uploadId, seq },
-				bytes.subarray(at, Math.min(at + UPLOAD_CHUNK, bytes.length)),
-				30_000,
-				priority
-			);
-		}
-		const loaded = await client.request('index.load.end', { uploadId }, undefined, 120_000, priority);
-		return parseJson<FileIndex>(loaded);
-	} catch (error) {
-		void client.request('upload.abort', { uploadId }, undefined, 2_000).catch(() => undefined);
-		throw error;
-	}
+	const loaded = await uploadChunked(
+		client,
+		'index.load.begin',
+		{ uri },
+		'index.load.chunk',
+		'index.load.end',
+		bytes,
+		30_000,
+		priority
+	);
+	return parseJson<FileIndex>(loaded);
 }
 
 function hasSides(envelope: Record<string, unknown>): boolean {

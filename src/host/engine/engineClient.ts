@@ -84,7 +84,7 @@ export type WorkPriority = 'interactive' | 'demand' | 'background';
 type Lane = WorkPriority;
 
 /** How long a background frame waits after the last interactive request. */
-export const IDLE_MS = 750;
+const IDLE_MS = 750;
 
 interface QueuedRequest {
 	id: number;

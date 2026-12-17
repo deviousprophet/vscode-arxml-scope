@@ -55,7 +55,7 @@ import { copyDirty } from './copyDirty';
 export const VIEW_TYPE = 'vscode-arxml-scope.ecucEditor';
 
 /** The cross-file details for one selected node, as posted in a `details` message. */
-export interface DefinitionDetails {
+interface DefinitionDetails {
 	definition?: DefinitionInfo;
 	definitionCount?: number;
 }

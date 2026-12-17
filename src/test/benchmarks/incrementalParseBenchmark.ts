@@ -5,12 +5,16 @@
  *
  * Test-only. Nothing here runs at import time in the extension.
  */
-import { existsSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 
 import { SORT_EXCEPTIONS } from '../../core/ecuc/order';
-import { engineBinaryPath, EngineClient } from '../../host/engine/engineClient';
-import { benchmarkReporter, retainedBytes } from './benchmarkUtils';
+import { EngineClient } from '../../host/engine/engineClient';
+import {
+	benchmarkReporter,
+	reportBenchmarkFailure,
+	requireBenchmarkEngine,
+	retainedBytes
+} from './benchmarkUtils';
 import { buildEcucArxml } from './ecucLargeFixture';
 
 const MODULE_COUNT = 46;
@@ -31,13 +35,8 @@ async function main(): Promise<void> {
 	const chunkText = buildEcucArxml('left', { moduleCount: MODULE_COUNT });
 	const bytes = Buffer.from(chunkText, 'utf8');
 	const sourceMiB = Math.round(bytes.length / 1048576);
-	const binary = engineBinaryPath(process.cwd());
-	if (!existsSync(binary)) {
-		report({
-			sourceMiB,
-			status: 'skipped',
-			reason: `engine not built at ${binary}; run npm run engine:build`
-		});
+	const binary = requireBenchmarkEngine(report, sourceMiB);
+	if (binary === undefined) {
 		return;
 	}
 	const client = await EngineClient.start({ binary });
@@ -165,10 +164,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-	report({
-		sourceMiB: 0,
-		status: 'failed',
-		reason: error instanceof Error ? error.message : String(error)
-	});
+	reportBenchmarkFailure(report, error);
 	process.exit(1);
 });
