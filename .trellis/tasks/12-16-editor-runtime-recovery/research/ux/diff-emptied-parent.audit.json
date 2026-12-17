@@ -1,0 +1,206 @@
+{
+  "state": "diff-emptied-parent",
+  "page": "diff",
+  "ready": true,
+  "viewport": {
+    "width": 1384,
+    "height": 805
+  },
+  "toolbar": {
+    "controls": 11,
+    "display": "flex",
+    "groups": {
+      "left": {
+        "rect": {
+          "x": 8,
+          "y": 6,
+          "right": 596,
+          "bottom": 54,
+          "width": 588,
+          "height": 48
+        },
+        "clientWidth": 588,
+        "scrollWidth": 588
+      },
+      "right": {
+        "rect": {
+          "x": 1206,
+          "y": 22,
+          "right": 1376,
+          "bottom": 38,
+          "width": 170,
+          "height": 17
+        },
+        "clientWidth": 170,
+        "scrollWidth": 170
+      }
+    },
+    "overlaps": [],
+    "outside": [],
+    "clipped": [],
+    "mergePressed": true
+  },
+  "gutter": {
+    "cells": 0,
+    "rails": 0,
+    "digitsClear": true
+  },
+  "gutterProbe": {
+    "present": true,
+    "width": 35,
+    "items": 2,
+    "itemActions": [
+      [
+        "Copy Block to Left",
+        "Copy Block to Right"
+      ],
+      [
+        "Copy Block to Left",
+        "Copy Block to Right"
+      ]
+    ],
+    "buttons": [
+      "Copy Block to Left",
+      "Copy Block to Right",
+      "Copy Block to Left",
+      "Copy Block to Right"
+    ],
+    "sash": true,
+    "mergeActive": true,
+    "itemDisplay": "block",
+    "itemVisible": true,
+    "currentShowAlways": true,
+    "currentActions": [
+      "Copy Block to Left",
+      "Copy Block to Right"
+    ],
+    "clicked": "Copy Block to Left",
+    "copy": {
+      "side": "right",
+      "key": "container:P/M1/ParentA#0"
+    },
+    "overflowLabels": null,
+    "overflowDebug": [],
+    "availability": [
+      {
+        "hasItem": true,
+        "hasService": true,
+        "mapping": {
+          "original": {
+            "startLineNumber": 4,
+            "endLineNumberExclusive": 4
+          },
+          "modified": {
+            "startLineNumber": 4,
+            "endLineNumberExclusive": 9
+          },
+          "innerChanges": [
+            {
+              "originalRange": {
+                "startLineNumber": 3,
+                "startColumn": 9007199254740991,
+                "endLineNumber": 3,
+                "endColumn": 9007199254740991
+              },
+              "modifiedRange": {
+                "startLineNumber": 3,
+                "startColumn": 9007199254740991,
+                "endLineNumber": 8,
+                "endColumn": 9007199254740991
+              }
+            }
+          ]
+        },
+        "values": {
+          "left": true,
+          "right": true
+        },
+        "buttons": 2
+      },
+      {
+        "hasItem": true,
+        "hasService": true,
+        "mapping": {
+          "original": {
+            "startLineNumber": 9,
+            "endLineNumberExclusive": 14
+          },
+          "modified": {
+            "startLineNumber": 14,
+            "endLineNumberExclusive": 14
+          },
+          "innerChanges": [
+            {
+              "originalRange": {
+                "startLineNumber": 8,
+                "startColumn": 9007199254740991,
+                "endLineNumber": 13,
+                "endColumn": 9007199254740991
+              },
+              "modifiedRange": {
+                "startLineNumber": 13,
+                "startColumn": 9007199254740991,
+                "endLineNumber": 13,
+                "endColumn": 9007199254740991
+              }
+            }
+          ]
+        },
+        "values": {
+          "left": true,
+          "right": true
+        },
+        "buttons": 2
+      }
+    ]
+  },
+  "gutterAlignment": {
+    "mergeActive": true,
+    "items": 2,
+    "visible": 2,
+    "checked": 2,
+    "maxCenterOffset": 37.5
+  },
+  "folding": {
+    "originalBefore": 16,
+    "originalCollapsed": 1,
+    "originalExpanded": 16,
+    "modifiedBefore": 16,
+    "modifiedCollapsed": 1,
+    "modifiedExpanded": 16,
+    "chevrons": 8
+  },
+  "content": {
+    "pageOverflow": false,
+    "scrollWidth": 1384,
+    "clientWidth": 1384
+  },
+  "selected": null,
+  "swap": {
+    "before": {
+      "location": {
+        "ancestorOrigins": {},
+        "href": "http://127.0.0.1:54758/?state=diff-emptied-parent",
+        "origin": "http://127.0.0.1:54758",
+        "protocol": "http:",
+        "host": "127.0.0.1:54758",
+        "hostname": "127.0.0.1",
+        "port": "54758",
+        "pathname": "/",
+        "search": "?state=diff-emptied-parent",
+        "hash": ""
+      }
+    },
+    "after": {
+      "leftTitle": "left.arxml",
+      "rightTitle": "right.arxml",
+      "leftValue": "module P.M1 \"M1\"\n{\n    ParentA \"ParentA\"\n    {\n        Moved \"Moved\"\n        {\n            Value = 7\n        }\n\n    }\n\n    ParentB \"ParentB\"\n    {\n    }\n}\n",
+      "rightValue": "module P.M1 \"M1\"\n{\n    ParentA \"ParentA\"\n    {\n\n    }\n\n    ParentB \"ParentB\"\n    {\n        Moved \"Moved\"\n        {\n            Value = 7\n        }\n    }\n}\n"
+    }
+  },
+  "violations": [
+    "the Merge state is true, expected false",
+    "gutter copy actions are visible while Merge is off",
+    "a gutter copy fired while Merge is off"
+  ]
+}
