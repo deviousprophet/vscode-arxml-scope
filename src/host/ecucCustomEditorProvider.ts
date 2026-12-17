@@ -39,7 +39,7 @@ import {
 } from './ecucDocument';
 import type { DetectedEncoding } from '../core/text/encoding';
 import { LineIndex } from '../core/text/offsets';
-import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineQuarantine, EngineRowOptions, EngineRowPatch } from './engine/coreEngine';
+import type { CoreEngine, EngineEditPlan, EngineEditRequest, EngineQuarantine, EngineRowChunk, EngineRowOptions, EngineRowPatch } from './engine/coreEngine';
 import { isParameterValuePatch } from './engine/coreEngine';
 import { followReference, nodeIdForRange, revealRangeInTextEditor } from './navigation';
 import { watchBootPhases, type BootPhases } from './bootWatchdog';
@@ -47,12 +47,18 @@ import type { BootWatchdog } from './bootWatchdog';
 import { editorShell } from './webviewShell';
 import { editorMessageType, documentHeader, ROW_BATCH } from '../webviewProtocol';
 import type { EditorWebviewToProvider, MonacoSettings } from '../webviewProtocol';
-import type { ReplaceResult } from '../core/searchModel';
-import type { IndexElement, IndexReference } from '../core/index/indexModel';
+import type { FindOptions, FindResult, ReplaceResult } from '../core/searchModel';
+import type { DefinitionInfo, IndexElement, IndexReference } from '../core/index/indexModel';
 import type { ElementResolution } from '../core/index/workspaceView';
 import { copyDirty } from './copyDirty';
 
 export const VIEW_TYPE = 'vscode-arxml-scope.ecucEditor';
+
+/** The cross-file details for one selected node, as posted in a `details` message. */
+interface DefinitionDetails {
+	definition?: DefinitionInfo;
+	definitionCount?: number;
+}
 
 /**
  * The index surface the provider needs. `IndexService` implements it; the
@@ -70,6 +76,8 @@ export interface DefinitionSource {
 	referencesForAsync?(target: IndexElement): Promise<IndexReference[]>;
 	/** Tracks an explicitly opened ECUC buffer, bypassing the discovery size cap. */
 	registerOpenDocument?(uri: vscode.Uri, text: () => string): vscode.Disposable;
+	/** Recomputes only the current node's cross-file details from the index. */
+	definitionDetailsAsync?(definitionRef: string): Promise<DefinitionDetails>;
 }
 
 /** How long a panel may take to start its script before the host warns. */
@@ -78,6 +86,12 @@ const BOOT_TIMEOUT_MS = 10_000;
 const READY_TIMEOUT_MS = 30_000;
 /** The longest the page may take to submit and acknowledge its pending edits. */
 const FLUSH_TIMEOUT_MS = 2_000;
+/** Per-session returned find answers kept until the document version moves. */
+const FIND_CACHE_LIMIT = 32;
+
+function findCacheKey(query: string, options: FindOptions): string {
+	return `${options.caseSensitive ? 1 : 0}${options.wholeWord ? 1 : 0}${options.regex ? 1 : 0}|${query}`;
+}
 
 /** The field a `type: 'edit'` message targets; absent means the parameter `<VALUE>`. */
 type EditField = 'value' | 'shortName' | 'definitionRef';
@@ -113,14 +127,22 @@ interface EditorSession {
 	rescan(): void;
 	/** The engine document handle, once it is open; absent until then or without an engine. */
 	engineDocId?: number;
+	/** Row batches currently streaming to the page; find answers are partial while nonzero. */
+	rowsInFlight: number;
+	/** Revision-keyed host search answers for this session; dropped when document.version moves. */
+	findCache: { revision: number; entries: Map<string, FindResult> };
 	/** The in-flight open; find/replace wait for it instead of racing the first paint. */
 	engineOpening?: Promise<void>;
 	/** True after a crash quarantined this document; the Reload action clears it. */
 	quarantined: boolean;
+	/** True once the panel or document disposed; the borrowed engine id must be released once. */
+	released: boolean;
 	/** True when the engine moved the text but the TypeScript model has not caught up. */
 	state: { stale: boolean };
 	/** True when the last applied change cannot alter the file's index projection. Starts false. */
 	indexStable: boolean;
+	/** True once a full-reparse reason was written to the boot log for this document. */
+	reparseLogged: boolean;
 	/** True when the page mounted and is listening. */
 	ready: boolean;
 	/** Serializes host writes for this document so acknowledgements cannot race. */
@@ -130,6 +152,10 @@ interface EditorSession {
 	flushSequence: number;
 	/** Re-registers the watcher and index entry after Save As moves the identity. */
 	rebind(): void;
+	/** Monotonic request id so late detail lookups cannot post over newer state. */
+	detailsRequest: number;
+	/** Identity of the details last posted (or covered by the posted rows). */
+	lastDetailsKey?: string;
 }
 
 /** A reference chosen in the Quick Pick; the target opens on demand. */
@@ -146,6 +172,28 @@ type NavigationMessage = Extract<EditorWebviewToProvider, { type: 'reveal' | 'fo
  * Why a document cannot be rendered, or `undefined` when it can.
  * Shared by the provider and the open command so both refuse for the same reason.
  */
+function detailsIdentity(nodeId: string, details: DefinitionDetails): string {
+	const definition = details.definition;
+	return JSON.stringify([
+		nodeId,
+		definition === undefined
+			? null
+			: [
+					definition.kind,
+					definition.type,
+					definition.range ?? null,
+					definition.defaultValue ?? null,
+					definition.multiplicity ?? null,
+					definition.destination ?? null,
+					definition.literals ?? null,
+					definition.description ?? null,
+					definition.file,
+					definition.fileName
+				],
+		details.definitionCount ?? null
+	]);
+}
+
 export function gateReason(text: string, filePath: string): string | undefined {
 	const name = path.basename(filePath);
 	if (!isArxmlPath(filePath)) {
@@ -274,17 +322,24 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	}
 
 	/** Engine-built rows, annotated from its own workspace instead of a host lookup. */
-	private async engineRows(session: EditorSession): Promise<ReturnType<typeof buildRows>['rows']> {
+	private async engineRows(
+		session: EditorSession,
+		onChunk?: (chunk: EngineRowChunk) => void
+	): Promise<ReturnType<typeof buildRows>['rows']> {
 		const engine = this.engine;
 		if (engine === undefined || session.engineDocId === undefined) {
 			throw new Error('no engine document');
 		}
 		const settings = editorSettings();
-		return engine.documentRows(session.engineDocId, {
-			sort: settings.sort,
-			sortExcept: settings.sortExcept,
-			conditions: Object.fromEntries(this.conditionValues())
-		});
+		return engine.documentRows(
+			session.engineDocId,
+			{
+				sort: settings.sort,
+				sortExcept: settings.sortExcept,
+				conditions: Object.fromEntries(this.conditionValues())
+			},
+			onChunk
+		);
 	}
 
 	/**
@@ -305,14 +360,22 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 				return;
 			}
 			const batch = rows.slice(seq * ROW_BATCH, (seq + 1) * ROW_BATCH);
+			const final = seq === last;
 			await panel.webview.postMessage({
 				type: 'documentRows',
 				revision,
 				seq,
-				last: seq === last,
+				last: final,
 				rows: batch
 			});
-			if (seq < last) {
+			await panel.webview.postMessage({
+				type: 'parseProgress',
+				revision,
+				phase: final ? 'ready' : 'rows',
+				rowsDone: Math.min(rows.length, (seq + 1) * ROW_BATCH),
+				rowsTotal: rows.length
+			});
+			if (!final) {
 				await new Promise<void>((resolve) => setImmediate(resolve));
 			}
 		}
@@ -500,31 +563,100 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			const revision = document.version;
 			const scanned = scanModel();
 			const current = this.selections.get(key);
-			const post = (rows: ReturnType<typeof buildRows>['rows']): void => {
-				// Header first, then bounded row batches. The page owns the row
-				// store; a re-scan replaces it without markup.
+			const header = documentHeader(scanned);
+			const postDocument = (): void => {
+				session.detailsRequest++;
+				session.lastDetailsKey = undefined;
 				void panel.webview.postMessage({
 					type: 'document',
 					document: {
 						selectedId: current,
-						header: documentHeader(scanned),
+						header,
 						settings: monacoSettings(),
 						revision,
 						dirty: document.dirty
 					},
 				});
-				void this.postRowBatches(panel, document, revision, rows);
+			};
+			const post = (rows: ReturnType<typeof buildRows>['rows']): void => {
+				// Header first, then bounded row batches. The page owns the row
+				// store; a re-scan replaces it without markup.
+				session.rowsInFlight++;
+				postDocument();
+				const selectedRow = current === undefined ? undefined : rows.find((row) => row.id === current);
+				session.lastDetailsKey =
+					selectedRow === undefined || current === undefined
+						? undefined
+						: detailsIdentity(current, {
+								definition: selectedRow.definition,
+								definitionCount: selectedRow.definitionCount
+							});
+				boot.progress();
+				void this.postRowBatches(panel, document, revision, rows).finally(() => {
+					session.rowsInFlight = Math.max(0, session.rowsInFlight - 1);
+				});
 			};
 			const active = bootSession;
 			const engineSession = this.activeEngineSession(active);
 			if (engineSession !== undefined) {
 				// The engine is the single row producer. The TypeScript build is
 				// only the fallback when the engine cannot answer.
-				void this.engineRows(engineSession)
-					.then((rows) => {
-						if (document.version === revision) {
-							post(rows);
+				session.rowsInFlight++;
+				postDocument();
+				const started = Date.now();
+				let seq = 0;
+				let rowsDone = 0;
+				let rowsTotal: number | undefined;
+				let firstChunkAt: number | undefined;
+				let lastChunkAt: number | undefined;
+				const onChunk = (chunk: EngineRowChunk): void => {
+					if (document.version !== revision) {
+						return;
+					}
+					const now = Date.now();
+					if (firstChunkAt === undefined) {
+						firstChunkAt = now;
+						boot.progress();
+					}
+					lastChunkAt = now;
+					rowsDone += chunk.rows.length;
+					if (chunk.total !== undefined) {
+						rowsTotal = chunk.total;
+					}
+					const selectedRow = current === undefined ? undefined : chunk.rows.find((row) => row.id === current);
+					if (selectedRow !== undefined && current !== undefined) {
+						session.lastDetailsKey = detailsIdentity(current, {
+							definition: selectedRow.definition,
+							definitionCount: selectedRow.definitionCount
+						});
+					}
+					const batchSeq = seq++;
+					void panel.webview.postMessage({
+						type: 'documentRows',
+						revision,
+						seq: batchSeq,
+						last: chunk.last,
+						rows: chunk.rows
+					});
+					void panel.webview.postMessage({
+						type: 'parseProgress',
+						revision,
+						phase: chunk.last ? 'ready' : 'rows',
+						rowsDone,
+						...(rowsTotal === undefined ? {} : { rowsTotal })
+					});
+				};
+				void this.engineRows(engineSession, onChunk)
+					.then(() => {
+						if (document.version !== revision) {
+							return;
 						}
+						const end = Date.now();
+						this.log(
+							`[boot] ${path.basename(document.uri.fsPath)} rows ${end - started}ms batches ${seq} first-chunk ${
+								firstChunkAt === undefined ? 'n/a' : firstChunkAt - started
+							}ms last-chunk ${lastChunkAt === undefined ? 'n/a' : lastChunkAt - started}ms`
+						);
 					})
 					.catch((error) => {
 						this.log(
@@ -533,6 +665,9 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 						if (document.version === revision) {
 							post(buildRows(scanned, this.rowOptions(key)).rows);
 						}
+					})
+					.finally(() => {
+						session.rowsInFlight = Math.max(0, session.rowsInFlight - 1);
 					});
 			} else {
 				this.log(`[boot] ${path.basename(document.uri.fsPath)} engine unavailable; using TypeScript rows`);
@@ -552,11 +687,16 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			bootStart,
 			state,
 			indexStable: false,
+			reparseLogged: false,
 			quarantined: false,
+			released: false,
 			ready: false,
+			rowsInFlight: 0,
+			findCache: { revision: document.version, entries: new Map() },
 			editChain: Promise.resolve(),
 			flushes: new Map(),
 			flushSequence: 0,
+			detailsRequest: 0,
 			model: () => {
 				if (state.stale) {
 					rescanModel();
@@ -579,7 +719,12 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			for (const disposable of bindings.splice(0)) {
 				disposable.dispose();
 			}
-			bindings.push(document.onDidDispose(() => this.forget(session.key)));
+			bindings.push(
+				document.onDidDispose(() => {
+					void this.release(session);
+					this.forget(session.key);
+				})
+			);
 			const trackedIndex = this.definitionSource?.registerOpenDocument?.(document.uri, () => document.text);
 			if (trackedIndex !== undefined) {
 				bindings.push(trackedIndex);
@@ -611,10 +756,10 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			})
 		);
 
-		// A definition file saved elsewhere changes the details of an already open
-		// panel; the subscription is owned by the panel, so closing it stops the push.
+		// A definition file saved elsewhere changes only the current node's details;
+		// refresh that projection instead of repainting the document and every row.
 		if (this.definitionSource !== undefined) {
-			disposables.push(this.definitionSource.subscribe(() => push()));
+			disposables.push(this.definitionSource.subscribe(() => void this.refreshDetails(session)));
 		}
 
 		session.engineOpening = this.openEngineDocument(session).finally(() => {
@@ -638,11 +783,37 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			for (const disposable of disposables) {
 				disposable.dispose();
 			}
-			if (session.engineDocId !== undefined) {
-				void this.engine?.closeDocument(session.engineDocId);
-			}
+			void this.release(session);
 			this.forget(key);
 		});
+	}
+
+	/**
+	 * Drops one session's borrowed engine document. Both the panel and the document
+	 * dispose paths call it, so it is idempotent. An in-flight open is awaited so the
+	 * id it produces is closed instead of leaked.
+	 */
+	private async release(session: EditorSession): Promise<void> {
+		if (session.released) {
+			return;
+		}
+		session.released = true;
+		session.findCache.entries.clear();
+		try {
+			await session.engineOpening;
+		} catch {
+			// The open already reported its own failure.
+		}
+		const docId = session.engineDocId;
+		if (docId === undefined) {
+			return;
+		}
+		session.engineDocId = undefined;
+		try {
+			await this.engine?.closeDocument(docId);
+		} catch {
+			// A dead engine already dropped the document.
+		}
 	}
 
 	/** Releases everything this provider keeps for a document. */
@@ -947,28 +1118,61 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		message: Extract<EditorWebviewToProvider, { type: 'find' }>,
 		session: EditorSession
 	): Promise<void> {
-		await session.engineOpening;
-		const target = this.engineForFind(session);
-		if (target === undefined) {
-			await this.postFindError(session, message.requestId, 'Search is unavailable because the engine document is not open');
-			return;
-		}
+		const requestId = message.requestId;
 		try {
+			await session.engineOpening;
+			const target = this.engineForFind(session);
+			if (target === undefined) {
+				await this.postFindError(session, requestId, 'Search is unavailable because the engine document is not open');
+				return;
+			}
+			const revision = session.document.version;
+			const cache = session.findCache;
+			if (cache.revision !== revision) {
+				cache.entries.clear();
+				cache.revision = revision;
+			}
+			const cacheKey = findCacheKey(message.query, message.options);
+			const cached = cache.entries.get(cacheKey);
+			if (cached !== undefined) {
+				await session.panel.webview.postMessage({ type: 'findResult', requestId, result: cached });
+				return;
+			}
 			const result = await target.engine.searchDocument!(target.docId, message.query, message.options);
-			await session.panel.webview.postMessage({ type: 'findResult', requestId: message.requestId, result });
+			const partial = session.rowsInFlight > 0;
+			const answer: FindResult = {
+				...result,
+				revision,
+				...(partial ? { partial: true } : {})
+			};
+			if (!partial && session.document.version === revision) {
+				cache.entries.set(cacheKey, answer);
+				while (cache.entries.size > FIND_CACHE_LIMIT) {
+					const oldest = cache.entries.keys().next().value;
+					if (oldest === undefined) {
+						break;
+					}
+					cache.entries.delete(oldest);
+				}
+			}
+			await session.panel.webview.postMessage({ type: 'findResult', requestId, result: answer });
 		} catch (error) {
 			this.noteEngineQuarantine(session);
-			await this.postFindError(session, message.requestId, describeError(error));
+			await this.postFindError(session, requestId, describeError(error));
 		}
 	}
 
 	private async postFindError(session: EditorSession, requestId: number, reason: string): Promise<void> {
-		await session.panel.webview.postMessage({
-			type: 'findResult',
-			requestId,
-			result: { matches: [], total: 0, limited: false },
-			error: reason
-		});
+		try {
+			await session.panel.webview.postMessage({
+				type: 'findResult',
+				requestId,
+				result: { matches: [], total: 0, limited: false },
+				error: reason
+			});
+		} catch {
+			// A disposed panel has nothing left to answer.
+		}
 	}
 
 	private async handleReplace(
@@ -1262,6 +1466,7 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			// payload carries the selection, so without this a document change would
 			// move the selection back.
 			this.selections.set(session.key, nodeId);
+			void this.recordDetailsBaseline(session);
 		}
 	}
 
@@ -1276,6 +1481,10 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 			this.selections.set(key, nodeId);
 			panel.reveal();
 			await panel.webview.postMessage({ type: 'select', nodeId });
+			const session = this.sessions.get(key);
+			if (session !== undefined) {
+				await this.recordDetailsBaseline(session);
+			}
 			return;
 		}
 		this.pending.set(key, nodeId);
@@ -1288,6 +1497,74 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		nodeId: string
 	): NodeEntry | undefined {
 		return buildNodeIndex(model).byId.get(nodeId);
+	}
+
+	/** Recomputes only the selected node's cross-file details after an index change. */
+	private async refreshDetails(session: EditorSession): Promise<void> {
+		const nodeId = this.selections.get(session.key);
+		if (nodeId === undefined) {
+			return;
+		}
+		const request = ++session.detailsRequest;
+		const details = await this.computeDetails(session, nodeId);
+		if (
+			details === undefined ||
+			request !== session.detailsRequest ||
+			this.selections.get(session.key) !== nodeId
+		) {
+			return;
+		}
+		const key = detailsIdentity(nodeId, details);
+		if (key === session.lastDetailsKey) {
+			return;
+		}
+		session.lastDetailsKey = key;
+		try {
+			await session.panel.webview.postMessage({ type: 'details', nodeId, ...details });
+		} catch {
+			// The panel may dispose between the lookup and the post; details are best-effort.
+		}
+	}
+
+	/** Remembers the details already carried by the posted rows for this node. */
+	private async recordDetailsBaseline(session: EditorSession): Promise<void> {
+		const nodeId = this.selections.get(session.key);
+		if (nodeId === undefined) {
+			return;
+		}
+		const details = await this.computeDetails(session, nodeId);
+		if (details === undefined || this.selections.get(session.key) !== nodeId) {
+			return;
+		}
+		session.lastDetailsKey = detailsIdentity(nodeId, details);
+	}
+
+	private async computeDetails(
+		session: EditorSession,
+		nodeId: string
+	): Promise<DefinitionDetails | undefined> {
+		const row = buildRows(session.model()).rows.find((candidate) => candidate.id === nodeId);
+		const definitionRef = row?.definitionRef ?? '';
+		if (definitionRef === '') {
+			return {};
+		}
+		try {
+			if (this.definitionSource?.definitionDetailsAsync !== undefined) {
+				return await this.definitionSource.definitionDetailsAsync(definitionRef);
+			}
+			if (this.engine === undefined) {
+				return {};
+			}
+			const definition = await this.engine.workspaceDefinition(definitionRef);
+			if (definition !== undefined) {
+				return { definition };
+			}
+			const count = await this.engine.workspaceDefinitionCandidateCount(definitionRef);
+			return count >= 2 ? { definitionCount: count } : {};
+		} catch {
+			// A failed lookup keeps the previously posted details in place.
+			return undefined;
+		}
 	}
 
 	/**
@@ -1807,22 +2084,67 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 
 	private async openEngineDocument(session: EditorSession): Promise<void> {
 		const engine = this.engine;
-		if (engine === undefined || session.quarantined) {
+		if (engine === undefined || session.quarantined || session.released) {
 			return;
 		}
 		const settings = editorSettings();
 		const conditions = Object.fromEntries(this.conditionValues());
 		const version = session.document.version;
+		let restarted = false;
+		for (;;) {
+			try {
+				await this.openInEngine(engine, session, version, {
+					sort: settings.sort,
+					sortExcept: settings.sortExcept,
+					conditions
+				});
+				if (session.released) {
+					const docId = session.engineDocId;
+					session.engineDocId = undefined;
+					if (docId !== undefined) {
+						await engine.closeDocument(docId).catch(() => undefined);
+					}
+					return;
+				}
+				session.push();
+				return;
+			} catch (error) {
+				if (!restarted && (await this.isEngineUnavailable(engine, error))) {
+					restarted = true;
+					try {
+						await engine.restart?.();
+					} catch {
+						// The retry below reports the failure, or it quarantines.
+					}
+					if (!session.released && !session.quarantined) {
+						continue;
+					}
+				}
+				session.engineDocId = undefined;
+				if (!session.released) {
+					this.noteEngineQuarantine(session);
+				}
+				return;
+			}
+		}
+	}
+
+	/** True when the engine refused the open or reports a failed process that `restart()` revives. */
+	private async isEngineUnavailable(engine: CoreEngine, error: unknown): Promise<boolean> {
+		if (
+			error instanceof Error &&
+			'code' in error &&
+			(error as { code?: unknown }).code === 'unavailable'
+		) {
+			return true;
+		}
+		if (engine.health === undefined) {
+			return false;
+		}
 		try {
-			await this.openInEngine(engine, session, version, {
-				sort: settings.sort,
-				sortExcept: settings.sortExcept,
-				conditions
-			});
-			session.push();
+			return (await engine.health()).state === 'failed';
 		} catch {
-			session.engineDocId = undefined;
-			this.noteEngineQuarantine(session);
+			return false;
 		}
 	}
 
@@ -1873,6 +2195,14 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 		}
 		if (!session.quarantined) {
 			return;
+		}
+		const health = await engine.health?.();
+		if (health?.state === 'failed') {
+			try {
+				await engine.restart?.();
+			} catch {
+				return;
+			}
 		}
 		engine.clearQuarantine?.(session.document.uri.toString());
 		session.quarantined = false;
@@ -1933,7 +2263,23 @@ export class EcucCustomEditorProvider implements vscode.CustomEditorProvider<Ecu
 	): Promise<void> {
 		const patch = await this.patchFor(session, changes);
 		session.indexStable = isParameterValuePatch(patch);
-		if (patch === undefined || patch.structural) {
+		if (patch === undefined) {
+			session.rescan();
+			return;
+		}
+		if (patch.reparse === 'full') {
+			if (!session.reparseLogged) {
+				session.reparseLogged = true;
+				const reason = patch.reparseReason ?? 'unknown';
+				this.log(
+					`[boot] ${path.basename(session.document.uri.fsPath)} reparse: full (${reason})`
+				);
+			}
+			session.rescan();
+			return;
+		}
+		// Patches from older engines have no reparse field; keep the full fallback for them.
+		if (patch.structural && patch.reparse !== 'local') {
 			session.rescan();
 			return;
 		}

@@ -9,14 +9,19 @@
  *
  * Test-only. Nothing here runs at import time in the extension.
  */
-import { existsSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 
 import { SORT_EXCEPTIONS } from '../../core/ecuc/order';
 import { buildRows } from '../../core/ecuc/renderRows';
 import { scanEcucValues } from '../../core/ecuc/scanner';
-import { engineBinaryPath, EngineClient } from '../../host/engine/engineClient';
-import { benchmarkReporter, measureStage, retainedBytes } from './benchmarkUtils';
+import { EngineClient } from '../../host/engine/engineClient';
+import {
+	benchmarkReporter,
+	measureStage,
+	reportBenchmarkFailure,
+	requireBenchmarkEngine,
+	retainedBytes
+} from './benchmarkUtils';
 import { buildEcucArxml } from './ecucLargeFixture';
 
 const EDIT_COUNT = 5;
@@ -221,24 +226,14 @@ async function measureEngine(
 async function main(): Promise<void> {
 	const text = buildEcucArxml('left');
 	const sourceMiB = Math.round(Buffer.byteLength(text) / 1048576);
-	const binary = engineBinaryPath(process.cwd());
-	if (!existsSync(binary)) {
-		// The benchmark job has no Rust toolchain; the binary is staged by engine:build.
-		report({
-				sourceMiB,
-			status: 'skipped',
-			reason: `engine not built at ${binary}; run npm run engine:build`
-		});
+	const binary = requireBenchmarkEngine(report, sourceMiB);
+	if (binary === undefined) {
 		return;
 	}
 	await measureEngine(text, binary, sourceMiB, measureHost(text));
 }
 
 main().catch((error: unknown) => {
-	report({
-		sourceMiB: 0,
-		status: 'failed',
-		reason: error instanceof Error ? error.message : String(error)
-	});
+	reportBenchmarkFailure(report, error);
 	process.exit(1);
 });

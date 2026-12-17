@@ -22,6 +22,7 @@ import { fieldTextFromWholeLine } from '../../core/ecuc/lineEdit';
 import {
 	buildDiffSyntheticDocuments,
 	buildSyntheticDocument,
+	createSyntheticDocumentBuilder,
 	displayForRaw,
 	searchRangeOnLine,
 	spanTextForRaw
@@ -420,6 +421,33 @@ suite('synthetic ECUC document', () => {
 			{ startLine: 4, endLine: 10 },
 			{ startLine: 6, endLine: 9 }
 		]);
+	});
+
+	test('REC-43 incremental prefix builds equal the all-at-once document across chunks', () => {
+		const header = { schema: '00048', packages: ['P.Preview'] };
+		const full = buildSyntheticDocument(rows(), header);
+		const stream = createSyntheticDocumentBuilder(header);
+		const all = rows();
+		// Split inside open braces: each chunk ends with braces still open.
+		stream.append(all.slice(0, 1), false);
+		stream.append(all.slice(1, 2), false);
+		const assembled = stream.append(all.slice(2), true);
+		assert.deepStrictEqual(assembled, full);
+		assert.strictEqual(assembled.text, full.text);
+		assert.strictEqual(assembled.lines.length, full.lines.length);
+		assert.deepStrictEqual([...assembled.rowLine], [...full.rowLine]);
+		assert.deepStrictEqual(assembled.foldingRanges, full.foldingRanges);
+		assert.deepStrictEqual(assembled.lines, full.lines);
+	});
+
+	test('REC-44 incremental prefix builds place the module gap when a later module streams', () => {
+		const first = { ...parameterRow(), kind: 'module' as const, id: 'module:m#0', label: 'A' };
+		const second = { ...parameterRow(), kind: 'module' as const, id: 'module:m#1', label: 'B' };
+		const full = buildSyntheticDocument([first, second], { schema: '00048', packages: [] });
+		const stream = createSyntheticDocumentBuilder({ schema: '00048', packages: [] });
+		stream.append([first], false);
+		const assembled = stream.append([second], true);
+		assert.deepStrictEqual(assembled, full);
 	});
 
 	test('a container with no definition label starts with its short name as the node label', () => {

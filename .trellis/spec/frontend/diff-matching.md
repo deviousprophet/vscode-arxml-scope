@@ -49,6 +49,10 @@ document version falls back to a full refresh.
   same result on every run.
 - Strict mode reproduces the strict output exactly. A near-tie or budget-limited group
   stays unpaired in Strict.
+- The host posts `semanticSkip` (`count`, optional `reason: 'budget' | 'fallback'`)
+  after `document` and `documentPatch` when pairing stopped early or fell back to
+  name/position matching. The page renders the reason beside the count and its notice
+  action toggles the existing match mode through the `matchMode` intent.
 
 ## Benchmark guards
 

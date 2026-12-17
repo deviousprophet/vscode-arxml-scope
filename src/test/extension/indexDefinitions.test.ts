@@ -1,6 +1,7 @@
 /**
- * The provider's index seam: an index change re-pushes an open panel without
- * touching the document. Definition metadata itself arrives on the engine rows.
+ * The provider's index seam: an index change refreshes only the selected
+ * details, never re-pushing rows or the document. Definition metadata itself
+ * arrives on the engine rows.
  */
 import * as assert from 'assert';
 import * as fs from 'fs';
@@ -56,7 +57,7 @@ function stubPanel(): StubPanel {
 }
 
 suite('provider definitions (extension)', () => {
-	test('an index change re-pushes the open document', async () => {
+	test('REC-18 an index change does not re-push the open document', async () => {
 		let listener: (() => void) | undefined;
 		const source: DefinitionSource = {
 			subscribe: (next) => {
@@ -82,11 +83,13 @@ suite('provider definitions (extension)', () => {
 			'the parameter row is present'
 		);
 
+		const pushed = stub.messages.filter((message) => message.type === 'document' || message.type === 'documentRows').length;
 		listener!();
 		await sleep(50);
-		assert.ok(
-			stub.messages.filter((message) => message.type === 'document').length >= 2,
-			'the index change re-pushed the document'
+		assert.strictEqual(
+			stub.messages.filter((message) => message.type === 'document' || message.type === 'documentRows').length,
+			pushed,
+			'an index change with no selection posts no document repaint'
 		);
 
 		stub.dispose();

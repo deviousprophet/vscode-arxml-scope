@@ -87,6 +87,7 @@ suite('validation lifecycle', () => {
 			await waitFor('the first snapshot', () => fake.snapshotCalls === 1);
 			fake.resolveNext([fakeFile('file:///a.arxml', duplicateModules('file:///a.arxml', '/Pack/A'))]);
 			await waitFor('the first outcome', () => service.lastPass !== undefined);
+			fake.revision++;
 			fake.notify();
 			await waitFor('the rerun snapshot', () => fake.snapshotCalls === 2);
 			const newer = duplicateWorkspace('file:///b.arxml', 2);
@@ -175,17 +176,92 @@ suite('validation lifecycle', () => {
 		}
 	});
 
-	test('VALID-11 a busy engine queue is reported on the last pass', async () => {
+	test('VALID-11 a busy index defers without snapshotAsync and retries on completion', async () => {
 		const fake = createFakeIndexService();
-		fake.synced = false;
 		const service = serviceFor(fake);
 		try {
+			const workspace = duplicateWorkspace('file:///busy.arxml', 1);
 			fake.notify();
-			await waitFor('the snapshot', () => fake.snapshotCalls === 1);
+			await waitFor('the published snapshot', () => fake.snapshotCalls === 1);
+			fake.resolveNext([fakeFile(workspace.uri, workspace.elements)]);
+			await waitFor('the published outcome', () => !service.isRunning);
+			assert.strictEqual(service.lastPass?.outcome, 'published');
+			const diagnostics = service.diagnosticsFor(workspace.uri).length;
+
+			fake.synced = false;
+			fake.revision++;
+			fake.notify();
+			await waitFor('the deferred outcome', () => !service.isRunning && service.lastPass?.outcome === 'incomplete');
+			assert.strictEqual(fake.snapshotCalls, 1, 'no snapshot is queued behind the busy build');
+			assert.strictEqual(service.lastPass?.deferred, true);
+			assert.match(service.lastPass?.note ?? '', /waiting for index/);
+			assert.match(service.statusText(), /waiting for index/);
+			assert.strictEqual(service.diagnosticsFor(workspace.uri).length, diagnostics, 'previous diagnostics stay');
+
+			fake.synced = true;
+			fake.revision++;
+			fake.notify();
+			await waitFor('the retried snapshot', () => fake.snapshotCalls === 2);
+			fake.resolveNext([fakeFile(workspace.uri, workspace.elements)]);
+			await waitFor('the published outcome', () => !service.isRunning);
+			assert.strictEqual(service.lastPass?.outcome, 'published');
+		} finally {
+			service.dispose();
+		}
+	});
+
+	test('VALID-14 an incomplete rebuild defers validation until every window completes', async () => {
+		const fake = createFakeIndexService();
+		fake.rebuildIncomplete = true;
+		const service = serviceFor(fake);
+		try {
+			await waitFor('the deferred outcome', () => !service.isRunning && service.lastPass?.outcome === 'incomplete');
+			assert.strictEqual(fake.snapshotCalls, 0, 'an incomplete windowed build is never snapshotted');
+			assert.strictEqual(fake.idleCalls, 0, 'validation does not wait on a build mid-window');
+			assert.strictEqual(service.lastPass?.deferred, true);
+			assert.match(service.statusText(), /waiting for index/);
+
+			fake.rebuildIncomplete = false;
+			fake.revision++;
+			fake.notify();
+			await waitFor('the completed snapshot', () => fake.snapshotCalls === 1);
 			fake.resolveNext([]);
 			await waitFor('the published outcome', () => !service.isRunning);
 			assert.strictEqual(service.lastPass?.outcome, 'published');
-			assert.match(service.lastPass?.note ?? '', /index busy/);
+		} finally {
+			service.dispose();
+		}
+	});
+
+	test('VALID-13 a complete pass is gated by index revision and validation config', async () => {
+		const fake = createFakeIndexService();
+		const service = serviceFor(fake);
+		try {
+			const workspace = duplicateWorkspace('file:///gate.arxml', 1);
+			fake.notify();
+			await waitFor('the snapshot', () => fake.snapshotCalls === 1);
+			fake.resolveNext([fakeFile(workspace.uri, workspace.elements)]);
+			await waitFor('the published outcome', () => !service.isRunning);
+			assert.strictEqual(fake.snapshotCalls, 1);
+
+			fake.notify();
+			await sleep(450);
+			assert.strictEqual(fake.snapshotCalls, 1, 'the same revision and config are a no-op');
+
+			fake.revision++;
+			fake.notify();
+			await waitFor('the revision snapshot', () => fake.snapshotCalls === 2);
+			fake.resolveNext([fakeFile(workspace.uri, workspace.elements)]);
+			await waitFor('the published outcome', () => !service.isRunning);
+
+			await setTimeBudget(12345);
+			try {
+				await waitFor('the config snapshot', () => fake.snapshotCalls === 3);
+				fake.resolveNext([fakeFile(workspace.uri, workspace.elements)]);
+				await waitFor('the published outcome', () => !service.isRunning);
+			} finally {
+				await setTimeBudget(undefined);
+			}
 		} finally {
 			service.dispose();
 		}
@@ -207,6 +283,36 @@ suite('validation lifecycle', () => {
 			assert.match(report, /elements: 2/);
 			assert.match(report, /diagnostics: 1/);
 			assert.match(report, /runsSinceActivation: 1/);
+		} finally {
+			service.dispose();
+		}
+	});
+
+	test('VALID-15 demand file diagnostics are published before background files', async () => {
+		const fake = createFakeIndexService();
+		const service = serviceFor(fake);
+		try {
+			const demandUri = 'file:///demand.arxml';
+			fake.demandFiles.add(demandUri);
+			const demand = { uri: demandUri, elements: duplicateModules(demandUri, '/Pack/Demand/Module') };
+			const background = ['file:///bg1.arxml', 'file:///bg2.arxml'].map((uri, index) => ({
+				uri,
+				elements: duplicateModules(uri, `/Pack/Background${index}/Module`)
+			}));
+			fake.notify();
+			await waitFor('the snapshot', () => fake.snapshotCalls === 1);
+			// Discovery order puts the demand file last; the pass still processes and
+			// publishes it first.
+			fake.resolveNext([
+				...background.map((workspace) => fakeFile(workspace.uri, workspace.elements)),
+				fakeFile(demand.uri, demand.elements)
+			]);
+			await waitFor('the published outcome', () => !service.isRunning);
+			assert.ok(service.diagnosticsFor(demandUri).length > 0, 'the demand file has diagnostics');
+			const order = service.lastPublishedFiles();
+			assert.strictEqual(order.length, 3);
+			assert.strictEqual(order[0], demandUri, `demand file published first: ${order.join(',')}`);
+			assert.deepStrictEqual(order.slice(1), ['file:///bg1.arxml', 'file:///bg2.arxml']);
 		} finally {
 			service.dispose();
 		}

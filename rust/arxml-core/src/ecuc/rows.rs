@@ -119,7 +119,7 @@ pub struct RowOptions {
 }
 
 struct BuildContext<'a> {
-    index: NodeIndex,
+    index: &'a NodeIndex,
     sort: String,
     except: Vec<String>,
     path_index: &'a PathIndex,
@@ -152,8 +152,9 @@ pub fn build_rows(
     suffix_index: &PathSuffixIndex,
     options: &RowOptions,
 ) -> Vec<Row> {
+    let index = build_node_index(model);
     let mut ctx = BuildContext {
-        index: build_node_index(model),
+        index: &index,
         sort: options.sort.clone().unwrap_or_else(|| "all".to_string()),
         except: options
             .sort_except
@@ -179,6 +180,45 @@ pub fn build_rows(
         );
     }
     rows
+}
+
+/// Rebuilds only one module's contiguous row block using an already-built
+/// node index. The display position and setsize still follow the full model.
+pub fn build_rows_for_module(
+    model: &EcucDocumentModel,
+    suffix_index: &PathSuffixIndex,
+    options: &RowOptions,
+    index: &NodeIndex,
+    module_index: usize,
+) -> Option<Vec<Row>> {
+    if module_index >= model.modules.len() {
+        return None;
+    }
+    let mut ctx = BuildContext {
+        index,
+        sort: options.sort.clone().unwrap_or_else(|| "all".to_string()),
+        except: options
+            .sort_except
+            .clone()
+            .unwrap_or_else(|| SORT_EXCEPTIONS.iter().map(|s| s.to_string()).collect()),
+        path_index: &model.path_index,
+        suffix_index,
+        conditions: options.conditions.clone().unwrap_or_default(),
+    };
+    let modules = order_modules(&model.modules, &ctx.sort, &ctx.except);
+    let position = modules.iter().position(|&index| index == module_index)?;
+    let mut rows = Vec::new();
+    module_row(
+        &mut ctx,
+        &mut rows,
+        &model.modules[module_index],
+        1,
+        position as u32 + 1,
+        modules.len() as u32,
+        None,
+        false,
+    );
+    Some(rows)
 }
 
 #[allow(clippy::too_many_arguments)]
