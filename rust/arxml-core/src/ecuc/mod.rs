@@ -972,6 +972,11 @@ fn diff_rows_full(previous: &[Row], next: &[Row], reason: Option<&str>) -> Patch
 
 fn same_identity(left: &Row, right: &Row) -> bool {
     left.id == right.id
+        && left.kind == right.kind
+        && left.level == right.level
+        && left.parent_id == right.parent_id
+        && left.posinset == right.posinset
+        && left.setsize == right.setsize
         && left.label == right.label
         && left.value == right.value
         && left.target == right.target
