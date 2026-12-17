@@ -169,6 +169,203 @@ fn value_text(row: &Row) -> (&str, Option<isize>) {
     (shown, quoted.then_some(-1))
 }
 
+fn label_shift(row: &Row) -> Option<isize> {
+    if row.kind == "container"
+        && row
+            .short_name
+            .as_deref()
+            .is_some_and(|name| name.starts_with(row.label.as_str()))
+    {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// Per-row ASCII-lowercased search text and field back-references for the
+/// plain literal path. Rows with non-ASCII search fields stay `None` and use
+/// the regex matcher.
+pub struct SearchHaystack {
+    text: String,
+    rows: Vec<Option<RowHaystack>>,
+    segments: Vec<SearchSegment>,
+}
+
+#[derive(Clone, Copy)]
+struct RowHaystack {
+    start: u32,
+    end: u32,
+    segment_start: u32,
+    segment_end: u32,
+}
+
+#[derive(Clone, Copy)]
+struct SearchSegment {
+    start: u32,
+    end: u32,
+}
+
+const FIELD_SEPARATOR: &str = "\u{e000}";
+
+impl SearchHaystack {
+    pub(crate) fn build(rows: &[Row]) -> Self {
+        let mut text_len = 0usize;
+        let mut segment_len = 0usize;
+        let mut ascii_rows = Vec::with_capacity(rows.len());
+        for row in rows {
+            let (value, _) = value_text(row);
+            let mut ascii = row.label.is_ascii() && value.is_ascii();
+            let mut len = row.label.len() + value.len();
+            let mut fields = 2usize;
+            for part in &row.meta {
+                ascii &= part.text.is_ascii();
+                len += part.text.len();
+                fields += 1;
+            }
+            if ascii {
+                segment_len += fields;
+                text_len += len + fields * FIELD_SEPARATOR.len();
+            }
+            ascii_rows.push(ascii);
+        }
+        let mut text = Vec::with_capacity(text_len);
+        let mut row_index = Vec::with_capacity(rows.len());
+        let mut segments = Vec::with_capacity(segment_len);
+        for (row, ascii) in rows.iter().zip(ascii_rows) {
+            if !ascii {
+                row_index.push(None);
+                continue;
+            }
+            let (value, _) = value_text(row);
+            let start = text.len() as u32;
+            let segment_start = segments.len() as u32;
+            append_haystack_field(&mut text, &mut segments, &row.label);
+            append_haystack_field(&mut text, &mut segments, value);
+            for part in &row.meta {
+                append_haystack_field(&mut text, &mut segments, &part.text);
+            }
+            let end = text.len() as u32;
+            row_index.push(Some(RowHaystack {
+                start,
+                end,
+                segment_start,
+                segment_end: segments.len() as u32,
+            }));
+        }
+        Self {
+            text: String::from_utf8(text).expect("ASCII fields and a UTF-8 separator"),
+            rows: row_index,
+            segments,
+        }
+    }
+}
+
+fn append_haystack_field(text: &mut Vec<u8>, segments: &mut Vec<SearchSegment>, value: &str) {
+    let start = text.len();
+    text.extend_from_slice(value.as_bytes());
+    text[start..].make_ascii_lowercase();
+    let end = text.len();
+    segments.push(SearchSegment {
+        start: start as u32,
+        end: end as u32,
+    });
+    text.extend_from_slice(FIELD_SEPARATOR.as_bytes());
+}
+
+fn push_search_match(
+    out: &mut Vec<SearchMatch>,
+    row: &Row,
+    field: SearchField,
+    part: Option<usize>,
+    start: usize,
+    end: usize,
+    raw_shift: Option<isize>,
+) {
+    let shift = raw_shift.and_then(|shift| {
+        let raw_start = (start as isize).checked_add(shift)?;
+        let raw_end = (end as isize).checked_add(shift)?;
+        Some((raw_start as usize, raw_end as usize))
+    });
+    out.push(SearchMatch {
+        row_id: row.id.clone(),
+        field,
+        part,
+        start,
+        end,
+        raw_start: shift.map(|(value, _)| value),
+        raw_end: shift.map(|(_, value)| value),
+        replaceable: shift.is_some(),
+    });
+}
+
+fn push_haystack_matches(
+    out: &mut Vec<SearchMatch>,
+    row: &Row,
+    index: &SearchHaystack,
+    row_index: RowHaystack,
+    needle: &str,
+) -> bool {
+    let row_start = row_index.start as usize;
+    let row_text = &index.text[row_start..row_index.end as usize];
+    let segment_end = row_index.segment_end as usize;
+    let mut segment_at = row_index.segment_start as usize;
+    let mut at = 0usize;
+    while at <= row_text.len() {
+        let Some(relative) = row_text[at..].find(needle) else {
+            break;
+        };
+        let position = row_start + at + relative;
+        while segment_at < segment_end && index.segments[segment_at].end as usize <= position {
+            segment_at += 1;
+        }
+        let Some(segment) = index
+            .segments
+            .get(segment_at)
+            .filter(|_| segment_at < segment_end)
+        else {
+            break;
+        };
+        let end_position = position + needle.len();
+        if position < segment.start as usize || end_position > segment.end as usize {
+            at += relative + 1;
+            continue;
+        }
+        if out.len() >= MAX_SEARCH_MATCHES {
+            return false;
+        }
+        let start = position - segment.start as usize;
+        let end = start + needle.len();
+        let ordinal = segment_at - row_index.segment_start as usize;
+        let (field, part, raw_shift) = match ordinal {
+            0 => (
+                SearchField::Label,
+                None,
+                label_shift(row).map(|shift| shift as i8),
+            ),
+            1 => {
+                let (_, shift) = value_text(row);
+                (SearchField::Value, None, shift.map(|shift| shift as i8))
+            }
+            other => (
+                SearchField::Meta,
+                (other - 2 < row.meta.len()).then_some(other - 2),
+                None,
+            ),
+        };
+        push_search_match(
+            out,
+            row,
+            field,
+            part,
+            start,
+            end,
+            raw_shift.map(isize::from),
+        );
+        at += relative + needle.len();
+    }
+    true
+}
+
 fn push_field_matches(
     out: &mut Vec<SearchMatch>,
     row: &Row,
@@ -182,21 +379,7 @@ fn push_field_matches(
         if out.len() >= MAX_SEARCH_MATCHES {
             return false;
         }
-        let shift = raw_shift.and_then(|shift| {
-            let raw_start = (start as isize).checked_add(shift)?;
-            let raw_end = (end as isize).checked_add(shift)?;
-            Some((raw_start as usize, raw_end as usize))
-        });
-        out.push(SearchMatch {
-            row_id: row.id.clone(),
-            field,
-            part,
-            start,
-            end,
-            raw_start: shift.map(|(value, _)| value),
-            raw_end: shift.map(|(_, value)| value),
-            replaceable: shift.is_some(),
-        });
+        push_search_match(out, row, field, part, start, end, raw_shift);
     }
     true
 }
@@ -209,27 +392,14 @@ pub fn search_rows(
 ) -> Result<SearchResult, SearchError> {
     let trimmed = if options.regex { query } else { query.trim() };
     if trimmed.is_empty() {
-        return Ok(SearchResult {
-            matches: Vec::new(),
-            total: 0,
-            limited: false,
-        });
+        return Ok(empty_search_result());
     }
     let matcher = Matcher::compile(trimmed, options)?;
     let mut matches = Vec::new();
     let mut limited = false;
     'rows: for row in rows {
         let (value, value_shift) = value_text(row);
-        let label_shift = if row.kind == "container"
-            && row
-                .short_name
-                .as_deref()
-                .is_some_and(|name| name.starts_with(row.label.as_str()))
-        {
-            Some(0)
-        } else {
-            None
-        };
+        let shift = label_shift(row);
         if !push_field_matches(
             &mut matches,
             row,
@@ -237,7 +407,7 @@ pub fn search_rows(
             None,
             &row.label,
             &matcher,
-            label_shift,
+            shift,
         ) {
             limited = true;
             break 'rows;
@@ -262,6 +432,116 @@ pub fn search_rows(
                 Some(index),
                 &part.text,
                 &matcher,
+                None,
+            ) {
+                limited = true;
+                break 'rows;
+            }
+        }
+    }
+    let total = matches.len();
+    Ok(SearchResult {
+        matches,
+        total,
+        limited,
+    })
+}
+
+fn empty_search_result() -> SearchResult {
+    SearchResult {
+        matches: Vec::new(),
+        total: 0,
+        limited: false,
+    }
+}
+
+/// True when the existing matcher can answer from the plain ASCII haystack.
+pub fn is_plain_query(query: &str, options: &SearchOptions) -> bool {
+    if options.regex || options.whole_word || options.case_sensitive || !query.is_ascii() {
+        return false;
+    }
+    !query.trim().is_empty()
+}
+
+/// Searches one engine document, lazily reusing its plain-literal
+/// case-insensitive haystack. Non-plain queries and non-ASCII rows use the
+/// existing matcher; the engine warms the haystack after the first plain answer.
+pub fn search_document(
+    rows: &[Row],
+    haystack: &mut Option<SearchHaystack>,
+    query: &str,
+    options: &SearchOptions,
+) -> Result<SearchResult, SearchError> {
+    let trimmed = if options.regex { query } else { query.trim() };
+    if trimmed.is_empty() {
+        return Ok(empty_search_result());
+    }
+    if !is_plain_query(query, options) {
+        return search_rows(rows, query, options);
+    }
+    if haystack.is_none() {
+        *haystack = Some(SearchHaystack::build(rows));
+    }
+    let index = haystack.as_ref().expect("built above");
+    search_rows_plain(rows, index, trimmed, options)
+}
+
+fn search_rows_plain(
+    rows: &[Row],
+    index: &SearchHaystack,
+    trimmed: &str,
+    options: &SearchOptions,
+) -> Result<SearchResult, SearchError> {
+    let needle = trimmed.to_ascii_lowercase();
+    let mut matcher: Option<Matcher> = None;
+    let mut matches = Vec::new();
+    let mut limited = false;
+    'rows: for (row, indexed) in rows.iter().zip(index.rows.iter()) {
+        if let Some(row_index) = indexed {
+            if !push_haystack_matches(&mut matches, row, index, *row_index, &needle) {
+                limited = true;
+                break 'rows;
+            }
+            continue;
+        }
+        if matcher.is_none() {
+            matcher = Some(Matcher::compile(trimmed, options)?);
+        }
+        let compiled = matcher.as_ref().expect("compiled above");
+        let (value, value_shift) = value_text(row);
+        let shift = label_shift(row);
+        if !push_field_matches(
+            &mut matches,
+            row,
+            SearchField::Label,
+            None,
+            &row.label,
+            compiled,
+            shift,
+        ) {
+            limited = true;
+            break 'rows;
+        }
+        if !push_field_matches(
+            &mut matches,
+            row,
+            SearchField::Value,
+            None,
+            value,
+            compiled,
+            value_shift,
+        ) {
+            limited = true;
+            break 'rows;
+        }
+        for (part_index, part) in row.meta.iter().enumerate() {
+            if !push_field_matches(
+                &mut matches,
+                row,
+                SearchField::Meta,
+                Some(part_index),
+                &part.text,
+                compiled,
                 None,
             ) {
                 limited = true;
@@ -789,5 +1069,104 @@ mod tests {
         let changed =
             search_diff(&document, "one", &SearchOptions::default(), true).expect("valid pattern");
         assert!(changed.matches.len() <= result.matches.len());
+    }
+
+    fn assert_same_search(document: &mut Document, query: &str, options: &SearchOptions) {
+        let expected = search_rows(document.rows(), query, options).expect("valid pattern");
+        let actual = document.search(query, options).expect("valid pattern");
+        assert_eq!(
+            serde_json::to_value(&actual).unwrap(),
+            serde_json::to_value(&expected).unwrap(),
+            "query {query:?} with {options:?}"
+        );
+    }
+
+    #[test]
+    fn plain_haystack_matches_the_existing_matcher_semantics() {
+        let mut document = document();
+        let default = SearchOptions::default();
+        for query in [
+            "alpha",
+            "ALPHA",
+            "alpha one",
+            "a",
+            "Container",
+            ".",
+            "\\",
+            "alpha one ALPHA",
+        ] {
+            assert_same_search(&mut document, query, &default);
+        }
+        assert_same_search(
+            &mut document,
+            "Al.*Container",
+            &SearchOptions {
+                regex: true,
+                ..SearchOptions::default()
+            },
+        );
+        assert_same_search(
+            &mut document,
+            "alpha",
+            &SearchOptions {
+                whole_word: true,
+                ..SearchOptions::default()
+            },
+        );
+        assert_same_search(
+            &mut document,
+            "ALPHA",
+            &SearchOptions {
+                case_sensitive: true,
+                ..SearchOptions::default()
+            },
+        );
+    }
+
+    #[test]
+    fn non_ascii_rows_and_queries_fall_back_to_the_existing_matcher() {
+        let mut document = Document::new(document().text().as_str().replace(
+            "<VALUE>alpha one ALPHA</VALUE>",
+            "<VALUE>café alpha one</VALUE>",
+        ));
+        let default = SearchOptions::default();
+        for query in ["alpha", "ALPHA", "café", "CAFÉ", "cafe", "one"] {
+            assert_same_search(&mut document, query, &default);
+        }
+        assert_same_search(
+            &mut document,
+            "caf.",
+            &SearchOptions {
+                regex: true,
+                ..SearchOptions::default()
+            },
+        );
+    }
+
+    #[test]
+    fn edits_drop_the_haystack_and_keep_results_identical() {
+        let mut document = document();
+        let default = SearchOptions::default();
+        assert_same_search(&mut document, "alpha", &default);
+        let marker = "<VALUE>alpha one ALPHA</VALUE>";
+        let start = document.text().as_str().find(marker).expect("value") + "<VALUE>".len();
+        let end = start + "alpha one ALPHA".len();
+        let patch = document.apply_change(start, end, "beta one BETA");
+        assert!(!patch.rows.is_empty());
+        assert_same_search(&mut document, "alpha", &default);
+        assert_same_search(&mut document, "beta", &default);
+    }
+
+    #[test]
+    fn limited_flag_matches_the_existing_matcher_at_the_match_cap() {
+        let value = "a".repeat(MAX_SEARCH_MATCHES + 1);
+        let mut document = Document::new(format!(
+            r#"<AUTOSAR><AR-PACKAGES><AR-PACKAGE><SHORT-NAME>P</SHORT-NAME><ELEMENTS><ECUC-MODULE-CONFIGURATION-VALUES><SHORT-NAME>M</SHORT-NAME><DEFINITION-REF DEST="ECUC-MODULE-DEF">/P/M</DEFINITION-REF><CONTAINERS><ECUC-CONTAINER-VALUE><SHORT-NAME>C</SHORT-NAME><DEFINITION-REF DEST="ECUC-PARAM-CONF-CONTAINER-DEF">/P/M/C</DEFINITION-REF><PARAMETER-VALUES><ECUC-TEXTUAL-PARAM-VALUE><DEFINITION-REF DEST="ECUC-STRING-PARAM-DEF">/P/M/C/Name</DEFINITION-REF><VALUE>{value}</VALUE></ECUC-TEXTUAL-PARAM-VALUE></PARAMETER-VALUES></ECUC-CONTAINER-VALUE></CONTAINERS></ECUC-MODULE-CONFIGURATION-VALUES></ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>"#
+        ));
+        let default = SearchOptions::default();
+        assert_same_search(&mut document, "a", &default);
+        let result = document.search("a", &default).expect("valid pattern");
+        assert_eq!(result.total, MAX_SEARCH_MATCHES);
+        assert!(result.limited);
     }
 }

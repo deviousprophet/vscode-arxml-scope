@@ -28,7 +28,7 @@ import type {
 } from '../../core/index/indexModel';
 import type { ElementResolution } from '../../core/index/workspaceView';
 import type { Range } from '../../core/ecuc/model';
-import { EXPECTED_PROTOCOL, EngineError, type EngineClient } from './engineClient';
+import { EXPECTED_PROTOCOL, EngineError, type EngineClient, type EngineChunk, type WorkPriority } from './engineClient';
 import type { EngineHealth, EngineStateListener } from './engineHealth';
 
 export { EXPECTED_PROTOCOL };
@@ -64,6 +64,10 @@ export interface EngineRowPatch {
 	rows: EcucRow[];
 	/** False when rows did not shift, so the page can replace them in place. */
 	structural: boolean;
+	/** Additive protocol metadata: the engine's localized path or its full fallback. */
+	reparse?: 'full' | 'local';
+	/** Why the engine took its full rescan path; absent on localized patches. */
+	reparseReason?: string;
 }
 
 /**
@@ -187,6 +191,13 @@ export interface EngineTextHover {
 	range: Range;
 }
 
+/** One parsed `doc.rows` chunk delivered before the stream finishes. */
+export interface EngineRowChunk {
+	rows: EcucRow[];
+	total?: number;
+	last: boolean;
+}
+
 export interface CoreEngine {
 	readonly kind: EngineKind;
 	/** The protocol version the running engine reported during the handshake. */
@@ -197,19 +208,24 @@ export interface CoreEngine {
 	/** Applies text changes; `patch` is absent when the answer was not a row patch. */
 	updateDocument(docId: number, edits: readonly EngineTextChange[]): Promise<EngineRowPatch | undefined>;
 	/** The document's full row store, with definition metadata from the engine workspace. */
-	documentRows(docId: number, options: EngineRowOptions): Promise<EcucRow[]>;
+	documentRows(
+		docId: number,
+		options: EngineRowOptions,
+		onChunk?: (chunk: EngineRowChunk) => void
+	): Promise<EcucRow[]>;
 	/** The workspace-index projection for an open document, built without re-reading XML. */
 	indexProjection?(docId: number, file: string): Promise<FileIndex>;
 	/** The projection for an open document selected by its URI. */
 	projectionFor?(uri: string): Promise<FileIndex | undefined>;
 	/** Parses one supplied text and answers its engine projection. */
-	loadWorkspace(uri: string, text: string): Promise<FileIndex>;
+	loadWorkspace(uri: string, text: string, priority?: WorkPriority): Promise<FileIndex>;
 	/** Parses one text without changing the engine workspace index. */
 	parseWorkspaceFile(uri: string, text: string): Promise<FileIndex>;
 	/** Parses one batch of supplied texts; `reset` clears the workspace first. */
 	loadWorkspaceMany(
 		files: readonly { uri: string; text: string }[],
-		reset: boolean
+		reset: boolean,
+		priority?: WorkPriority
 	): Promise<FileIndex[]>;
 	/** The engine workspace as a read-only `FileIndex[]` projection. */
 	workspaceSnapshot(): Promise<FileIndex[]>;
@@ -326,14 +342,18 @@ function documentId(chunk: { header: Record<string, unknown> }): number {
 	return docId;
 }
 
-/** Uploads one large document in raw byte chunks and returns its process document id. */
-async function openChunked(
+/** Uploads one chunked payload; aborts the upload on any failure. */
+async function uploadChunked(
 	client: EngineClient,
-	uri: string,
-	options: EngineRowOptions,
-	bytes: Buffer
-): Promise<number> {
-	const begin = await client.request('doc.open.begin', { uri, options });
+	beginOp: string,
+	beginHeader: Record<string, unknown>,
+	chunkOp: string,
+	endOp: string,
+	bytes: Buffer,
+	timeoutMs: number | undefined,
+	priority: WorkPriority | undefined
+): Promise<EngineChunk> {
+	const begin = await client.request(beginOp, beginHeader, undefined, timeoutMs, priority);
 	const uploadId = begin.header.uploadId;
 	if (typeof uploadId !== 'number') {
 		throw new Error('engine did not return an upload id');
@@ -341,17 +361,58 @@ async function openChunked(
 	try {
 		for (let seq = 0, at = 0; at < bytes.length; seq++, at += UPLOAD_CHUNK) {
 			await client.request(
-				'doc.open.chunk',
+				chunkOp,
 				{ uploadId, seq },
-				bytes.subarray(at, Math.min(at + UPLOAD_CHUNK, bytes.length))
+				bytes.subarray(at, Math.min(at + UPLOAD_CHUNK, bytes.length)),
+				timeoutMs,
+				priority
 			);
 		}
-		const opened = await client.request('doc.open.end', { uploadId }, undefined, 120_000);
-		return documentId(opened);
+		return await client.request(endOp, { uploadId }, undefined, 120_000, priority);
 	} catch (error) {
 		void client.request('upload.abort', { uploadId }, undefined, 2_000).catch(() => undefined);
 		throw error;
 	}
+}
+
+/** Uploads one large document in raw byte chunks and returns its process document id. */
+async function openChunked(
+	client: EngineClient,
+	uri: string,
+	options: EngineRowOptions,
+	bytes: Buffer
+): Promise<number> {
+	const opened = await uploadChunked(
+		client,
+		'doc.open.begin',
+		{ uri, options },
+		'doc.open.chunk',
+		'doc.open.end',
+		bytes,
+		undefined,
+		undefined
+	);
+	return documentId(opened);
+}
+
+/** Uploads one large workspace file in raw chunks and returns its projection. */
+async function loadWorkspaceChunked(
+	client: EngineClient,
+	uri: string,
+	bytes: Buffer,
+	priority?: WorkPriority
+): Promise<FileIndex> {
+	const loaded = await uploadChunked(
+		client,
+		'index.load.begin',
+		{ uri },
+		'index.load.chunk',
+		'index.load.end',
+		bytes,
+		30_000,
+		priority
+	);
+	return parseJson<FileIndex>(loaded);
 }
 
 function hasSides(envelope: Record<string, unknown>): boolean {
@@ -406,28 +467,61 @@ export function createEngine(client: EngineClient, version: string): CoreEngine 
 			}
 			return parseJson<EngineRowPatch>(updated);
 		},
-		documentRows: async (docId, options) => {
-			const chunks = await client.requestStream('doc.rows', { docId, options }, undefined, 60_000);
-			return chunks.flatMap((chunk) => parseJson<EcucRow[]>(chunk));
+		documentRows: async (docId, options, onChunk) => {
+			const parsed: EcucRow[][] = [];
+			const chunks = await client.requestStream(
+				'doc.rows',
+				{ docId, options },
+				undefined,
+				60_000,
+				onChunk === undefined
+					? undefined
+					: (chunk) => {
+							const rows = parseJson<EcucRow[]>(chunk);
+							parsed.push(rows);
+							onChunk({
+								rows,
+								total: chunk.header.chunk?.total,
+								last: chunk.header.chunk?.last === true
+							});
+						}
+			);
+			return chunks.flatMap((chunk, index) => parsed[index] ?? parseJson<EcucRow[]>(chunk));
 		},
 		indexProjection: async (docId, file) => {
 			const projected = await client.request('doc.index', { docId, file });
 			return parseJson<FileIndex>(projected);
 		},
-		loadWorkspace: async (uri, text) => {
-			const loaded = await client.request('index.load', { uri }, text, 60_000);
+		loadWorkspace: async (uri, text, priority) => {
+			if (Buffer.byteLength(text) > DATAGRAM_LIMIT) {
+				return loadWorkspaceChunked(client, uri, Buffer.from(text, 'utf8'), priority);
+			}
+			const loaded = await client.request('index.load', { uri }, text, 60_000, priority);
 			return parseJson<FileIndex>(loaded);
 		},
 		parseWorkspaceFile: async (uri, text) => {
 			const parsed = await client.request('index.file', { uri }, text, 60_000);
 			return parseJson<FileIndex>(parsed);
 		},
-		loadWorkspaceMany: async (files, reset) => {
+		loadWorkspaceMany: async (files, reset, priority) => {
+			if (files.length === 1 && Buffer.byteLength(files[0].text) > DATAGRAM_LIMIT) {
+				if (reset) {
+					await client.request('index.loadMany', { reset: true }, '[]', 60_000, priority);
+				}
+				const file = await loadWorkspaceChunked(
+					client,
+					files[0].uri,
+					Buffer.from(files[0].text, 'utf8'),
+					priority
+				);
+				return [file];
+			}
 			const loaded = await client.request(
 				'index.loadMany',
 				{ reset },
 				JSON.stringify(files),
-				120_000
+				120_000,
+				priority
 			);
 			return parseJson<FileIndex[]>(loaded);
 		},
