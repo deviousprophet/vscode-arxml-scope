@@ -1,2 +1,0 @@
-{"file": ".trellis/spec/frontend/editor-lifecycle.md", "reason": "Verify supervision/dispose contract and stable-handle rules"}
-{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Child gate list and no-suppressed-gate discipline"}
