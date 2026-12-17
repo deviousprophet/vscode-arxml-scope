@@ -22,7 +22,13 @@ import type {
 	IndexStats
 } from '../../core/index/indexModel';
 import type { ElementResolution } from '../../core/index/workspaceView';
-import { EngineError, EXPECTED_PROTOCOL, type EngineClient, type EngineSpawner } from './engineClient';
+import {
+	EngineError,
+	EXPECTED_PROTOCOL,
+	type EngineClient,
+	type EngineSpawner,
+	type WorkPriority
+} from './engineClient';
 import {
 	createEngine,
 	type CoreEngine,
@@ -313,8 +319,8 @@ export class EngineSupervisor implements CoreEngine {
 		return undefined;
 	}
 
-	public async loadWorkspace(uri: string, text: string): Promise<FileIndex> {
-		return this.withEngine((engine) => engine.loadWorkspace(uri, text));
+	public async loadWorkspace(uri: string, text: string, priority?: WorkPriority): Promise<FileIndex> {
+		return this.withEngine((engine) => engine.loadWorkspace(uri, text, priority));
 	}
 
 	public async parseWorkspaceFile(uri: string, text: string): Promise<FileIndex> {
@@ -323,9 +329,10 @@ export class EngineSupervisor implements CoreEngine {
 
 	public async loadWorkspaceMany(
 		files: readonly { uri: string; text: string }[],
-		reset: boolean
+		reset: boolean,
+		priority?: WorkPriority
 	): Promise<FileIndex[]> {
-		return this.withEngine((engine) => engine.loadWorkspaceMany(files, reset));
+		return this.withEngine((engine) => engine.loadWorkspaceMany(files, reset, priority));
 	}
 
 	public async workspaceSnapshot(): Promise<FileIndex[]> {
@@ -586,6 +593,9 @@ export class EngineSupervisor implements CoreEngine {
 		}
 		this.startedAt = Date.now();
 		this.failedProcess = false;
+		// A new process has no crashed document; a failure attributed before the
+		// restart must not quarantine an unrelated file on a later idle exit.
+		this.failedUri = undefined;
 		this.setState('running');
 	}
 
@@ -879,9 +889,10 @@ export async function createEngineSupervisor(options: EngineSupervisorOptions): 
 			patchDiff: (left, right, edit) => supervisor.patchDiff(left, right, edit),
 			planCopy: (request) => supervisor.planCopy(request),
 			projectionFor: (uri) => supervisor.projectionFor(uri),
-			loadWorkspace: (uri, text) => supervisor.loadWorkspace(uri, text),
+			loadWorkspace: (uri, text, priority) => supervisor.loadWorkspace(uri, text, priority),
 			parseWorkspaceFile: (uri, text) => supervisor.parseWorkspaceFile(uri, text),
-			loadWorkspaceMany: (files, reset) => supervisor.loadWorkspaceMany(files, reset),
+			loadWorkspaceMany: (files, reset, priority) =>
+				supervisor.loadWorkspaceMany(files, reset, priority),
 			workspaceSnapshot: () => supervisor.workspaceSnapshot(),
 			removeWorkspace: (uri) => supervisor.removeWorkspace(uri),
 			workspaceStats: () => supervisor.workspaceStats(),

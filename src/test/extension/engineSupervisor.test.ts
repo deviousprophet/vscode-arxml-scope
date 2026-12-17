@@ -13,6 +13,10 @@ import { formatEngineHealth } from '../../host/engine/engineHealth';
 
 const ROW_OPTIONS = { sort: 'all' as const, sortExcept: [] };
 
+function emptyFileIndex(uri: string): Record<string, unknown> {
+	return { uri, lineStarts: [], elements: [], references: [], definitions: [], packages: [] };
+}
+
 class FakeClient {
 	public closed = false;
 	public readonly pid: number;
@@ -23,6 +27,8 @@ class FakeClient {
 	private nextDocument = 1;
 	/** Crash the process instead of answering the update for this engine doc id. */
 	public crashOnUpdate: number | undefined;
+	/** Last priority lane passed to each workspace load op. */
+	public readonly lanes = new Map<string, string | undefined>();
 	private readonly onExit: ((error: EngineError) => void) | undefined;
 
 	public constructor(onExit?: (error: EngineError) => void, pid = 100) {
@@ -84,10 +90,28 @@ class FakeClient {
 			this.chunk(
 				{ chunk: { seq: 0, last: true, total: 2 } },
 				Buffer.from(JSON.stringify([{ id: 'a' }, { id: 'b' }]))
+			),
+		'index.load': (header) =>
+			this.chunk({}, Buffer.from(JSON.stringify(emptyFileIndex(String(header.uri))))),
+		'index.loadMany': (header, body) =>
+			this.chunk(
+				{},
+				Buffer.from(
+					JSON.stringify(
+						header.reset === true ? [] : (JSON.parse(String(body ?? '[]')) as Array<{ uri: string }>).map((file) => emptyFileIndex(file.uri))
+					)
+				)
 			)
 	};
 
-	public async request(op: string, header: Record<string, unknown> = {}, body?: string | Buffer): Promise<EngineChunk> {
+	public async request(
+		op: string,
+		header: Record<string, unknown> = {},
+		body?: string | Buffer,
+		_timeoutMs?: number,
+		priority?: string
+	): Promise<EngineChunk> {
+		this.lanes.set(op, priority);
 		const handler = this.handlers[op];
 		return handler === undefined ? this.chunk({ ok: true }) : handler(header, body);
 	}
@@ -357,6 +381,45 @@ suite('engine supervisor', () => {
 				() => engine.planEdit(left, { kind: 'value', nodeId: 'n', value: '2' }),
 				/unknown document/
 			);
+		} finally {
+			engine.dispose();
+		}
+	});
+
+	test('a failed open does not leak its uri into a later idle exit', async () => {
+		const { clients, start } = fakeSpawner();
+		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
+		try {
+			clients[0].failOpenUri = 'mem://right.arxml';
+			await assert.rejects(
+				() => engine.openDocument('mem://right.arxml', () => '<B/>', ROW_OPTIONS),
+				/engine exited/
+			);
+			await waitForClients(clients, 2);
+			await waitForRunning(engine);
+			engine.clearQuarantine?.('mem://right.arxml');
+
+			clients[1].crash();
+			await waitForClients(clients, 3);
+			await waitForRunning(engine);
+			assert.strictEqual(
+				engine.quarantineFor?.('mem://right.arxml'),
+				undefined,
+				'an idle exit must not reuse a failure from the previous process'
+			);
+		} finally {
+			engine.dispose();
+		}
+	});
+
+	test('workspace loads forward their priority lane', async () => {
+		const { clients, start } = fakeSpawner();
+		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
+		try {
+			await engine.loadWorkspace('mem://a.arxml', '<A/>', 'demand');
+			await engine.loadWorkspaceMany([{ uri: 'mem://b.arxml', text: '<B/>' }], false, 'background');
+			assert.strictEqual(clients[0].lanes.get('index.load'), 'demand');
+			assert.strictEqual(clients[0].lanes.get('index.loadMany'), 'background');
 		} finally {
 			engine.dispose();
 		}

@@ -2496,6 +2496,13 @@ function startNativeFind(
 
 function applyNativeFindResult(requestId: number, result: FindResult, error?: string): void {
 	nativeFind.applyResult(requestId, result, error);
+	// A partial answer is cached for display and normally replaced when the row
+	// stream completes. If the stream already finished, no later prefix will
+	// invalidate it, so drop the stale prefix and ask once more.
+	if (result.partial === true && pendingRows === undefined) {
+		nativeFind.invalidate();
+		refreshRevealedFind();
+	}
 }
 
 function nativeFindMatches(result: { matches: FindMatch[] }, error: string | undefined): MonacoFindMatch[] {

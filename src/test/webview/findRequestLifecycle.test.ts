@@ -322,6 +322,10 @@ suite('find request lifecycle', () => {
 		assert.ok(/nativeFind\.request\(query, options\)/.test(source), 'the bridge requests through it');
 		assert.ok(/nativeFind\.applyResult\(requestId, result, error\)/.test(source), 'results settle through it');
 		assert.ok(/nativeFind\.invalidate\(\)/.test(source), 'invalidation clears through it');
+		assert.ok(
+			/result\.partial === true && pendingRows === undefined/.test(source),
+			'a late partial answer re-asks once the row stream has finished'
+		);
 		assert.ok(!/nativeFindRequested|nativeFindCache/.test(source), 'no request or cache map bypasses it');
 	});
 });
