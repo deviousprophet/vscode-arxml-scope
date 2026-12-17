@@ -57,7 +57,7 @@ function stubPanel(): StubPanel {
 }
 
 suite('provider definitions (extension)', () => {
-	test('an index change does not re-push the open document', async () => {
+	test('REC-18 an index change does not re-push the open document', async () => {
 		let listener: (() => void) | undefined;
 		const source: DefinitionSource = {
 			subscribe: (next) => {

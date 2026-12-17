@@ -113,7 +113,7 @@ function match(rowId: string): FindMatch {
 }
 
 suite('find request lifecycle', () => {
-	test('a dropped host answer reaches the deadline and the same query posts again', () => {
+	test('REC-35 a dropped host answer reaches the deadline and the same query posts again', () => {
 		const clock = fakeTimers();
 		try {
 			const page = pageCode();
@@ -141,7 +141,7 @@ suite('find request lifecycle', () => {
 		}
 	});
 
-	test('a host answer settles once, caches the outcome and ignores a late duplicate', () => {
+	test('REC-36 a host answer settles once, caches the outcome and ignores a late duplicate', () => {
 		const clock = fakeTimers();
 		try {
 			const page = pageCode();
@@ -169,7 +169,7 @@ suite('find request lifecycle', () => {
 		}
 	});
 
-	test('a cached match answer avoids a repeat request until invalidation', () => {
+	test('REC-37 a cached match answer avoids a repeat request until invalidation', () => {
 		const clock = fakeTimers();
 		try {
 			const page = pageCode();
@@ -189,7 +189,7 @@ suite('find request lifecycle', () => {
 		}
 	});
 
-	test('invalidation clears every pending timer', () => {
+	test('REC-38 invalidation clears every pending timer', () => {
 		const clock = fakeTimers();
 		try {
 			const page = pageCode();
@@ -204,7 +204,7 @@ suite('find request lifecycle', () => {
 		}
 	});
 
-	test('20 consecutive queries each end in matches or a definitive zero', () => {
+	test('REC-39 20 consecutive queries each end in matches or a definitive zero', () => {
 		const clock = fakeTimers();
 		try {
 			const page = pageCode();
@@ -251,7 +251,7 @@ suite('find request lifecycle', () => {
 		}
 	});
 
-	test('a stale answer is dropped and the revealed query asks again at the current revision', () => {
+	test('REC-40 a stale answer is dropped and the revealed query asks again at the current revision', () => {
 		const clock = fakeTimers();
 		try {
 			const page = pageCode();
@@ -285,7 +285,7 @@ suite('find request lifecycle', () => {
 		}
 	});
 
-	test('a partial answer is replaced when the row stream completes', () => {
+	test('REC-41 a partial answer is replaced when the row stream completes', () => {
 		const clock = fakeTimers();
 		try {
 			const page = pageCode();
@@ -315,7 +315,7 @@ suite('find request lifecycle', () => {
 		}
 	});
 
-	test('source contract: the editor page delegates find requests to the lifecycle', () => {
+	test('REC-42 source contract: the editor page delegates find requests to the lifecycle', () => {
 		const source = readFileSync(join(__dirname, '../../../src/webview/editorMonaco.ts'), 'utf8');
 		assert.ok(/new FindRequestLifecycle<MonacoFindMatch>/.test(source), 'the page owns one lifecycle');
 		assert.ok(/currentRevision: \(\) => hostRevision/.test(source), 'the lifecycle sees the current revision');

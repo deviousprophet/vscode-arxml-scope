@@ -745,7 +745,7 @@ suite('plan coverage: ENG', () => {
 		});
 	});
 
-	test('an interactive request overtakes queued background index frames', async () => {
+	test('REC-12 an interactive request overtakes queued background index frames', async () => {
 		const fake = await startFakeEngine();
 		try {
 			const order: string[] = [];

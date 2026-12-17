@@ -361,7 +361,7 @@ suite('ECUC custom editor lifecycle', () => {
 		restored.dispose();
 	});
 
-	test('a find without an open engine answers with a findResult error', async () => {
+	test('REC-02 a find without an open engine answers with a findResult error', async () => {
 		const { stub } = await openFixture();
 		const posted: Array<{ type?: string; requestId?: number; result?: unknown; error?: string }> = [];
 		const webview = stub.panel.webview as unknown as {
@@ -396,7 +396,7 @@ suite('ECUC custom editor lifecycle', () => {
 		}
 	});
 
-	test('a find refused by a disposed panel resolves without an unhandled rejection', async () => {
+	test('REC-03 a find refused by a disposed panel resolves without an unhandled rejection', async () => {
 		const { stub } = await openFixture();
 		const webview = stub.panel.webview as unknown as {
 			postMessage(message: { type?: string }): PromiseLike<boolean>;
@@ -432,7 +432,7 @@ suite('ECUC custom editor lifecycle', () => {
 		}
 	});
 
-	test('find answers are cached by revision and query until the document changes', async () => {
+	test('REC-04 find answers are cached by revision and query until the document changes', async () => {
 		const options = { caseSensitive: false, wholeWord: false, regex: false };
 		const searches: Array<{ query: string; options: unknown }> = [];
 		let rowsRead = 0;
@@ -496,7 +496,7 @@ suite('ECUC custom editor lifecycle', () => {
 		}
 	});
 
-	test('find answers while rows stream are partial and never cached as final', async () => {
+	test('REC-05 find answers while rows stream are partial and never cached as final', async () => {
 		const options = { caseSensitive: false, wholeWord: false, regex: false };
 		const searches: Array<{ query: string; options: unknown }> = [];
 		let rowsRead = 0;
@@ -557,7 +557,7 @@ suite('ECUC custom editor lifecycle', () => {
 		}
 	});
 
-	test('disposing the panel during an in-flight engine open closes the produced document once', async () => {
+	test('REC-06 disposing the panel during an in-flight engine open closes the produced document once', async () => {
 		let resolveOpen: ((docId: number) => void) | undefined;
 		let openCalls = 0;
 		const closed: number[] = [];
@@ -591,7 +591,7 @@ suite('ECUC custom editor lifecycle', () => {
 		assert.deepStrictEqual(rowsRead, [], 'the disposed panel never reads engine rows');
 	});
 
-	test('disposing the document releases its engine document and leaves no duplicate close', async () => {
+	test('REC-07 disposing the document releases its engine document and leaves no duplicate close', async () => {
 		const closed: number[] = [];
 		const rowsRead: number[] = [];
 		let nextId = 20;
@@ -614,7 +614,7 @@ suite('ECUC custom editor lifecycle', () => {
 		assert.deepStrictEqual(closed, [20], 'the panel and document disposal close the id once');
 	});
 
-	test('disposing the panel releases the engine id and a reopen gets a fresh id', async () => {
+	test('REC-08 disposing the panel releases the engine id and a reopen gets a fresh id', async () => {
 		const closed: number[] = [];
 		const rowsRead: number[] = [];
 		let nextId = 30;
@@ -642,7 +642,7 @@ suite('ECUC custom editor lifecycle', () => {
 		assert.deepStrictEqual(closed, [30, 31]);
 	});
 
-	test('opening a document restarts a failed engine once and retries', async () => {
+	test('REC-09 opening a document restarts a failed engine once and retries', async () => {
 		let state: 'failed' | 'running' = 'failed';
 		let restarts = 0;
 		const transitions: string[] = [];
@@ -673,7 +673,7 @@ suite('ECUC custom editor lifecycle', () => {
 		assert.deepStrictEqual(transitions, ['restarting', 'running']);
 	});
 
-	test('the panel Reload action restarts a failed engine before reopening', async () => {
+	test('REC-10 the panel Reload action restarts a failed engine before reopening', async () => {
 		let state: 'running' | 'failed' = 'running';
 		let nextId = 50;
 		let restarts = 0;
@@ -725,7 +725,7 @@ suite('ECUC custom editor lifecycle', () => {
 		}
 	});
 
-	test('an index notify refreshes only changed selected details and repaints no rows', async () => {
+	test('REC-11 an index notify refreshes only changed selected details and repaints no rows', async () => {
 		let listener: (() => void) | undefined;
 		const refs: string[] = [];
 		let definition: DefinitionInfo = {

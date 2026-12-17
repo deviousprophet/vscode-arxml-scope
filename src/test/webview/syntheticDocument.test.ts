@@ -423,7 +423,7 @@ suite('synthetic ECUC document', () => {
 		]);
 	});
 
-	test('incremental prefix builds equal the all-at-once document across chunks', () => {
+	test('REC-43 incremental prefix builds equal the all-at-once document across chunks', () => {
 		const header = { schema: '00048', packages: ['P.Preview'] };
 		const full = buildSyntheticDocument(rows(), header);
 		const stream = createSyntheticDocumentBuilder(header);
@@ -440,7 +440,7 @@ suite('synthetic ECUC document', () => {
 		assert.deepStrictEqual(assembled.lines, full.lines);
 	});
 
-	test('incremental prefix builds place the module gap when a later module streams', () => {
+	test('REC-44 incremental prefix builds place the module gap when a later module streams', () => {
 		const first = { ...parameterRow(), kind: 'module' as const, id: 'module:m#0', label: 'A' };
 		const second = { ...parameterRow(), kind: 'module' as const, id: 'module:m#1', label: 'B' };
 		const full = buildSyntheticDocument([first, second], { schema: '00048', packages: [] });

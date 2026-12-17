@@ -157,7 +157,7 @@ function fixtureCases(): ParityCase[] {
 }
 
 suite('diff parity (TypeScript reference vs engine)', () => {
-	test('small fixtures, budget and oversized buckets match', async function () {
+	test('REC-33 small fixtures, budget and oversized buckets match', async function () {
 		this.timeout(120_000);
 		const binary = enginePath(ROOT);
 		assert.ok(existsSync(binary), 'the engine is required by the test/package build; run npm run engine:build');
@@ -171,7 +171,7 @@ suite('diff parity (TypeScript reference vs engine)', () => {
 		}
 	});
 
-	test('100 MB fixture matches', async function () {
+	test('REC-34 100 MB fixture matches', async function () {
 		this.timeout(120_000);
 		const binary = enginePath(ROOT);
 		assert.ok(existsSync(binary), 'the engine is required by the test/package build; run npm run engine:build');

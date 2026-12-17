@@ -59,10 +59,59 @@ TypeScript fallback.
   `doc.index`) serialize once and split the **JSON bytes** into frames of at most
   32 MiB; the host joins the bodies before parsing. Never chunk these by item count:
   a large workspace can exceed the 64 MiB host frame cap. `doc.rows` keeps its
-  per-chunk JSON arrays.
+  per-chunk JSON arrays. A single workspace file above the host frame limit is
+  uploaded through additive `index.load.begin`/`index.load.chunk`/`index.load.end`
+  frames mirroring `doc.open.*`; `index.upsert` restores cached `FileIndex`
+  projections without reading text.
+- Engine requests use three priority lanes: interactive `doc.*`/`text.*`/`diff.*`/
+  `copy.*`/`hello`, then demanded `index.*` work, then background `index.*` work.
+  Only one frame is in flight; the timeout starts when that frame is written.
+  Explicit background build frames wait `IDLE_MS = 750` after the last interactive
+  request, while legacy default background lookups are not gated. The host-side
+  `EngineWorkspace` queue preserves the same interactive > demand > background order
+  and replays indexed files on an engine restart.
 - Copy planning lives in Rust (`copy.plan`); `diffPanel` must not import
   `planCopy`/`planDelete`/`wrapWithAncestors` from production code. Those stay as the
   TypeScript reference implementation for the copy tests and benchmark only.
+
+### Visibility, details and streaming contracts
+
+- `documentRows` batches are revision-scoped (`revision`, `seq`, `last`); the page
+  installs each contiguous prefix incrementally and resets only on a newer revision.
+  `parseProgress` (`revision`, `phase: 'rows' | 'ready'`, `rowsDone`, `rowsTotal?`)
+  drives the non-blocking status text and restarts the boot watchdog's ready timer
+  while rows keep arriving.
+- Index notifications never repaint rows. The host posts `details`
+  (`nodeId`, optional `definition`, optional `definitionCount`) only when the selected
+  node's identity changes; the page updates that row's definition metadata in place.
+- `documentPatch` carries the engine's additive `reparse: 'local' | 'full'` and
+  optional `reparseReason`. Localized structural patches update only the affected
+  module/container rows; refused, out-of-node or legacy patches take the full rescan
+  path and log one `[boot] <file> reparse: full (<reason>)` line per document.
+- Workspace indexing uses per-file stat stamps and 32 MiB load windows (bounded 4 MiB
+  batches) with reset once for a fresh build; validation waits for a complete rebuild
+  and settles only when the index revision or validation settings change. The open
+  file, its directory siblings and engine-reported related targets form a bounded
+  demand set (max 200) that is served ahead of background batches.
+
+### Find, freshness and recovery contracts
+
+- Find requests are deadline-bound at the page (`FIND_TIMEOUT_MS = 35_000`): every
+  posted request settles once into matches, a definitive zero, an error or one
+  timeout notice; the 2 s hint is non-blocking. `postFindError` swallows a disposed
+  panel's `postMessage` rejection.
+- Page cache entries are revision-stamped (`{ matches, revision }`); a stale answer
+  older than the current page revision is dropped and the revealed query is re-asked.
+  The host caches `query + options` per document revision (cap 32), never caches
+  partial answers while rows stream (`partial: true`), and clears on version change
+  or session release. Engine search uses a lazily warmed ASCII haystack for plain
+  literal case-insensitive ASCII queries and falls back to the existing matcher for
+  regex, whole-word, case-sensitive, non-ASCII or non-ASCII rows.
+- Panel/document disposal releases its borrowed engine document id idempotently;
+  `openEngineDocument` reacts to an unavailable/failed engine with one restart and
+  retry, and Reload/reopen restarts a failed process before reopening. Quarantine is
+  attributed to the replayed document on process failure and is cleared after a
+  successful restart.
 
 ### Find and replace
 

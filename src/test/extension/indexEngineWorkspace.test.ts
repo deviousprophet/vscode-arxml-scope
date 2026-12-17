@@ -216,7 +216,7 @@ suite('engine workspace (extension)', () => {
 		);
 	});
 
-	test('restored projections replay through upsert without reading text', async () => {
+	test('REC-19 restored projections replay through upsert without reading text', async () => {
 		const engine = new FakeWorkspaceEngine();
 		const reloaded: string[] = [];
 		const workspace = new EngineWorkspace(engine, async (uris) => {
@@ -387,7 +387,7 @@ suite('engine workspace files (extension)', function () {
 		}
 	});
 
-	test('queued demand index work and doc.open frames precede the background backlog', async () => {
+	test('REC-20 queued demand index work and doc.open frames precede the background backlog', async () => {
 		interface ScriptedHeader {
 			id: number;
 			op: string;

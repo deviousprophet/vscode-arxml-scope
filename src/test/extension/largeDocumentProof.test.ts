@@ -168,7 +168,7 @@ register('LARGE-DOCUMENT-PROOF (opt-in)', function () {
 		}
 	});
 
-	test('100 MB workspace index load uses chunked upload and answers a projection', async () => {
+	test('REC-31 100 MB workspace index load uses chunked upload and answers a projection', async () => {
 		const targetMiB = Number(process.env.ARXML_LARGE_DOC_PROOF_MIB ?? '100');
 		const moduleCount = Math.max(1, Math.round((targetMiB * DEFAULT_FIXTURE_MODULES) / DEFAULT_FIXTURE_MIB));
 		const text = buildEcucArxml('left', { moduleCount });

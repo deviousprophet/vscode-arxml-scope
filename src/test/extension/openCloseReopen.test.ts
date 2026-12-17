@@ -87,7 +87,7 @@ async function waitFor(
 }
 
 suite('ARXML Scope open close reopen', () => {
-	test('closing during boot then opening another fixture leaves the engine usable', async () => {
+	test('REC-32 closing during boot then opening another fixture leaves the engine usable', async () => {
 		assert.ok(fs.existsSync(enginePath(repoRoot)), 'run npm run engine:build before the suite');
 		const engine: CoreEngine = await resolveEngine(repoRoot);
 		try {

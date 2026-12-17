@@ -303,7 +303,7 @@ suite('engine supervisor', () => {
 		}
 	});
 
-	test('closing a document deletes its host id before the close frame and ignores unknown ids', async () => {
+	test('REC-15 closing a document deletes its host id before the close frame and ignores unknown ids', async () => {
 		const { clients, start } = fakeSpawner();
 		const supervisor = new EngineSupervisor({ binary: 'fake', root: '/', start });
 		try {
@@ -322,7 +322,7 @@ suite('engine supervisor', () => {
 		}
 	});
 
-	test('a process failure while replaying an open quarantines the replayed document', async () => {
+	test('REC-16 a process failure while replaying an open quarantines the replayed document', async () => {
 		const { clients, start } = fakeSpawner();
 		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
 		try {
@@ -371,7 +371,7 @@ suite('engine supervisor', () => {
 		assert.strictEqual(clients.length, 1, 'no process was spawned after dispose');
 	});
 
-	test('documentRows forwards each chunk and returns the flattened rows', async () => {
+	test('REC-17 documentRows forwards each chunk and returns the flattened rows', async () => {
 		const { start } = fakeSpawner();
 		const engine = await createEngineSupervisor({ binary: 'fake', root: '/', start });
 		try {

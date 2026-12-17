@@ -285,7 +285,7 @@ suite('index service rebuild race (extension)', function () {
 		}
 	});
 
-	test('a key that arrives mid-build is read once during drain', async () => {
+	test('REC-21 a key that arrives mid-build is read once during drain', async () => {
 		const uri = vscode.Uri.file(path.join(workspaceRoot(), `index-drain-${Date.now()}.arxml`));
 		fs.writeFileSync(uri.fsPath, module('OLD'));
 		const handle = await startService();
@@ -345,7 +345,7 @@ suite('index service rebuild race (extension)', function () {
 		}
 	});
 
-	test('editing one file of many re-reads only that file and matches a clean build', async () => {
+	test('REC-22 editing one file of many re-reads only that file and matches a clean build', async () => {
 		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 		const first = path.join(workspaceRoot(), `index-incremental-a-${suffix}.arxml`);
 		const secondPath = path.join(workspaceRoot(), `index-incremental-b-${suffix}.arxml`);
@@ -394,7 +394,7 @@ suite('index service rebuild race (extension)', function () {
 		}
 	});
 
-	test('windowed load covers every window and resets only the first', async () => {
+	test('REC-23 windowed load covers every window and resets only the first', async () => {
 		assert.strictEqual(WINDOW_BYTES, 32 * 1024 * 1024);
 		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 		const paths = [1, 2, 3].map((n) =>
@@ -426,7 +426,7 @@ suite('index service rebuild race (extension)', function () {
 		}
 	});
 
-	test('a superseding build resumes without rereading completed windows', async () => {
+	test('REC-24 a superseding build resumes without rereading completed windows', async () => {
 		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 		const paths = [1, 2, 3].map((n) =>
 			path.join(workspaceRoot(), `index-cancel-${n}-${suffix}.arxml`)
@@ -479,7 +479,7 @@ suite('index service rebuild race (extension)', function () {
 		}
 	});
 
-	test('cache restore reads zero unchanged files and only changed ones after restart', async () => {
+	test('REC-25 cache restore reads zero unchanged files and only changed ones after restart', async () => {
 		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 		const paths = [1, 2, 3].map((n) =>
 			path.join(workspaceRoot(), `index-cache-${n}-${suffix}.arxml`)
@@ -529,7 +529,7 @@ suite('index service rebuild race (extension)', function () {
 		}
 	});
 
-	test('prioritize marks the opened file and its directory siblings, not unrelated files', async () => {
+	test('REC-26 prioritize marks the opened file and its directory siblings, not unrelated files', async () => {
 		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 		const packageDir = path.join(workspaceRoot(), `index-demand-pkg-${suffix}`);
 		const otherDir = path.join(workspaceRoot(), `index-demand-other-${suffix}`);
@@ -583,7 +583,7 @@ suite('index service rebuild race (extension)', function () {
 		}
 	});
 
-	test('demand cap keeps the opened directory only and reports truncation', async () => {
+	test('REC-27 demand cap keeps the opened directory only and reports truncation', async () => {
 		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 		const capDir = path.join(workspaceRoot(), `index-demand-cap-${suffix}`);
 		fs.mkdirSync(capDir, { recursive: true });
@@ -610,7 +610,7 @@ suite('index service rebuild race (extension)', function () {
 		}
 	});
 
-	test('demand-first rebuild batches put demand files first and match a clean build', async () => {
+	test('REC-28 demand-first rebuild batches put demand files first and match a clean build', async () => {
 		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 		const packageDir = path.join(workspaceRoot(), `zz-demand-order-${suffix}`);
 		fs.mkdirSync(packageDir, { recursive: true });
@@ -691,7 +691,7 @@ suite('index service rebuild race (extension)', function () {
 		}
 	});
 
-	test('a preempted rebuild never reports a file indexed without its projection', async () => {
+	test('REC-29 a preempted rebuild never reports a file indexed without its projection', async () => {
 		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 		const files = [0, 1, 2, 3].map((index) =>
 			path.join(workspaceRoot(), `index-preempt-${suffix}-${index}.arxml`)
@@ -735,7 +735,7 @@ suite('index service rebuild race (extension)', function () {
 		}
 	});
 
-	test('a demand re-read supersedes the cached projection before the next lookup', async () => {
+	test('REC-30 a demand re-read supersedes the cached projection before the next lookup', async () => {
 		const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 		const file = path.join(workspaceRoot(), `index-demand-fresh-${suffix}.arxml`);
 		fs.writeFileSync(file, module('Old'));

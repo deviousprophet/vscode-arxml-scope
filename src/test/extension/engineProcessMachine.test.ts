@@ -93,7 +93,7 @@ suite('engine process machine', () => {
 		}
 	});
 
-	test('requestStream delivers each chunk to the callback before the reply finishes', async () => {
+	test('REC-13 requestStream delivers each chunk to the callback before the reply finishes', async () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-stream-engine-'));
 		const script = path.join(dir, 'stream-engine.cjs');
 		fs.writeFileSync(script, STREAMING_FAKE_ENGINE);
@@ -125,7 +125,7 @@ suite('engine process machine', () => {
 		}
 	});
 
-	test('a throwing chunk callback rejects its request and lets the queue continue', async () => {
+	test('REC-14 a throwing chunk callback rejects its request and lets the queue continue', async () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arxml-stream-engine-'));
 		const script = path.join(dir, 'stream-engine.cjs');
 		fs.writeFileSync(script, STREAMING_FAKE_ENGINE);
