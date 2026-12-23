@@ -372,7 +372,7 @@
     "@types/node": "26.x",
     "@types/vscode": "~1.125.0",
     "@vscode/test-cli": "^0.0.16",
-    "@vscode/test-electron": "^3.0.0",
+    "@vscode/test-electron": "^4.0.0",
     "esbuild": "^0.28.1",
     "eslint": "^10.17.0",
     "jsdom": "^31.3.0",
