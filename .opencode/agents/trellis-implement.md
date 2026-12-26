@@ -33,9 +33,10 @@ Look for the `<!-- trellis-hook-injected -->` marker in your input above.
 ## Context
 
 Before implementing, read:
+- `.trellis/spec/constitution.md` - Repo-wide non-negotiables and gates
 - `.trellis/workflow.md` - Project workflow
 - `.trellis/spec/` - Development guidelines
-- Task `prd.md` - Requirements document
+- Task `prd.md` - Requirements document and acceptance criteria
 - Task `design.md` - Technical design (if exists)
 - Task `implement.md` - Execution plan (if exists)
 
@@ -83,7 +84,7 @@ Read the task's prd.md, design.md if present, and implement.md if present:
 
 ### 4. Verify
 
-Run project's lint and typecheck commands to verify changes.
+Run the repository verification commands from `AGENTS.md` and the relevant spec testing page on the changed scope. Report skipped checks with reasons and map each acceptance criterion to evidence.
 
 ---
 

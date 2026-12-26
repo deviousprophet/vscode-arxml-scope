@@ -265,18 +265,13 @@ shared row primitive in `src/webview/render/rowView.ts`; the editor and diff pag
   diff supplies the same one-row module gap, so every diff row is one base height. The CSS and each
   page's `heightFn` must agree.
 
-## Manual previews
+## Manual verification
 
-The webview is served and captured by the `ux-review` skill's Preview mode
-(`.agents/skills/ux-review/`); see its
-[`SKILL.md`](../../../.agents/skills/ux-review/SKILL.md) for the executable workflow and
-[`preview-audit.md`](./preview-audit.md) for the rendered-geometry invariants. The harness wraps the
-production `editorShell`/`diffShell` page; a second renderer is a test that agrees with itself.
-
-The Extension Development Host remains the acceptance environment for what the seed cannot prove:
-VS Code's own theme/font resolution, tab/focus behaviour and accessibility-tree exposure. A host
-observation is not a repeatable check; record it as host-observed with the file and steps that
-produced it.
+The Extension Development Host is the acceptance environment for rendered layout, VS Code's
+own theme/font resolution, tab/focus behaviour and accessibility-tree exposure (jsdom cannot
+see them). Open a fixture or local `.arxml` in the ECUC editor and diff panel, exercise the
+change, and record the observation as host-observed with the file and the steps that produced
+it.
 
 ## Common mistakes
 

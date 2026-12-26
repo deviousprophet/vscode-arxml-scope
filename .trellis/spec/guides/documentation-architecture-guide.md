@@ -4,7 +4,7 @@
 > so users are not handed build commands and agents are not handed stale prose.
 
 This guide is the decision rule behind `docs/`, `.trellis/spec/` and `.agents/skills/`.
-It exists because this repository accumulated duplicated preview commands, a test plan
+It exists because this repository accumulated duplicated command blocks, a test plan
 mixed with agent gates, a code-level parity manifest in user docs, and retired renderer
 instructions presented as current.
 
@@ -13,9 +13,9 @@ instructions presented as current.
 | Home | Audience | What belongs | What does not |
 |---|---|---|---|
 | `docs/user/` | Extension users | Opening, editing, comparing, merging, settings, user-visible limitations | Build/test/agent commands, source paths, audit rules, protocol details |
-| `docs/contributor/` | Human contributors and operators | Setup, build, tests, regression plan, engine operation, preview commands and limits | Code-level contracts, step-by-step agent workflows, copied invariant lists |
+| `docs/contributor/` | Human contributors and operators | Setup, build, tests, regression plan, engine operation | Code-level contracts, step-by-step agent workflows, copied invariant lists |
 | `.trellis/spec/` | AI agents and implementers | Code-level contracts, invariants, parity manifests, protocol details, “must/must not” | Product tutorials or human quick starts |
-| `.agents/skills/` | AI agents | Executable workflows and commands for a tool (the preview harness) | Product documentation |
+| `.agents/skills/` | AI agents | Executable project workflows and commands (e.g. changelog, PR) | Product documentation |
 | Root `DESIGN.md` | Users/contributors | Visual identity and design tokens; the `design:lint` target | Moved under `docs/` (tooling depends on the root path) |
 
 **The one-line test**: if a page tells an agent **how to change code**, it belongs in
@@ -27,8 +27,6 @@ in `docs/user/`. If it tells a person **how to contribute to** the product, it b
 
 | Fact | Canonical home | Everything else links to it |
 |---|---|---|
-| Preview commands, flags, outputs, cleanup, agent workflow | `.agents/skills/ux-review/SKILL.md` | Contributor preview page, testing spec, README |
-| Preview audit invariants and proof boundaries | `.trellis/spec/frontend/preview-audit.md` | Contributor preview page, testing spec |
 | Test layers, per-area gates, case IDs, known gaps | `docs/contributor/TEST_PLAN.md` | Testing spec, README, contributor development |
 | Agent test execution rules | `.trellis/spec/frontend/testing.md` | Test plan |
 | Diff parity, pinned hashes, patch, adapters | `.trellis/spec/frontend/diff-parity.md` | Contributor development |
@@ -101,7 +99,7 @@ Before calling a docs change done:
 
 - **Must not** put build/test/agent commands in `docs/user/`.
 - **Must not** put a product tutorial in `.trellis/spec/`.
-- **Must not** duplicate the `ux-review` preview command block outside `SKILL.md`.
+- **Must not** duplicate a skill's command block outside its `SKILL.md`.
 - **Must not** index a page that does not exist, or leave a page out of its index.
 - **Must not** “fix” UTF-8 damage by rewriting em dashes or arrows from a console render.
 
@@ -110,5 +108,3 @@ Before calling a docs change done:
 - [Documentation index](../../../docs/README.md)
 - [Thinking guides index](./index.md)
 - [Frontend spec index](../frontend/index.md)
-- [Preview audit](../frontend/preview-audit.md) — the invariant list this guide keeps in
-  its canonical home.

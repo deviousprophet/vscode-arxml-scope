@@ -2,8 +2,7 @@
 File I/O utilities.
 
 Provides read_json / write_json as the single source of truth for JSON file
-operations, plus write_text_atomic for the Markdown state files (journal,
-index.md) that carry durable session state.
+operations, with atomic writes so a crash never leaves a half-written file.
 """
 
 from __future__ import annotations
@@ -120,10 +119,9 @@ def write_json(path: Path, data: dict) -> bool:
 def write_text_atomic(path: Path, text: str) -> bool:
     """Write text to a file atomically (temp in same dir, then replace).
 
-    The same never-truncate-in-place guarantee as :func:`write_json`, for the
-    Markdown state files that hold durable session state (journal files,
-    index.md). A crash or Ctrl-C mid-write leaves the previous content intact
-    instead of a half-written record that no retry can classify.
+    The same never-truncate-in-place guarantee as :func:`write_json`; a crash
+    or Ctrl-C mid-write leaves the previous content intact instead of a
+    half-written file.
 
     Returns True on success, False on error.
     """
@@ -138,7 +136,6 @@ def write_text_atomic(path: Path, text: str) -> bool:
         try:
             f = os.fdopen(fd, "w", encoding="utf-8")
         except OSError:
-            # fdopen never took ownership of fd; close it ourselves.
             os.close(fd)
             raise
         with f:
@@ -151,10 +148,3 @@ def write_text_atomic(path: Path, text: str) -> bool:
         except OSError:
             pass
         return False
-    except BaseException:
-        # Ctrl-C mid-write: drop the temp file, then let the interrupt through.
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise

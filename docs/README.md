@@ -1,8 +1,7 @@
 # ARXML Scope Documentation
 
 `docs/` is the human documentation library: product guides for users and setup notes for
-contributors. Code-level implementation contracts live in `.trellis/spec/`, and the
-executable preview workflow lives in the `ux-review` skill's Preview mode. See the
+contributors. Code-level implementation contracts live in `.trellis/spec/`. See the
 [documentation architecture guide](../.trellis/spec/guides/documentation-architecture-guide.md)
 for the audience rules.
 
@@ -25,7 +24,7 @@ for the audience rules.
 
 | Page | Audience | Purpose |
 |---|---|---|
-| [Development](contributor/DEVELOPMENT.md) | Contributors | Setup, build, test and the links to the engine, preview, test plan and diff contracts. |
+| [Development](contributor/DEVELOPMENT.md) | Contributors | Setup, build, test and the links to the engine, test plan and diff contracts. |
 | [Engine](contributor/ENGINE.md) | Contributors/operators | The Rust engine's process model, lifecycle, restart/backoff, status command, support matrix and limits. |
 | [Test plan](contributor/TEST_PLAN.md) | Contributors | The human regression plan: layers, commands, per-area gates, case IDs and known gaps. |
 | [Index benchmarks](contributor/BENCHMARKS.md) | Contributors/operators | Rust index build/query/update commands, fixture, measured numbers and release targets. |
@@ -38,8 +37,7 @@ for the audience rules.
 
 Agent-facing work does not live in `docs/`. Code-level contracts are indexed in
 [`.trellis/spec/frontend/index.md`](../.trellis/spec/frontend/index.md), thinking guides in
-[`.trellis/spec/guides/index.md`](../.trellis/spec/guides/index.md), the executable preview
-workflow in the [`ux-review` Preview mode](../.agents/skills/ux-review/SKILL.md), and
+[`.trellis/spec/guides/index.md`](../.trellis/spec/guides/index.md), and
 the engine wire protocol in [`rust/README.md`](../rust/README.md).
 
 All sample content in this repository is synthetic. Do not commit a real customer ARXML file.

@@ -44,9 +44,11 @@ function getTaskStatus(ctx, platformInput = null) {
   if (!taskRef) {
     return (
       "Status: NO ACTIVE TASK\n" +
-      "Next-Action: Classify the current turn before creating any Trellis task. " +
-      "Simple conversation / small task asks only whether this turn should create a Trellis task. " +
-      "Complex task asks whether task creation and planning are allowed."
+      "Next-Action: Read `.trellis/spec/constitution.md`, then classify this turn by mode. " +
+      "Trivial direct edits ask only whether a task is wanted and otherwise run change-specific checks. " +
+      "Bug fixes reproduce with evidence, find root cause, fix, and verify symptom + regression. " +
+      "Idea/assessment clarifies value, constraints, alternatives, and recommendation first. " +
+      "Features/complex work ask consent before creating a task and entering Phase 1 planning."
     )
   }
 
@@ -70,7 +72,7 @@ function getTaskStatus(ctx, platformInput = null) {
   const taskStatus = taskData.status || "unknown"
 
   if (taskStatus === "completed") {
-    return `Status: COMPLETED\nTask: ${taskTitle}\nNext-Action: Run /trellis:finish-work. If the working tree is dirty, return to Phase 3.4 first.`
+    return `Status: COMPLETED\nTask: ${taskTitle}\nNext-Action: Run: python ./.trellis/scripts/task.py complete ${taskRef} (or /trellis:finish-work to converge and remove it).`
   }
 
   const hasPrd = existsSync(join(taskDir, "prd.md"))
@@ -87,7 +89,7 @@ function getTaskStatus(ctx, platformInput = null) {
     (!existsSync(checkJsonl) || hasCuratedJsonlEntry(checkJsonl))
 
   if (taskStatus === "planning" && !hasPrd) {
-    return `Status: PLANNING\nTask: ${taskTitle}\nPresent: ${presentLine}\nNext-Action: Load trellis-brainstorm and write prd.md. Stay in planning.`
+    return `Status: PLANNING\nTask: ${taskTitle}\nPresent: ${presentLine}\nNext-Action: Load trellis-brainstorm, write prd.md (seeded from .trellis/templates/prd-template.md), clarify unresolved user decisions, and tick the acceptance checklist. Stay in planning.`
   }
 
   if (taskStatus === "planning") {
@@ -97,10 +99,10 @@ function getTaskStatus(ctx, platformInput = null) {
     const nextBits = []
     if (missingComplex.length > 0) {
       nextBits.push(
-        `Lightweight task can request start review with PRD-only; complex task must add ${missingComplex.join(", ")} before start`,
+        `Lightweight task may request start review with PRD-only; complex task must add ${missingComplex.join(", ")} before start`,
       )
     } else {
-      nextBits.push("Planning artifacts are present; ask for review before `task.py start`")
+      nextBits.push("Planning artifacts are present; run the plan-review gate (agreement, acceptance checklist, no blocking open questions) and ask for review before `task.py start`")
     }
     if (!jsonlReady) {
       nextBits.push("curate `implement.jsonl` and `check.jsonl` before sub-agent mode start")
@@ -111,8 +113,9 @@ function getTaskStatus(ctx, platformInput = null) {
   return (
     `Status: ${String(taskStatus).toUpperCase()}\nTask: ${taskTitle}\n` +
     `Present: ${presentLine}\n` +
-    "Next-Action: Follow the matching per-turn workflow-state. " +
-    "Implementation/check context order is jsonl entries -> `prd.md` -> `design.md if present` -> `implement.md if present`."
+    "Next-Action: Follow the matching per-turn workflow-state and `.trellis/spec/constitution.md`. " +
+    "Read context order: jsonl entries -> `prd.md` -> `design.md if present` -> `implement.md if present`. " +
+    "Before reporting completion, map every acceptance criterion to concrete evidence, run repository gates from `AGENTS.md` + relevant spec testing page (or state skip reasons), and finish the Phase 3.3 converge/spec review."
   )
 }
 
@@ -334,28 +337,10 @@ function buildCompactCurrentState(ctx, platformInput, specIndexPaths) {
   if (existsSync(tasksDir)) {
     try {
       const activeTasks = readdirSync(tasksDir, { withFileTypes: true })
-        .filter(entry => entry.isDirectory() && entry.name !== "archive" && existsSync(join(tasksDir, entry.name, "task.json")))
+        .filter(entry => entry.isDirectory() && existsSync(join(tasksDir, entry.name, "task.json")))
       lines.push(`Active tasks: ${activeTasks.length} total. Use \`python ./.trellis/scripts/task.py list --mine\` only if needed.`)
     } catch {
       // Ignore task list errors
-    }
-  }
-
-  const developer = readDeveloper(directory)
-  const workspaceDir = join(directory, ".trellis", "workspace", developer)
-  if (developer !== "(not initialized)" && existsSync(workspaceDir)) {
-    try {
-      const journals = readdirSync(workspaceDir)
-        .filter(name => /^journal-\d+\.md$/.test(name))
-        .sort((a, b) => Number(a.match(/\d+/)?.[0] || 0) - Number(b.match(/\d+/)?.[0] || 0))
-      const journal = journals[journals.length - 1]
-      if (journal) {
-        const journalPath = join(workspaceDir, journal)
-        const lineCount = readFileSync(journalPath, "utf-8").split(/\r?\n/).length
-        lines.push(`Journal: .trellis/workspace/${developer}/${journal}, ${lineCount} / 2000 lines.`)
-      }
-    } catch {
-      // Ignore journal errors
     }
   }
 
@@ -429,6 +414,10 @@ Trellis compact SessionStart context. Use it to orient the session; load details
   }
 
   parts.push("<guidelines>")
+  parts.push(
+    "Read `.trellis/spec/constitution.md` before planning or editing. Every active-task turn carries the " +
+    "verification-gate reminder in its `<workflow-state>` breadcrumb; skipped checks must be reported with reasons.\n"
+  )
   parts.push(
     "Task context order for implementation/check: jsonl entries -> `prd.md` -> " +
     "`design.md if present` -> `implement.md if present`. Missing optional artifacts " +

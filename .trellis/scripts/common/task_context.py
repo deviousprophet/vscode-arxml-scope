@@ -13,7 +13,7 @@ Note:
     entries during planning when the task needs sub-agent/spec context. See
     ``.trellis/workflow.md`` for the current planning artifact contract.
 
-    Older Trellis versions seeded those files with a ``{"_example": ...}``
+    Legacy task templates seeded those files with a ``{"_example": ...}``
     placeholder row. ``cmd_validate`` now rejects that row so a task cannot
     validate locally and then fail PR preflight, which treats it as
     unresolved scaffolding.
@@ -29,14 +29,14 @@ from .config import get_context_injection_limits
 from .git import branch_exists_locally
 from .io import read_json
 from .log import Colors, colored
-from .paths import DIR_ARCHIVE, DIR_TASKS, DIR_WORKFLOW, FILE_TASK_JSON, get_repo_root
+from .paths import FILE_TASK_JSON, get_repo_root
 from .task_utils import resolve_task_dir
 
 # Extensions that look like code rather than spec/research docs. Entries with
-# one of these extensions outside .trellis/spec/, docs/docs-site, or the
-# task's own directory get a hygiene warning in `task.py validate` — the
-# reader is a sub-agent, not a human, so code paths belong in the diff the
-# agent reads itself, not in implement.jsonl / check.jsonl.
+# one of these extensions outside .trellis/spec/, docs/, or the task's own
+# directory get a hygiene warning in `task.py validate` — the reader is a
+# sub-agent, not a human, so code paths belong in the diff the agent reads
+# itself, not in implement.jsonl / check.jsonl.
 _CODE_FILE_EXTENSIONS = {
     ".ts",
     ".tsx",
@@ -186,7 +186,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
     total_errors = 0
     for jsonl_name in ["implement.jsonl", "check.jsonl"]:
         jsonl_file = target_dir / jsonl_name
-        errors = _validate_jsonl(jsonl_file, repo_root, target_dir)
+        errors = _validate_jsonl(jsonl_file, repo_root)
         total_errors += errors
 
     print()
@@ -201,12 +201,12 @@ def cmd_validate(args: argparse.Namespace) -> int:
 def _is_exempt_from_code_file_warning(file_path: str, task_rel: str) -> bool:
     """Whether a jsonl entry path is exempt from the code-file hygiene warning.
 
-    Exempt: spec docs (``.trellis/spec/``), documentation (``docs``,
-    ``docs-site``), and the task's own directory (execution plans, generated
-    artifacts, etc. legitimately live there).
+    Exempt: spec docs (``.trellis/spec/``), documentation (``docs``), and the
+    task's own directory (execution plans, generated artifacts, etc.
+    legitimately live there).
     """
     posix_path = file_path.replace("\\", "/").lstrip("/")
-    exempt_prefixes = (".trellis/spec/", "docs/", "docs-site/")
+    exempt_prefixes = (".trellis/spec/", "docs/")
     if posix_path.startswith(exempt_prefixes):
         return True
     if task_rel and (posix_path == task_rel or posix_path.startswith(f"{task_rel}/")):
@@ -214,63 +214,10 @@ def _is_exempt_from_code_file_warning(file_path: str, task_rel: str) -> bool:
     return False
 
 
-def _resolve_context_entry_path(
-    file_path: str, repo_root: Path, task_dir: Path | None
-) -> Path | None:
-    """Resolve a JSONL entry, binding archived self-references to the archive copy.
-
-    Exact historical self-references are remapped only for archived tasks.
-    ``None`` means the remapped path traversed or resolved outside that archive.
-    """
-    repo_path = repo_root / file_path
-    if task_dir is None:
-        return repo_path
-
-    try:
-        task_parts = task_dir.resolve().relative_to(repo_root.resolve()).parts
-    except ValueError:
-        return repo_path
-
-    archive_prefix = (DIR_WORKFLOW, DIR_TASKS, DIR_ARCHIVE)
-    if len(task_parts) != 5 or task_parts[:3] != archive_prefix:
-        return repo_path
-
-    year_month = task_parts[3]
-    if (
-        len(year_month) != 7
-        or year_month[4] != "-"
-        or not year_month[:4].isdigit()
-        or not year_month[5:].isdigit()
-    ):
-        return repo_path
-
-    historical_root = f"{DIR_WORKFLOW}/{DIR_TASKS}/{task_dir.name}"
-    posix_path = file_path.replace("\\", "/")
-    if posix_path == historical_root:
-        relative_parts: tuple[str, ...] = ()
-    elif posix_path.startswith(f"{historical_root}/"):
-        relative_path = posix_path[len(historical_root) + 1 :]
-        if relative_path.endswith("/"):
-            relative_path = relative_path[:-1]
-        relative_parts = tuple(relative_path.split("/")) if relative_path else ()
-        if any(part in ("", ".", "..") for part in relative_parts):
-            return None
-    else:
-        return repo_path
-
-    try:
-        archive_root = task_dir.resolve()
-        resolved_path = task_dir.joinpath(*relative_parts).resolve()
-        resolved_path.relative_to(archive_root)
-    except (OSError, RuntimeError, ValueError):
-        return None
-    return resolved_path
-
-
-def _validate_jsonl(jsonl_file: Path, repo_root: Path, task_dir: Path | None = None) -> int:
+def _validate_jsonl(jsonl_file: Path, repo_root: Path) -> int:
     """Validate a single JSONL file.
 
-    ``{"_example": ...}`` placeholder rows written by older Trellis versions
+    ``{"_example": ...}`` placeholder rows written by legacy task templates
     are hard errors: PR preflight rejects them as unresolved scaffolding, so
     accepting them here would pass locally and fail later. Other rows without
     a ``file`` field are skipped silently, matching what consumers do.
@@ -346,7 +293,7 @@ def _validate_jsonl(jsonl_file: Path, repo_root: Path, task_dir: Path | None = N
             continue
 
         real_entries += 1
-        full_path = _resolve_context_entry_path(file_path, repo_root, task_dir)
+        full_path = repo_root / file_path
         if entry_type == "directory":
             if full_path is None or not full_path.is_dir():
                 print(f"  {colored(f'{file_name}:{line_num}: Directory not found: {file_path}', Colors.RED)}")

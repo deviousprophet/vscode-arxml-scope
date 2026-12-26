@@ -20,7 +20,8 @@ git status
 
 Read the current task artifacts in order:
 
-- `prd.md`
+- `.trellis/spec/constitution.md` — repo-wide non-negotiables
+- `prd.md` (including acceptance criteria)
 - `design.md` if present
 - `implement.md` if present
 
@@ -36,11 +37,21 @@ cat .trellis/spec/<package>/<layer>/index.md
 
 Read the specific guideline files referenced — the index is a pointer, not the goal.
 
+## Step 2.5: Verify Acceptance Criteria Against Evidence
+
+Map each acceptance criterion in `prd.md` to concrete evidence from the diff, command output, or observed behavior. Use `.trellis/templates/checklist-template.md` as a prompt. List any criterion that lacks evidence as an open gap; do not report the task complete with unverified criteria.
+
 ## Step 3: Run Project Checks
 
-Run the project's lint, type-check, and test commands. Fix any failures before proceeding.
+Run the repository verification commands from `AGENTS.md` and the relevant spec testing page, plus change-specific tests. State any skipped check and its reason. Fix failures before proceeding.
 
 ## Step 4: Review Against Checklist
+
+### Acceptance Verification
+
+- [ ] Every acceptance criterion has concrete evidence or an explicit gap
+- [ ] Relevant repository gates ran; skipped checks are listed with reasons
+- [ ] No unverified claim is marked complete
 
 ### Code Quality
 
