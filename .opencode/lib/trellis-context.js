@@ -463,14 +463,14 @@ export class TrellisContext {
   /**
    * Return `candidate` when it lands inside the project, else null.
    *
-   * A task ref is not always something the user typed. `task.py` now refuses
-   * to store one that leaves the project, but a session file written before
-   * that fix can still hold one, and `trellis update` does not rewrite session
-   * files — so a poisoned pointer outlives the upgrade that closed the writer.
-   * Both sides are resolved so a task directory symlinked outside is refused
-   * too, but the original `candidate` is returned on success: callers build
-   * paths relative to `this.directory`, and handing them a realpath would break
-   * that whenever the project itself sits behind a symlink.
+   * A task ref is not always something the user typed. `task.py` refuses to
+   * store one that leaves the project, but an older session file can still
+   * hold one, and the harness never rewrites session files — so a poisoned
+   * pointer can outlive the writer fix. Both sides are resolved so a task
+   * directory symlinked outside is refused too, but the original `candidate`
+   * is returned on success: callers build paths relative to
+   * `this.directory`, and handing them a realpath would break that whenever
+   * the project itself sits behind a symlink.
    */
   containInProject(candidate) {
     try {

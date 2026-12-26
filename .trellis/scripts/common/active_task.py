@@ -807,7 +807,7 @@ def repoint_task_in_sessions(old_path: str, new_path: str, repo_root: Path) -> i
     """Move every session pointer from `old_path` to `new_path`.
 
     Rename is the one lifecycle step where the task survives under a different
-    name, so clearing the pointers (what archive does) would be wrong: the user
+    name, so clearing the pointers (what completion does) would be wrong: the user
     would silently lose their active task and have to run `task.py start`
     again to get context injection back. Repointing keeps the session valid
     across the rename.

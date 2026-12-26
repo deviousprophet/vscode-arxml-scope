@@ -181,8 +181,8 @@ Never express binary certainty when evidence is incomplete. Use "most likely", "
    - If it's a code reuse issue → update `code-reuse-thinking-guide.md`
    - If it's domain-specific → update `backend/*.md` or `frontend/*.md`
 
-2. **Sync templates** - After updating `.trellis/spec/`, sync to `src/templates/markdown/spec/`
+2. **Update specs and indexes** - After updating `.trellis/spec/`, verify the relevant `index.md` links match the final file set and that no placeholder text remains. There is no separate template mirror to sync in this repo-owned harness.
 
-3. **Commit the spec updates** - This is the primary output, not just the analysis text
+3. **Commit the spec updates** - This is the primary output, not just the analysis text. Include the spec update in the task's Phase 3.4 commit batch.
 
 > **The analysis is worthless if it stays in chat. The value is in the updated specs.**

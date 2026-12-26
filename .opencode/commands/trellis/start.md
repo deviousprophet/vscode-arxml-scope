@@ -1,17 +1,19 @@
 # Start Session
 
-Initialize a Trellis-managed development session. This platform has no session-start hook, so manually load the equivalent compact context by following these steps.
+Initialize a repo workflow session. This platform has no session-start hook, so manually load the equivalent compact context by following these steps. The harness is repo-owned under `.trellis/` and `.opencode/`; read `.trellis/spec/constitution.md` for non-negotiables.
 
 ---
 
 ## Step 1: Current state
-Identity, git status, current task, active tasks, journal location.
+Identity, git status, current task, active tasks.
 
 ```bash
 python ./.trellis/scripts/get_context.py
 ```
 
-If this output includes a line beginning `Trellis update available:`, copy the full line verbatim when summarizing session context. Do not shorten operational command hints.
+If this output includes an operational hint or error line, copy it verbatim when summarizing session context. Do not shorten operational command hints.
+
+Read `.trellis/spec/constitution.md` before planning or editing.
 
 ## Step 2: Workflow overview
 Compact Phase Index, request triage rules, planning artifact contract, and the step-detail command.
@@ -37,12 +39,13 @@ Index files list the specific guideline docs to read when you actually start cod
 From Step 1 you know the current task and status. Check the task directory:
 
 - **Active task status `planning` + no `prd.md`** → Phase 1.1. Load the `trellis-brainstorm` skill.
-- **Active task status `planning` + `prd.md` exists** → stay in Phase 1. Lightweight tasks can be PRD-only; complex tasks need `design.md` + `implement.md`. Load the relevant Phase 1 step detail before `task.py start`.
+- **Active task status `planning` + `prd.md` exists** → stay in Phase 1. Clarify unresolved decisions, tick the acceptance checklist, and use `.trellis/templates/` when adding artifacts. Lightweight tasks can be PRD-only; complex tasks need `design.md` + `implement.md`. Run the plan-review gate before `task.py start`.
 - **Active task status `in_progress`** → Phase 2 step 2.1. Load the step detail:
   ```bash
   python ./.trellis/scripts/get_context.py --mode phase --step 2.1 --platform opencode
   ```
-- **No active task** → classify first. For simple conversation / small task, ask only whether this turn should create a Trellis task. For complex work, ask whether you may create a Trellis task and enter planning. If the user says no, skip Trellis for this session.
+  Before reporting done, verify acceptance criteria with evidence and finish the Phase 3.3 converge/spec review.
+- **No active task** → classify first by mode (trivial / bug fix / assessment / feature). Ask task-creation consent only for work that needs a task; if declined for a simple change, edit directly and run change-specific checks. Never create a task without consent.
 
 ---
 
@@ -56,4 +59,4 @@ From Step 1 you know the current task and status. Check the task directory:
 | Stuck / fixed same bug multiple times | `trellis-break-loop` |
 | Learned something worth capturing | `trellis-update-spec` |
 
-Full rules + anti-rationalization table in `.trellis/workflow.md`.
+Full rules, modes, review gates and convergent checklists live in `.trellis/workflow.md`. Templates live in `.trellis/templates/`.

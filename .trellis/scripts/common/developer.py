@@ -17,10 +17,8 @@ from pathlib import Path
 from .paths import (
     DEVELOPER_HINT,
     DIR_WORKFLOW,
-    DIR_WORKSPACE,
     DIR_TASKS,
     FILE_DEVELOPER,
-    FILE_JOURNAL_PREFIX,
     get_repo_root,
     get_developer,
     check_developer,
@@ -36,8 +34,6 @@ def init_developer(name: str, repo_root: Path | None = None) -> bool:
 
     Creates:
         - .trellis/.developer file with developer info
-        - .trellis/workspace/<name>/ directory structure
-        - Initial journal file and index.md
 
     Args:
         name: Developer name.
@@ -54,7 +50,6 @@ def init_developer(name: str, repo_root: Path | None = None) -> bool:
         repo_root = get_repo_root()
 
     dev_file = repo_root / DIR_WORKFLOW / FILE_DEVELOPER
-    workspace_dir = repo_root / DIR_WORKFLOW / DIR_WORKSPACE / name
 
     # Create .developer file
     initialized_at = datetime.now().isoformat()
@@ -67,84 +62,8 @@ def init_developer(name: str, repo_root: Path | None = None) -> bool:
         print(f"Error: Failed to create .developer file: {e}", file=sys.stderr)
         return False
 
-    # Create workspace directory structure
-    try:
-        workspace_dir.mkdir(parents=True, exist_ok=True)
-    except (OSError, IOError) as e:
-        print(f"Error: Failed to create workspace directory: {e}", file=sys.stderr)
-        return False
-
-    # Create initial journal file
-    journal_file = workspace_dir / f"{FILE_JOURNAL_PREFIX}1.md"
-    if not journal_file.exists():
-        today = datetime.now().strftime("%Y-%m-%d")
-        journal_content = f"""# Journal - {name} (Part 1)
-
-> AI development session journal
-> Started: {today}
-
----
-
-"""
-        try:
-            journal_file.write_text(journal_content, encoding="utf-8")
-        except (OSError, IOError) as e:
-            print(f"Error: Failed to create journal file: {e}", file=sys.stderr)
-            return False
-
-    # Create index.md with markers for auto-update
-    index_file = workspace_dir / "index.md"
-    if not index_file.exists():
-        index_content = f"""# Workspace Index - {name}
-
-> Journal tracking for AI development sessions.
-
----
-
-## Current Status
-
-<!-- @@@auto:current-status -->
-- **Active File**: `journal-1.md`
-- **Total Sessions**: 0
-- **Last Active**: -
-<!-- @@@/auto:current-status -->
-
----
-
-## Active Documents
-
-<!-- @@@auto:active-documents -->
-| File | Lines | Status |
-|------|-------|--------|
-| `journal-1.md` | ~0 | Active |
-<!-- @@@/auto:active-documents -->
-
----
-
-## Session History
-
-<!-- @@@auto:session-history -->
-| # | Date | Title | Commits | Branch |
-|---|------|-------|---------|--------|
-<!-- @@@/auto:session-history -->
-
----
-
-## Notes
-
-- Sessions are appended to journal files
-- New journal file created when current exceeds 2000 lines
-- Use `add_session.py` to record sessions
-"""
-        try:
-            index_file.write_text(index_content, encoding="utf-8")
-        except (OSError, IOError) as e:
-            print(f"Error: Failed to create index.md: {e}", file=sys.stderr)
-            return False
-
     print(f"Developer initialized: {name}")
     print(f"  .developer file: {dev_file}")
-    print(f"  Workspace dir: {workspace_dir}")
 
     return True
 
@@ -180,7 +99,6 @@ def show_developer_info(repo_root: Path | None = None) -> None:
         print("Developer: (not initialized)")
     else:
         print(f"Developer: {developer}")
-        print(f"Workspace: {DIR_WORKFLOW}/{DIR_WORKSPACE}/{developer}/")
         print(f"Tasks: {DIR_WORKFLOW}/{DIR_TASKS}/")
 
 

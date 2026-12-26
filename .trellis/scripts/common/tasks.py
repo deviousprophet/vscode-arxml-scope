@@ -6,7 +6,7 @@ Replaces scattered task.json parsing across 9+ files.
 
 Provides:
     load_task          — Load a single task by directory path
-    iter_active_tasks  — Iterate all non-archived tasks (sorted)
+    iter_active_tasks  — Iterate all active tasks (sorted)
     get_all_statuses   — Get {dir_name: status} map for children progress
 """
 
@@ -62,9 +62,9 @@ def load_task(task_dir: Path) -> TaskInfo | None:
 
 
 def iter_active_tasks(tasks_dir: Path) -> Iterator[TaskInfo]:
-    """Iterate all active (non-archived) tasks, sorted by directory name.
+    """Iterate all active tasks, sorted by directory name.
 
-    Skips the "archive" directory and directories without valid task.json.
+    Skips directories without a valid task.json.
 
     Args:
         tasks_dir: Path to the tasks directory.
@@ -76,7 +76,7 @@ def iter_active_tasks(tasks_dir: Path) -> Iterator[TaskInfo]:
         return
 
     for d in sorted(tasks_dir.iterdir()):
-        if not d.is_dir() or d.name == "archive":
+        if not d.is_dir():
             continue
         info = load_task(d)
         if info is not None:
@@ -112,9 +112,9 @@ def children_progress(
     """
     if not children:
         return ""
-    # A child missing from active statuses has been archived (cmd_archive
-    # sets status=completed before moving the dir). Count it as done so
-    # parent progress doesn't regress when children are archived.
+    # A child missing from active statuses has been completed and removed
+    # (cmd_complete sets status=completed before deleting the dir). Count it
+    # as done so parent progress doesn't regress when children finish.
     done = sum(
         1 for c in children
         if c not in all_statuses or all_statuses.get(c) in ("completed", "done")

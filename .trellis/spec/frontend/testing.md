@@ -68,12 +68,12 @@ not keep a second gate table. The agent rules that go with them are:
 - A test name carries the plan ID it proves (`SCAN-01`, `MERGE-04`, …). A new behaviour without a
   plan row either gets one in `docs/contributor/TEST_PLAN.md` or is not part of the regression plan.
 - Touch `core/diff/*` or the Monaco page: run `diffModel`/`wordDiff`/`diffSemantic`, the
-  `diffCodeParity` and `syntheticDocument` source contracts, and the diff preview states. The
-  code-level contracts are [`diff-matching.md`](./diff-matching.md),
-  [`diff-parity.md`](./diff-parity.md) and [`monaco.md`](./monaco.md).
-- Touch layout, toolbar, gutter, folding or the page shell: capture the narrowest state while fixing,
-  then the **full seeded set** before review. Read the audit JSON first; the PNG is the taste check.
-  Invariants: [`preview-audit.md`](./preview-audit.md).
+  `diffCodeParity` and `syntheticDocument` source contracts. The code-level contracts are
+  [`diff-matching.md`](./diff-matching.md), [`diff-parity.md`](./diff-parity.md) and
+  [`monaco.md`](./monaco.md).
+- Touch layout, toolbar, gutter, folding or the page shell: verify the change by hand in the
+  Extension Development Host (the jsdom suites cannot see real layout or paint) and record the
+  host-observed pass in the task notes.
 - Touch the engine or the protocol: run `engine:smoke`, `rust:test` and `npm test` (the row
   parity suite lives in `src/test/parity`). There is no
   TypeScript core fallback; a panel without an engine handle stays on the host row path only.
@@ -81,7 +81,7 @@ not keep a second gate table. The agent rules that go with them are:
   Rust engine with the committed golden answers over index elements,
   definitions, copy-aware resolution, the reverse map and navigation. An unrecorded difference
   fails the gate; a reviewed exception goes in
-  [`src/test/parity/intentional-differences.json`](../../src/test/parity/intentional-differences.json)
+  [`src/test/parity/intentional-differences.json`](../../../src/test/parity/intentional-differences.json)
   with a reason, and the Rust golden tests read the same file. The engine is the only
   workspace index owner; there is no TypeScript index to remove.
 - A docs-only change does not run the product suites. It must resolve every relative link, keep
@@ -96,36 +96,22 @@ selector. Pure row/flatten/search/window behaviour is tested directly; anything 
 browser layout, paint or focus has to be confirmed by hand in the Extension Development Host — say so
 in the task notes rather than implying it was tested.
 
-## Manual checks happen through the preview harness or the Extension Development Host
+## Manual checks happen in the Extension Development Host
 
-The preview is the `ux-review` skill's Preview mode. The skill owns the runner commands, flags,
-outputs and cleanup ([`SKILL.md`](../../../.agents/skills/ux-review/SKILL.md)); the
-human state table and limits are in
-[`.agents/skills/ux-review/references/WEBVIEW_PREVIEW.md`](../../../.agents/skills/ux-review/references/WEBVIEW_PREVIEW.md); the
-audit invariants and execution rules are in [`preview-audit.md`](./preview-audit.md). Do
-not restate the command block here. The harness wraps the **production shell**
-(`webviewShell.ts`) and imports the real page entries (`diffMonaco.ts`, `editorMonaco.ts`),
-which auto-mount exactly as in the extension. It seeds states through the host protocol and writes
-`.agents/skills/ux-review/artifacts/<state>.png` plus `<state>.audit.json`.
+There is no rendered-layout harness. Layout, toolbar, gutter, folding, theme, focus and paint
+changes must be checked by hand in the Extension Development Host: open a fixture or a local
+`.arxml` in the ECUC editor and diff panel, exercise the change and compare against `DESIGN.md`.
 
-When changing scroll-dependent chrome, add a wide/overflow state and a panned state. Do not call a
-mount function after importing a page entry: a second mount binds every toolbar action twice and
-toggles cancel themselves.
+- Verify at realistic webview widths (sidebar and auxiliary bar open/closed) and at more than one
+  zoom level; a wide standalone page is not evidence for a narrow webview.
+- When changing scroll-dependent chrome, scroll away from the top and check the view keeps its
+  place across save, copy, undo/redo and refresh.
+- Check the changed states: hover, focus-visible, disabled, invalid, empty/error and one-sided diff.
+- Record a host observation as host-observed with the fixture, viewport/zoom and steps; it cannot
+  run in CI.
 
 Source-level wiring or hash tests are a last resort. Label the suite and test names as a source
-contract, and keep the behavioural proof in the preview harness or Extension Development Host.
-
-The screenshots are Chromium layout evidence, not a behavioural gate. They do not prove VS Code
-theme fidelity (the harness seeds the supported dark-theme tokens), keyboard focus, screen-reader output or
-performance. For those, open a fixture or a local `.arxml` in the ECUC editor and observe the real
-webview: hover, focus, scroll, search passes, the inspector and the reload path still need that host.
-
-A host observation is not a repeatable check. It cannot run in CI, so record it as host-observed with
-the file and the steps that produced it, and keep the real-host rows in the task's manual table.
-
-The harness must keep wrapping the production shell and bundled pages; a second renderer is a test
-that agrees with itself. Drive the page through the host protocol and compare its rows against
-`buildRows`, not against a full-tree string.
+contract, and keep the behavioural proof in the Extension Development Host.
 
 ## The reference must be the post-processed output
 
@@ -192,9 +178,8 @@ for a hidden module; shrink the window to its rendered slice instead of
 `max(100%, var(--document-tree-content-width, 0px))`; lower the content width on a later
 visible-slice measurement; fail to reset the floor when a narrower model is installed; drop header
 lines or comments from the width estimate; each mutation must fail a test. A CSS selector assertion
-is still not a rendered-layout test, so pair it with the dark/HC/selected parameter/selected
-container/guide-hover/details/narrow/deep captures and a real-webview pass. Assertions and captures must
-match the production CSS, never the prototype file. The gutter is display-row based; there is no
+is still not a rendered-layout test, so pair it with a real-webview pass in the Extension
+Development Host. Assertions must match the production CSS, never the prototype file. The gutter is display-row based; there is no
 source-line gutter, and the row model carries no source-position fields.
 
 ## Virtual page tests drive the compiled page module
@@ -204,8 +189,8 @@ The virtual row renderer is tested at two levels. Pure modules (`renderRows`, `v
 jsdom from the host's static shell and driven through the protocol: `installDom` + `loadModule` give
 the test the real `mountEditor` path, so `flattenRows`, `ancestorIds`, `reconcileRowState`,
 `subtreeRowIds`, `guidesFor`, the inspector and the virtual window run as they do in the shipped page
-— the test does not re-implement them. The Monaco diff page is exercised by the preview harness and
-its source contract; jsdom does not provide the editor layout.
+— the test does not re-implement them. The Monaco diff page is covered by its source contract
+and manual Extension Development Host checks; jsdom does not provide the editor layout.
 `virtualPage.test.ts` pins the window range and overscan, the bounded row count, collapse display
 lists, the selected subtree, the offscreen inspector, focus restoration and the re-scan payload.
 Structural assertions (a window loop, spacers, no `innerHTML`/style attribute in the row builder,
@@ -237,7 +222,7 @@ regression guard.
 The provider's `{ type: 'copy' }` branch and clipboard module were removed with the details Copy
 actions. The remaining source-level wiring is the details editor's `{ type: 'edit' }` post and the
 re-scan handler; the input's Enter/Escape/Tab and refusal behaviour are asserted through the compiled
-page module in jsdom and real-webview captures, while the provider write is behaviourally tested.
+page module in jsdom and a real-webview pass, while the provider write is behaviourally tested.
 When you use a source assertion, say so in the task notes; do not present it as a behavioural test.
 
 ## Benchmarks are committed evidence

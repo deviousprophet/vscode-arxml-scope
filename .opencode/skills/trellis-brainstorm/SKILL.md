@@ -37,11 +37,20 @@ If no task exists yet, create one:
 TASK_DIR=$(python ./.trellis/scripts/task.py create "<short task title>" --description "<one-line summary>" --slug <slug>)
 ```
 
-Use a concise title from the user's request. Both the title and `--description` must be non-empty — `create` rejects blanks, and a record with either one empty is refused at archive. Use a slug without a date prefix. `task.py create` adds the `MM-DD-` directory prefix automatically.
+Use a concise title from the user's request. Both the title and `--description` must be non-empty — `create` rejects blanks, and a record with either one empty is refused at completion. Use a slug without a date prefix. `task.py create` adds the `MM-DD-` directory prefix automatically.
 
-`task.py create` creates the default `prd.md`. Update that file with the current understanding before asking follow-up questions.
+`task.py create` seeds `prd.md` from `.trellis/templates/prd-template.md`. Update that file with the current understanding before asking follow-up questions.
 
-## Planning Flow
+## Right-Sized Modes
+
+Before starting the planning flow, identify the request mode so ceremony matches risk:
+
+- **Trivial direct edit** — if the user declined a task, stop; edit directly and verify with change-specific checks.
+- **Bug fix** — capture a reproduction or failing evidence, the identified root cause, the fix, and the regression check in `prd.md`.
+- **Idea / assessment** — clarify value, constraints, alternatives, and recommendation; do not assume implementation is wanted.
+- **Feature / complex change** — complete the full planning flow and planning artifacts below.
+
+
 
 1. Capture the user's request and initial known facts in `prd.md`.
 2. Inspect available evidence before asking questions:
@@ -54,7 +63,7 @@ Use a concise title from the user's request. Both the title and `--description` 
    - scope or risk decisions still needed from the user
    - likely out-of-scope items
 4. If a user-owned decision remains, ask the single highest-value question, include your recommendation and trade-off, then stop. Do not perform implementation work in the same turn.
-5. After each user answer, update `prd.md`, recompute the decision inventory, and repeat from step 2.
+5. After each user answer, update `prd.md`, tick the acceptance checklist where evidence exists, recompute the decision inventory, and repeat from step 2.
 6. When no user-owned decision remains, create or update `design.md` and `implement.md` for complex tasks.
 7. Run the requirement convergence gate, then the PRD convergence pass.
 8. Present the final planning summary and stop. Do not run `task.py start` or edit product code in the same turn.
@@ -140,6 +149,8 @@ Lightweight tasks may omit `design.md` and `implement.md`; they may not skip evi
 The final planning summary must show Goal, In Scope, Out of Scope, Acceptance Criteria, Key Decisions, relevant Risks or Deferred Items, and artifact status.
 
 ## Artifact Rules
+
+Start from the repo templates in `.trellis/templates/` (`prd-template.md`, `design-template.md`, `implement-template.md`, `checklist-template.md`); drop sections the task does not need rather than leaving placeholders.
 
 `prd.md` records requirements and acceptance:
 

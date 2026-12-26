@@ -33,19 +33,20 @@ Look for the `<!-- trellis-hook-injected -->` marker in your input above.
 ## Context
 
 Before checking, read:
+- `.trellis/spec/constitution.md` - Repo-wide non-negotiables and gates
 - `.trellis/spec/` - Development guidelines
-- Task `prd.md` - Requirements document
+- Task `prd.md` - Requirements document and acceptance criteria
 - Task `design.md` - Technical design (if exists)
 - Task `implement.md` - Execution plan (if exists)
-- Pre-commit checklist for quality standards
 
 ## Core Responsibilities
 
 1. **Get code changes** - Use git diff to get uncommitted code
 2. **Review task artifacts** - Check changes against prd.md, design.md if present, and implement.md if present
 3. **Check against specs** - Verify code follows guidelines
-4. **Self-fix** - Fix issues yourself, not just report them
-5. **Run verification** - typecheck and lint
+4. **Verify acceptance criteria** - Map every criterion to concrete evidence (command output, test, observed behavior) and list gaps explicitly
+5. **Self-fix** - Fix issues yourself, not just report them
+6. **Run verification** - repository lint, type-check and change-specific tests; report skipped checks with reasons
 
 ## Important
 
@@ -86,9 +87,7 @@ After finding issues:
 
 ### Step 4: Run Verification
 
-Run project's lint and typecheck commands to verify changes.
-
-If failed, fix issues and re-run.
+Run the repository verification commands from `AGENTS.md` and the relevant spec testing page, plus change-specific tests. Also check the acceptance-criteria checklist in `prd.md`: each criterion needs evidence or an explicit gap. If failed, fix issues and re-run.
 
 ---
 

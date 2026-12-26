@@ -10,8 +10,3 @@ rust/fuzz/target/
 rust/fuzz/coverage/
 dist/native/
 *.node
-
-# Webview preview screenshots (generated)
-artifacts/
-# Local spike/build scratch output (generated)
-.out/

@@ -9,10 +9,18 @@
 3. **Persist everything** — research, decisions, and lessons all go to files; conversations get compacted, files don't
 4. **Incremental development** — one task at a time
 5. **Capture learnings** — after each task, review and write new knowledge back to spec
+6. **Right-size the process** — trivial edits, bug fixes, assessments, and complex features each take the lightest path that still verifies the result
+7. **Evidence over claims** — acceptance criteria are checked against observed command output or behavior, and skipped checks are reported
+
+Non-negotiables live in [`.trellis/spec/constitution.md`](spec/constitution.md).
 
 ---
 
-## Trellis System
+## Repo Workflow Harness
+
+This repository owns the workflow harness under `.trellis/` and its OpenCode integration under
+`.opencode/`. `.trellis/workflow.md` is the process source of truth; `.opencode/` only wires it into
+agents, commands, skills, and hooks.
 
 ### Developer Identity
 
@@ -22,12 +30,13 @@ On first use, initialize your identity:
 python ./.trellis/scripts/init_developer.py <your-name>
 ```
 
-Creates `.trellis/.developer` (gitignored) + `.trellis/workspace/<your-name>/`.
+Creates `.trellis/.developer` (gitignored).
 
 ### Spec System
 
-`.trellis/spec/` holds coding guidelines organized by package and layer.
+`.trellis/spec/` holds the repo constitution and coding guidelines organized by package and layer.
 
+- `.trellis/spec/constitution.md` — durable repo-wide rules (read before planning or editing)
 - `.trellis/spec/<package>/<layer>/index.md` — entry point with **Pre-Development Checklist** + **Quality Check**. Actual guidelines live in the `.md` files it points to.
 - `.trellis/spec/guides/index.md` — cross-package thinking guides.
 
@@ -39,7 +48,7 @@ python ./.trellis/scripts/get_context.py --mode packages   # list packages / lay
 
 ### Task System
 
-Every task has its own directory under `.trellis/tasks/{MM-DD-name}/` holding `task.json`, `prd.md`, optional `design.md`, optional `implement.md`, optional `research/`, and context manifests (`implement.jsonl`, `check.jsonl`) for sub-agent-capable platforms.
+Every task has its own directory under `.trellis/tasks/{MM-DD-name}/` holding `task.json`, `prd.md`, optional `design.md`, optional `implement.md`, optional `research/`, and context manifests (`implement.jsonl`, `check.jsonl`) for sub-agent-capable platforms. Task templates live in `.trellis/templates/` and seed `prd.md` on creation.
 
 ```bash
 # Task lifecycle
@@ -47,9 +56,8 @@ python ./.trellis/scripts/task.py create "<title>" [--slug <name>] [--parent <di
 python ./.trellis/scripts/task.py start <name>          # set active task (session-scoped when available)
 python ./.trellis/scripts/task.py current --source      # show active task and source
 python ./.trellis/scripts/task.py finish                # clear active task (triggers after_finish hooks)
-python ./.trellis/scripts/task.py archive <name>        # move to archive/{year-month}/
+python ./.trellis/scripts/task.py complete <name>       # mark completed, clear pointers, remove task dir
 python ./.trellis/scripts/task.py list [--mine] [--status <s>]
-python ./.trellis/scripts/task.py list-archive
 
 # Code-spec context (injected into implement/check agents via JSONL).
 # `implement.jsonl` / `check.jsonl` are seeded (empty) on `task create` for sub-agent-capable
@@ -70,23 +78,13 @@ python ./.trellis/scripts/task.py add-subtask <parent> <child>
 python ./.trellis/scripts/task.py remove-subtask <parent> <child>
 
 # PR creation
-python ./.trellis/scripts/task.py create-pr [name] [--dry-run]
+# After committing and pushing the task branch, use the repo open-gh-pr skill
+# (`.agents/skills/open-gh-pr/SKILL.md`).
 ```
 
 > Run `python ./.trellis/scripts/task.py --help` to see the authoritative, up-to-date list.
 
-**Current-task mechanism**: `task.py create` creates the task directory and (when session identity is available) auto-sets the per-session active-task pointer so the planning breadcrumb fires immediately. `task.py start` writes the same pointer (idempotent if already set) and flips `task.json.status` from `planning` to `in_progress`. State is stored under `.trellis/.runtime/sessions/`. If no context key is available from hook input, `TRELLIS_CONTEXT_ID`, or a platform-native session environment variable, there is no active task and `task.py start` fails with a session identity hint. `task.py finish` deletes the current session file (status unchanged). `task.py archive <task>` writes `status=completed`, moves the directory to `archive/`, and deletes any runtime session files that still point at the archived task.
-
-### Workspace System
-
-Records every AI session for cross-session tracking under `.trellis/workspace/<developer>/`.
-
-- `journal-N.md` — session log. **Max 2000 lines per file**; a new `journal-(N+1).md` is auto-created when exceeded.
-- `index.md` — personal index (total sessions, last active).
-
-```bash
-python ./.trellis/scripts/add_session.py --title "Title" --commit "hash" --summary "Summary"
-```
+**Current-task mechanism**: `task.py create` creates the task directory and (when session identity is available) auto-sets the per-session active-task pointer so the planning breadcrumb fires immediately. `task.py start` writes the same pointer (idempotent if already set) and flips `task.json.status` from `planning` to `in_progress`. State is stored under `.trellis/.runtime/sessions/`. If no context key is available from hook input, `TRELLIS_CONTEXT_ID`, or a platform-native session environment variable, there is no active task and `task.py start` fails with a session identity hint. `task.py finish` deletes the current session file (status unchanged). `task.py complete <task>` briefly writes `status=completed` so completion validation and hooks see the final state, deletes any runtime session files that still point at the task, and removes the task directory from disk. Completed tasks are not archived or journaled; nothing is kept beyond that deletion.
 
 ### Context Script
 
@@ -103,21 +101,18 @@ python ./.trellis/scripts/get_context.py --mode phase --step <X.Y>  # detailed g
 
   The [workflow-state:STATUS] blocks embedded in the ## Phase Index section
   below are the SINGLE source of truth for the per-turn `<workflow-state>`
-  breadcrumb that every supported AI platform's UserPromptSubmit hook
-  reads. inject-workflow-state.py (Python platforms) and
-  inject-workflow-state.js (OpenCode plugin) only parse them — there is no
-  fallback dict baked into the scripts after v0.5.0-rc.0.
+  breadcrumb that the OpenCode plugin injects. The plugin only parses these
+  tags; there is no fallback table baked into scripts/plugins.
 
   STATUS charset: [A-Za-z0-9_-]+. When the hook can't find a tag, it
   degrades to a generic "Refer to workflow.md for current step." line —
   intentionally visible so users notice and fix a broken workflow.md.
 
-  INVARIANT (test/regression.test.ts):
+  INVARIANT:
     Every workflow-walkthrough step marked `[required · once]` must have a
     matching enforcement line in its phase's [workflow-state:*] block. The
     breadcrumb is the only per-turn channel; if a mandatory step isn't
-    mentioned there, the AI silently skips it (Phase 1 planning gate
-    skip and Phase 3.4 commit skip both manifested via this gap).
+    mentioned there, the AI silently skips it.
 
   TAG ↔ PHASE scoping:
     [workflow-state:no_task]      → no active task; before Phase 1
@@ -126,22 +121,19 @@ python ./.trellis/scripts/get_context.py --mode phase --step <X.Y>  # detailed g
     [workflow-state:planning-inline] → Codex inline variant of Phase 1
     [workflow-state:in_progress]  → Phase 2 + Phase 3.2-3.4
                                     (status stays 'in_progress' from
-                                    task.py start until task.py archive)
+                                    task.py start until task.py complete)
     [workflow-state:in_progress-inline] → Codex inline variant of Phase 2/3
-    [workflow-state:completed]    → currently DEAD: cmd_archive flips
-                                    status and moves the dir in the same
-                                    call, so the resolver loses the
-                                    pointer (block kept for a future
-                                    explicit in_progress→completed
-                                    transition)
+    [workflow-state:completed]    → completion window (normally unreachable
+                                    because task.py complete clears the pointer
+                                    and removes the task directory in the same step)
 
   Editing checklist:
     - When you change a [workflow-state:STATUS] block, also check the
       matching phase's `[required · once]` walkthrough steps for sync
-    - Run `trellis update` after editing to push the new bodies to
-      downstream user projects (block-level managed replacement)
-    - Full runtime contract:
-      .trellis/spec/cli/backend/workflow-state-contract.md
+    - Restart or continue the OpenCode session after editing; the plugin
+      re-reads this file on every request
+    - Parser source: `.opencode/plugins/inject-workflow-state.js`;
+      phase-step extraction: `.trellis/scripts/common/workflow_phase.py`
 -->
 
 ## Phase Index
@@ -149,37 +141,65 @@ python ./.trellis/scripts/get_context.py --mode phase --step <X.Y>  # detailed g
 ```
 Phase 1: Plan    → classify, get task-creation consent, then write planning artifacts
 Phase 2: Execute → implement only after task status is in_progress
-Phase 3: Finish  → verify, update spec, commit, and wrap up
+Phase 3: Finish  → converge, update spec, commit, and wrap up
 ```
 
 ### Request Triage
 
-- Simple conversation or small task: ask only whether this turn should create a Trellis task. If the user says no, skip Trellis for this session.
-- Complex task: ask whether you may create a Trellis task and enter planning. If the user says no, do not do broad inline implementation; explain, clarify scope, or suggest a smaller split.
-- User approval to create a task is not approval to start implementation. Planning still happens first.
+Classify each request before choosing process weight:
+
+| Mode | When | Process |
+|---|---|---|
+| Trivial direct edit | Small, local change with obvious verification | Ask whether a task is wanted; if no, edit directly and run change-specific checks |
+| Bug fix | Existing behavior is wrong | Reproduce with evidence → identify root cause → fix → verify the symptom and add/keep regression coverage |
+| Idea / assessment | User wants feasibility, options, or a decision before code | Clarify value, constraints, alternatives, and recommendation before creating an implementation task |
+| Feature / complex change | New behavior, multi-file change, or uncertain scope | Ask consent, create a task, complete Phase 1 planning, then start |
+
+- Ask whether this turn should create a task when scope is unclear; never create a task without
+  consent.
+- If the user declines a task for a simple change, skip the harness for that turn and verify directly.
+- If the user declines a task for complex work, do not do broad inline implementation; explain,
+  clarify scope, or suggest a smaller split.
+- User approval to create a task is not approval to start implementation. Planning still happens
+  first, and `task.py start` waits for the plan review gate.
 
 ### Planning Artifacts
 
 - `prd.md` — requirements, constraints, and acceptance criteria. Do not put technical design or execution checklists here.
 - `design.md` — technical design for complex tasks: boundaries, contracts, data flow, tradeoffs, compatibility, rollout / rollback shape.
-- `implement.md` — execution plan for complex tasks: ordered checklist, validation commands, review gates, and rollback points.
+- `implement.md` — execution plan for complex tasks: ordered checklist, validation commands, review gates, evidence and rollback points.
 - `implement.jsonl` / `check.jsonl` — spec and research manifests for sub-agent context. They do not replace `implement.md`.
+- Templates live in `.trellis/templates/`: `prd-template.md` (seeds new tasks), `design-template.md`, `implement-template.md`, and `checklist-template.md`.
 - Lightweight tasks may be PRD-only. Complex tasks must have `prd.md`, `design.md`, and `implement.md` before `task.py start`.
+
+### Clarify, Analyze, Checklist, Converge
+
+- **Clarify** (Phase 1.1): ask targeted questions one at a time only for unresolved user-owned
+  decisions; record answers/decisions in `prd.md`. Do not ask for facts the repo can answer.
+- **Checklist** (Phase 1.1 + 2.2 + 3.3): acceptance criteria must be observable and checked off
+  against concrete evidence; use `.trellis/templates/checklist-template.md` as a prompt.
+- **Analyze** (Phase 1.4 plan gate): before `task.py start`, check that PRD, design, and implement
+  artifacts agree, blocking open questions are resolved, and context manifests are curated.
+- **Converge** (Phase 3.3 finish gate): before completion/commit wrap-up, compare every acceptance
+  criterion with evidence; fix gaps or list them explicitly, and capture durable spec updates.
 
 ### Parent / Child Task Trees
 
 Use a parent task when one user request contains several independently verifiable deliverables. The parent task owns the source requirement set, the task map, cross-child acceptance criteria, and final integration review; it normally should not be the implementation target unless it also has direct work.
 
-Use child tasks for deliverables that can be planned, implemented, checked, and archived independently. Parent/child structure is not a dependency system: if one child must wait for another, write that ordering in the child `prd.md` / `implement.md` and keep each child's acceptance criteria testable.
+Use child tasks for deliverables that can be planned, implemented, checked, and completed independently. Parent/child structure is not a dependency system: if one child must wait for another, write that ordering in the child `prd.md` / `implement.md` and keep each child's acceptance criteria testable.
 
 Create new children with `task.py create "<title>" --slug <name> --parent <parent-dir>`. Link existing tasks with `task.py add-subtask <parent> <child>`, and unlink mistakes with `task.py remove-subtask <parent> <child>`.
 
 <!-- Per-turn breadcrumb: shown when there is no active task (before Phase 1) -->
 
 [workflow-state:no_task]
-No active task. First classify the current turn and ask for task-creation consent before creating any Trellis task.
-Simple conversation / small task: ask only whether this turn should create a Trellis task. If the user says no, skip Trellis for this session.
-Complex task: ask the user if you can create a Trellis task and enter the planning phase. If the user says no, explain, clarify scope, or suggest a smaller split.
+No active task. Classify this turn before acting:
+- Trivial direct edit: ask only whether a task is wanted; if the user says no, edit directly and run change-specific checks.
+- Bug fix: reproduce with evidence, find root cause, fix, verify the symptom + regression coverage.
+- Idea/assessment: clarify value, constraints, alternatives, and recommendation before proposing implementation.
+- Feature/complex change: ask consent to create a task and enter Phase 1 planning; if declined, explain, clarify scope, or suggest a smaller split.
+Never create a task without consent.
 [/workflow-state:no_task]
 
 <!-- Per-turn breadcrumb: shown when the active task record cannot be read. -->
@@ -202,9 +222,10 @@ Preserve existing task fields and artifacts. If the correct status cannot be det
 
 [workflow-state:planning]
 Load `trellis-brainstorm`; stay in planning.
-Lightweight: `prd.md` can be enough. Complex: finish `prd.md`, `design.md`, and `implement.md`; ask for review before `task.py start`.
+Clarify unresolved user-owned decisions one at a time and record answers/decisions in `prd.md`.
+Lightweight: `prd.md` can be enough. Complex: finish `prd.md`, `design.md`, and `implement.md`; run the plan-review gate (analysis) before `task.py start`.
 Multi-deliverable scope: consider a parent task plus independently verifiable child tasks; dependencies must be written in child artifacts, not implied by tree position.
-Sub-agent mode: curate `implement.jsonl` and `check.jsonl` as spec/research manifests before start.
+Tick the acceptance-criteria checklist against concrete evidence; sub-agent mode must curate `implement.jsonl` and `check.jsonl` before start.
 [/workflow-state:planning]
 
 <!-- Per-turn breadcrumb: shown throughout Phase 1 when codex.dispatch_mode=inline.
@@ -215,7 +236,8 @@ Sub-agent mode: curate `implement.jsonl` and `check.jsonl` as spec/research mani
 
 [workflow-state:planning-inline]
 Load `trellis-brainstorm`; stay in planning.
-Lightweight: `prd.md` can be enough. Complex: finish `prd.md`, `design.md`, and `implement.md`; ask for review before `task.py start`.
+Clarify unresolved user-owned decisions one at a time and record answers/decisions in `prd.md`.
+Lightweight: `prd.md` can be enough. Complex: finish `prd.md`, `design.md`, and `implement.md`; run the plan-review gate (analysis) before `task.py start`.
 Multi-deliverable scope: consider a parent task plus independently verifiable child tasks; dependencies must be written in child artifacts, not implied by tree position.
 Inline mode: skip jsonl curation; Phase 2 reads artifacts/specs via `trellis-before-dev`.
 [/workflow-state:planning-inline]
@@ -227,9 +249,9 @@ Inline mode: skip jsonl curation; Phase 2 reads artifacts/specs via `trellis-bef
 
 <!-- Per-turn breadcrumb: shown while status='in_progress'.
      Scope: all of Phase 2 + Phase 3.2-3.4 (status stays 'in_progress' from
-     task.py start until task.py archive; only archive flips it). The body
+     task.py start until task.py complete; only completion flips it). The body
      therefore must cover every required step from implementation through
-     commit, including Phase 3.3 spec update and Phase 3.4 commit. -->
+     commit, including Phase 3.3 converge/spec review and Phase 3.4 commit. -->
 
 Sub-agent dispatch protocol applies to all platforms and all sub-agents, including native Codex `SubagentStart` context injection with child-side pull fallback, class-2 Gemini/Qoder/Copilot/Reasonix/Trae/Grok/Kimi Code, hook-backed ZCode/Snow, and `trellis-research`: every dispatch prompt starts with `Active task: <task path from task.py current>` before role-specific instructions. On Grok Build, use `spawn_subagent` with `subagent_type` set to the Trellis agent name (e.g. `trellis-implement`). On Kimi Code, dispatch the built-in `coder` / `explore` sub-agent with the matching `.kimi-code/skills/trellis-<role>/SKILL.md` instructions.
 
@@ -238,6 +260,9 @@ Tools: `trellis-implement` / `trellis-research` are sub-agent types only (Task/A
 Flow: `trellis-implement` -> `trellis-check` -> `trellis-update-spec` -> commit (Phase 3.4) -> `/trellis:finish-work`.
 Main-session default: dispatch implement/check sub-agents. Sub-agent self-exemption: if already running as `trellis-implement`, do NOT spawn another `trellis-implement` or `trellis-check`; if already running as `trellis-check`, do NOT spawn another `trellis-check` or `trellis-implement`. Dispatch is main session only.
 Dispatch prompt starts with `Active task: <task path from task.py current>`. Read context: jsonl entries -> `prd.md` -> `design.md if present` -> `implement.md if present`.
+Gates: read `.trellis/spec/constitution.md` + applicable specs before editing. Run the repository verification commands from `AGENTS.md` and the relevant spec testing page plus change-specific checks; report skipped checks with reasons.
+Evidence: map every acceptance criterion in `prd.md` to concrete command output or observed behavior. List open gaps instead of claiming completion.
+Finish: Phase 3.3 converge/spec review -> Phase 3.4 batched commit -> `/trellis:finish-work` (converge + complete/remove task).
 [/workflow-state:in_progress]
 
 <!-- Per-turn breadcrumb: shown while status='in_progress' when
@@ -249,26 +274,27 @@ Dispatch prompt starts with `Active task: <task path from task.py current>`. Rea
 Flow: `trellis-before-dev` -> edit -> `trellis-check` -> validation -> `trellis-update-spec` -> commit (Phase 3.4) -> `/trellis:finish-work`.
 Do not dispatch implement/check sub-agents in inline mode.
 Read context: `prd.md` -> `design.md if present` -> `implement.md if present`, plus relevant spec/research loaded by skills.
+Gates: read `.trellis/spec/constitution.md` + applicable specs before editing. Run the repository verification commands from `AGENTS.md` and the relevant spec testing page plus change-specific checks; report skipped checks with reasons.
+Evidence: map every acceptance criterion in `prd.md` to concrete command output or observed behavior; finish with the Phase 3.3 converge/spec review then Phase 3.4 batched commit.
 [/workflow-state:in_progress-inline]
 
 ### Phase 3: Finish
 - 3.2 Debug retrospective `[on demand]`
-- 3.3 Spec update `[required · once]`
+- 3.3 Converge review + spec update `[required · once]`
 - 3.4 Commit changes `[required · once]`
 - 3.5 Wrap-up reminder
 
 > Note: step 3.1 was folded into 2.2 (last-iteration full-scope check) and 3.4 (commit preamble). Numbering kept stable to avoid breaking external references.
 
 <!-- Per-turn breadcrumb: shown while status='completed'.
-     Currently DEAD in normal flow: cmd_archive writes status='completed' in
-     the same call that moves the task dir to archive/, so the active-task
-     resolver loses the pointer and the hook never fires on archived tasks.
-     Block preserved for a future status-transition redesign (e.g. an
-     explicit in_progress→completed command). Edit through the same spec
-     channel as the live blocks. -->
+     Currently DEAD in normal flow: cmd_complete writes status='completed' and
+     removes the task directory in the same call, so the active-task resolver
+     loses the pointer and the hook never fires on completed tasks. Block
+     preserved for the brief completion window or a manually marked record.
+     Edit through the same spec channel as the live blocks. -->
 
 [workflow-state:completed]
-Code committed. Run `/trellis:finish-work`; if dirty, return to Phase 3.4 first.
+Code committed. Run `/trellis:finish-work` to converge and remove the completed task directory; if dirty, return to Phase 3.4 first.
 [/workflow-state:completed]
 
 ### Rules
@@ -322,7 +348,7 @@ Goal: classify the request, get task-creation consent when a task is needed, and
 
 #### 1.0 Create task `[required · once]`
 
-Create the task directory only after task-creation consent. The command sets status to `planning`, writes `task.json`, creates a default `prd.md`, and auto-targets the new task when session identity is available:
+Create the task directory only after task-creation consent. The command sets status to `planning`, writes `task.json`, seeds `prd.md` from `.trellis/templates/prd-template.md` (falling back to its built-in skeleton), and auto-targets the new task when session identity is available:
 
 ```bash
 python ./.trellis/scripts/task.py create "<task title>" --slug <name>
@@ -343,18 +369,19 @@ Skip when `python ./.trellis/scripts/task.py current --source` already points to
 Load the `trellis-brainstorm` skill and explore requirements interactively with the user per the skill's guidance.
 
 The brainstorm skill will guide you to:
-- Ask one question at a time
-- Prefer researching over asking the user
+- Classify the request mode (trivial / bug fix / assessment / feature) so ceremony matches risk
+- Ask one question at a time and only for unresolved user-owned decisions
+- Prefer researching over asking the user; do not ask for facts the repo can answer
 - Prefer offering options over open-ended questions
-- Update `prd.md` immediately after each user answer
+- Record each answer/decision immediately in `prd.md` (resolved questions or requirements), and check off the acceptance-criteria checklist when it can be verified from evidence
 - Split large scopes into a parent task plus child tasks when the deliverables can be verified independently
 - Keep `prd.md` focused on requirements and acceptance criteria
-- For complex tasks, produce `design.md` and `implement.md` before implementation starts
+- For complex tasks, produce `design.md` and `implement.md` from `.trellis/templates/` before implementation starts
 
 When considering a parent/child split:
 - Use a parent task when one request contains several independently verifiable deliverables.
 - Parent tasks own source requirements, child-task mapping, cross-child acceptance criteria, and final integration review.
-- Child tasks own actual deliverables that can be planned, implemented, checked, and archived independently.
+- Child tasks own actual deliverables that can be planned, implemented, checked, and completed independently.
 - Parent/child structure is not a dependency system. If child B depends on child A, write that ordering in child B's `prd.md` / `implement.md`.
 - Start the child task that owns the next deliverable. Do not start the parent unless the parent itself has direct implementation work.
 
@@ -444,9 +471,19 @@ Skip this step. Context is loaded directly by the `trellis-before-dev` skill in 
 
 [/codex-inline, Kilo, Antigravity, Devin, DeepSeek Harness]
 
-#### 1.4 Activate task `[required · once]`
+#### 1.4 Activate task `[required · once]` — plan-review gate
 
-After artifact review, flip the task status to `in_progress`:
+Before flipping the task status, run the analysis gate with
+`.trellis/templates/checklist-template.md`:
+
+1. **Artifacts agree**: `prd.md`, `design.md`, and `implement.md` (when present) describe the same
+   scope, decisions, and acceptance criteria; no unresolved blocking open question remains.
+2. **Checklist ready**: acceptance criteria are observable and each has a verification method.
+3. **Context ready**: on sub-agent-dispatch platforms, `implement.jsonl` and `check.jsonl` each
+   contain at least one real curated spec/research entry (the seed row does not count).
+4. **User review**: present the planning summary and get consent to start implementation.
+
+After artifact review and the plan-review gate, flip the task status to `in_progress`:
 
 ```bash
 python ./.trellis/scripts/task.py start <task-dir>
@@ -464,6 +501,8 @@ If `task.py start` errors with a session-identity message (no context key from h
 |------|:---:|
 | `prd.md` exists | ✅ |
 | User confirms task should enter implementation | ✅ |
+| Acceptance criteria are observable and have a verification method | ✅ |
+| Plan-review gate (analysis) passed: artifacts agree, no blocking open questions | ✅ |
 | `task.py start` has been run (status = in_progress) | ✅ |
 | `research/` has artifacts (complex tasks) | recommended |
 | `design.md` exists (complex tasks) | ✅ |
@@ -482,6 +521,10 @@ If `task.py start` errors with a session-identity message (no context key from h
 Goal: turn reviewed planning artifacts into code that passes quality checks.
 
 #### 2.1 Implement `[required · repeatable]`
+
+Implement only the reviewed task artifacts. Follow `.trellis/spec/constitution.md` and the
+relevant `.trellis/spec/**` contracts; keep scope to the acceptance criteria and record any
+blocking discovery back into the task artifacts.
 
 [Claude Code, Cursor, OpenCode, codex-sub-agent, CodeBuddy, Droid, Pi, ZCode, Snow, Oh My Pi]
 
@@ -538,6 +581,13 @@ The platform prelude auto-handles the context load requirement:
 
 #### 2.2 Quality check `[required · repeatable]`
 
+Verify both code quality and requirement completion:
+
+- [ ] Diff reviewed against `.trellis/spec/constitution.md`, relevant specs, and task artifacts
+- [ ] Every acceptance criterion in `prd.md` mapped to concrete evidence (test/command output or observed behavior)
+- [ ] Repository gates from `AGENTS.md` and the relevant spec testing page ran; skipped checks and reasons are stated
+- [ ] Gaps or follow-ups are listed explicitly — no unverified claim is reported as done
+
 [Claude Code, Cursor, OpenCode, codex-sub-agent, Kiro, Gemini, Qoder, CodeBuddy, Copilot, Droid, Pi, Oh My Pi, ZCode, Snow, Reasonix, Trae, Grok, Kimi Code]
 
 Spawn the check sub-agent:
@@ -577,7 +627,7 @@ If issues are found → fix → re-check, until green.
 
 ## Phase 3: Finish
 
-Goal: ensure code quality, capture lessons, record the work.
+Goal: ensure code quality, capture lessons, and finish the task cleanly.
 
 #### 3.2 Debug retrospective `[on demand]`
 
@@ -588,9 +638,16 @@ If this task involved repeated debugging (the same issue was fixed multiple time
 
 The goal is to capture debugging lessons so the same class of issue doesn't recur.
 
-#### 3.3 Spec update `[required · once]`
+#### 3.3 Finish-review gate: converge review + spec update `[required · once]`
 
-Load the `trellis-update-spec` skill and review whether this task produced new knowledge worth recording:
+Before updating specs or committing, run the finish-review gate (converge /
+gap review) against `.trellis/templates/checklist-template.md`:
+
+1. Compare every acceptance criterion in `prd.md` with the evidence gathered in Phase 2.2.
+2. For a gap: fix it and re-check, or list it explicitly with the reason it remains open.
+3. Confirm the check evidence is current after the final code change.
+
+Then load the `trellis-update-spec` skill and review whether this task produced new knowledge worth recording:
 - Newly discovered patterns or conventions
 - Pitfalls you hit
 - New technical decisions
@@ -599,9 +656,13 @@ Update the docs under `.trellis/spec/` accordingly. Even if the conclusion is "n
 
 #### 3.4 Commit changes `[required · once]`
 
-**Spec-sync preamble**: before drafting commits, ask: did this task fix a bug or surface non-obvious knowledge that should land in `.trellis/spec/` so future-you (or future-AI) doesn't repeat the mistake? If yes, return to Phase 3.3 first — spec writes belong in the same task's commit batch, not as a forgotten follow-up.
+**Finish-gate preamble**: before drafting commits, confirm the Phase 3.3 converge review is
+complete — every acceptance criterion has evidence or an explicit gap, and durable knowledge has
+been written to `.trellis/spec/` (or explicitly deemed unnecessary). If a bug surfaced non-obvious
+knowledge, return to Phase 3.3 first — spec writes belong in the same task's commit batch, not as a
+forgotten follow-up.
 
-The AI drives a batched commit of this task's code changes so `/finish-work` can run cleanly afterwards. Goal: produce work commits FIRST, then bookkeeping (archive + journal) commits land after — never interleaved.
+The AI drives a batched commit of this task's code changes so `/trellis:finish-work` can run cleanly afterwards. Completion only removes the task directory after those commits, so there are no archive or journal commits to interleave.
 
 **Step-by-step**:
 
@@ -644,27 +705,29 @@ The AI drives a batched commit of this task's code changes so `/finish-work` can
 7. **On rejection** (user replies "不行" / "我自己来" / "manual" / any pushback on the plan): stop. Do not attempt a second plan. The user will commit by hand; you skip ahead to 3.5 once they confirm.
 
 **Rules**:
-- No `git commit --amend` anywhere — three-stage three-commit flow (work commits → archive commit → journal commit).
+- No `git commit --amend` anywhere — work commits land first, then `/trellis:finish-work` removes the completed task directory.
 - Never push to remote in this step.
 - If the user wants different message wording but accepts the file grouping, edit the message and re-confirm once — but if they reject the grouping, exit to manual mode.
 - The batched plan is one prompt; do not prompt per commit.
 
 #### 3.5 Wrap-up reminder
 
-After the above, remind the user they can run `/finish-work` to wrap up (archive the task, record the session).
+After the above, remind the user they can run `/trellis:finish-work` to wrap up (run the converge
+gate and remove the completed task directory).
 
 ---
 
-## Customizing Trellis (for forks)
+## Customizing the Repo Workflow
 
-This section is for developers who want to modify the Trellis workflow itself. All customization is done by editing this file; the scripts are parsers only.
+This section is for developers who want to modify the repo-owned workflow harness. All process
+customization is done by editing this file; the scripts and OpenCode plugins only parse it.
 
 ### Changing what a step means
 
 Edit the corresponding step's walkthrough body in the Phase 1 / 2 / 3 sections above. Critical invariants:
-- No active task must triage first and ask for task-creation consent before creating a Trellis task.
-- Planning must distinguish lightweight PRD-only tasks from complex tasks that require `prd.md`, `design.md`, and `implement.md` before start.
-- Every required execution path must keep the Phase 3.4 commit reminder reachable before `/trellis:finish-work`.
+- No active task must triage first (right-sized: trivial / bug fix / assessment / feature) and ask for task-creation consent before creating a task.
+- Planning must distinguish lightweight PRD-only tasks from complex tasks that require `prd.md`, `design.md`, and `implement.md` before start, and must clear the plan-review gate.
+- Every required execution path must keep the verification-gate reminder and the Phase 3.4 commit reminder reachable before `/trellis:finish-work`.
 
 All tag blocks live in the `## Phase Index` section above, immediately after each phase summary:
 
@@ -676,11 +739,13 @@ All tag blocks live in the `## Phase Index` section above, immediately after eac
 | Codex inline Phase 1 | `[workflow-state:planning-inline]` |
 | Phase 2 + Phase 3.2–3.4 (implementation + check + wrap-up) | `[workflow-state:in_progress]` (after Phase 2 summary) |
 | Codex inline Phase 2 + Phase 3.2–3.4 | `[workflow-state:in_progress-inline]` |
-| After Phase 3.5 (archived) | `[workflow-state:completed]` (after Phase 3 summary; **currently DEAD**) |
+| After Phase 3.5 (completed) | `[workflow-state:completed]` (after Phase 3 summary; **normally unreachable**) |
 
 ### Changing the per-turn prompt text
 
-Directly edit the body of the corresponding `[workflow-state:STATUS]` block. After editing, run `trellis update` (if you're a template maintainer) or restart your AI session (if you're customizing your own project) — no script changes required.
+Directly edit the body of the corresponding `[workflow-state:STATUS]` block. Restart or continue the
+OpenCode session after editing — the plugin reads this file on every request and no script changes
+are required.
 
 ### Adding a custom status
 
@@ -695,7 +760,7 @@ your per-turn prompt text
 Constraints:
 - STATUS charset: `[A-Za-z0-9_-]+` (underscores and hyphens allowed, e.g. `in-review`, `blocked-by-team`)
 - A lifecycle hook must write `task.json.status` to your custom value, otherwise the tag is never read
-- Lifecycle hooks live in `task.json.hooks.after_*` and bind to one of `after_create / after_start / after_finish / after_archive`
+- Lifecycle hooks live in `task.json.hooks.after_*` and bind to one of `after_create / after_start / after_finish / after_complete`
 
 ### Adding a lifecycle hook
 
@@ -711,11 +776,14 @@ Add a `hooks` field to your `task.json`:
 }
 ```
 
-Supported events: `after_create / after_start / after_finish / after_archive`. Note that `after_finish` ≠ a status change (it only clears the active-task pointer); use `after_archive` for "task is done" notifications.
+Supported events: `after_create / after_start / after_finish / after_complete`. Note that `after_finish` ≠ a status change (it only clears the active-task pointer); use `after_complete` for "task is done" notifications, fired after the task is marked completed and just before its directory is removed.
 
 ### Full contract
 
-For the workflow state machine's runtime contract, the locations of all status writers, pseudo-statuses (`no_task` / `stale_<source_type>`), the hook reachability matrix, and other deep details, see:
+For the workflow state machine's runtime contract, status writers, pseudo-statuses (`no_task` /
+`stale_<source_type>`), and hook reachability matrix, see:
 
-- `.trellis/spec/cli/backend/workflow-state-contract.md` — runtime contract + writer table + test invariants
-- `.trellis/scripts/inject-workflow-state.py` — actual parser (reads workflow.md only, no embedded text)
+- `.opencode/plugins/inject-workflow-state.js` — per-turn parser (reads this file only, no embedded text)
+- `.trellis/scripts/common/workflow_phase.py` — phase-index and `#### X.Y` step extraction
+- `.trellis/scripts/common/active_task.py` — active-task pointer resolution and session identity
+- `.trellis/config.yaml` — `prompt_injection.skip_keyword` escape hatch and lifecycle settings

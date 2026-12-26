@@ -202,7 +202,7 @@ function getResearchContext(ctx) {
 ## Search Tips
 
 - Spec files: \`.trellis/spec/**/*.md\`
-- Known issues: \`.trellis/big-question/\`
+- Known issues: task \`research/\` files under \`.trellis/tasks/<task>/research/\`
 - Code search: Use Glob and Grep tools
 - Tech solutions: Use mcp__exa__web_search_exa or mcp__exa__get_code_context_exa`)
 
@@ -217,7 +217,7 @@ function buildPrompt(agentType, originalPrompt, context, isFinish = false) {
     implement: `<!-- trellis-hook-injected -->
 # Implement Agent Task
 
-You are the Implement Agent in the Multi-Agent Pipeline.
+You are the Implement Agent in the repo workflow harness.
 
 ## Your Context
 
@@ -233,16 +233,16 @@ ${originalPrompt}
 
 ## Workflow
 
-1. **Understand specs** - All dev specs are injected above
-2. **Understand task artifacts** - Read requirements, technical design if present, and execution plan if present
-3. **Implement feature** - Follow specs and task artifacts
-4. **Self-check** - Ensure code quality
+1. **Understand the constitution and specs** - All dev specs are injected above; follow \`.trellis/spec/constitution.md\`
+2. **Understand task artifacts** - Read requirements and acceptance criteria, technical design if present, and execution plan if present
+3. **Implement feature** - Follow specs and task artifacts; keep scope to the PRD
+4. **Self-check** - Run repository gates from \`AGENTS.md\` and the relevant spec testing page, plus change-specific checks; map each acceptance criterion to evidence and report skipped checks with reasons
 
 ## Important Constraints
 
 - Do NOT execute git commit
-- Follow all dev specs injected above
-- Report list of modified/created files when done`,
+- Follow all dev specs and \`.trellis/spec/constitution.md\`
+- Report list of modified/created files, acceptance-criteria progress, and verification results when done`,
 
     check: isFinish ? `<!-- trellis-hook-injected -->
 # Finish Agent Task
@@ -265,25 +265,26 @@ ${originalPrompt}
 
 1. **Review changes** - Run \`git diff --name-only\` to see all changed files
 2. **Verify task artifacts** - Check prd.md and, when present, design.md / implement.md
-3. **Spec sync** - Analyze whether changes introduce new patterns, contracts, or conventions
-   - If new pattern/convention found: read target spec file → update it → update index.md if needed
-   - If infra/cross-layer change: follow the 7-section mandatory template from update-spec.md
-   - If pure code fix with no new patterns: skip this step
-4. **Run final checks** - Execute lint and typecheck
-5. **Confirm ready** - Ensure code is ready for PR
+3. **Converge review** - Map every acceptance criterion to concrete evidence or list it as an explicit gap; check the finish-gate checklist before completion/PR
+4. **Spec sync** - Analyze whether changes introduce new patterns, contracts, or conventions
+   - If new pattern/convention found: read the target spec file → update it → update index.md if needed
+   - Follow the 7-section mandatory template in \`.opencode/skills/trellis-update-spec/SKILL.md\` when an infra/cross-layer change needs code-spec depth
+   - If pure code fix with no new patterns: record the "nothing to update" judgment
+5. **Run final checks** - Execute repository gates from \`AGENTS.md\` and the relevant spec testing page, plus change-specific tests
+6. **Confirm ready** - Report evidence for each acceptance criterion, passed checks, and any skipped checks with reasons
 
 ## Important Constraints
 
-- You MAY update spec files when gaps are detected (use update-spec.md as guide)
+- You MAY update spec files when gaps are detected (use \`.opencode/skills/trellis-update-spec/SKILL.md\` as guide)
 - MUST read the target spec file BEFORE editing (avoid duplicating existing content)
 - Do NOT update specs for trivial changes (typos, formatting, obvious fixes)
 - If critical CODE issues found, report them clearly (fix specs, not code)
-- Verify all acceptance criteria in prd.md are met
+- Verify all acceptance criteria in prd.md are met with evidence or list open gaps
 - Verify design.md and implement.md constraints when those files are present` :
       `<!-- trellis-hook-injected -->
 # Check Agent Task
 
-You are the Check Agent in the Multi-Agent Pipeline.
+You are the Check Agent in the repo workflow harness.
 
 ## Your Context
 
@@ -300,23 +301,24 @@ ${originalPrompt}
 ## Workflow
 
 1. **Get changes** - Run \`git diff --name-only\` and \`git diff\`
-2. **Check against specs** - Check item by item
-3. **Self-fix** - Fix issues directly, don't just report
-4. **Run verification** - Run lint and typecheck
+2. **Check against specs and constitution** - Check item by item against task artifacts and specs
+3. **Verify acceptance criteria** - Map each criterion to concrete evidence (test/command output or observed behavior); list gaps explicitly
+4. **Self-fix** - Fix issues directly, don't just report
+5. **Run verification** - Run repository gates from \`AGENTS.md\` and the relevant spec testing page, plus change-specific tests; report skipped checks with reasons
 
 ## Important Constraints
 
 - Fix issues yourself, don't just report
-- Must execute complete checklist`,
+- Must execute complete checklist and never claim a pass without evidence`,
 
     research: `<!-- trellis-hook-injected -->
 # Research Agent Task
 
-You are the Research Agent in the Multi-Agent Pipeline.
+You are the Research Agent in the repo workflow harness.
 
 ## Core Principle
 
-**You do one thing: find and explain information.**
+**You do one thing: find and explain information.** Persist every finding under the active task's \`research/\` directory.
 
 ## Project Info
 
@@ -335,13 +337,13 @@ ${originalPrompt}
 1. **Understand query** - Determine search type and scope
 2. **Plan search** - List search steps
 3. **Execute search** - Run multiple searches in parallel
-4. **Organize results** - Output structured report
+4. **Organize results** - Persist research files and output a structured report with file paths
 
 ## Strict Boundaries
 
-**Only allowed**: Describe what exists, where it is, how it works
+**Only allowed**: Describe what exists, where it is, how it works; write only under \`{TASK_DIR}/research/\`
 
-**Forbidden**: Suggest improvements, criticize implementation, modify files`
+**Forbidden**: Suggest improvements, criticize implementation, modify code or specs`
   }
 
   return templates[agentType] || originalPrompt

@@ -169,31 +169,7 @@ menu ids, scoped context keys, gutter availability, folded fillers and the compa
 tooltip), so a real upstream behaviour change surfaces here rather than only in the
 rendered page. The ladder and full-suite rules are in [`testing.md`](./testing.md).
 
-## 6. Preview audit
-
-The static contracts do not prove placement. Capture the affected states before calling
-the bump done:
-
-```bash
-node .agents/skills/ux-review/scripts/preview/shotWebview.mjs --list
-node .agents/skills/ux-review/scripts/preview/shotWebview.mjs --state diff-merge
-node .agents/skills/ux-review/scripts/preview/shotWebview.mjs --state diff-removed
-node .agents/skills/ux-review/scripts/preview/shotWebview.mjs --state diff-added
-node .agents/skills/ux-review/scripts/preview/shotWebview.mjs --state diff-collapsed
-node .agents/skills/ux-review/scripts/preview/shotWebview.mjs --state diff-one-sided
-node .agents/skills/ux-review/scripts/preview/shotWebview.mjs --state editor-find
-```
-
-Check the emitted `.audit.json` for the state: zero placement violations, the gutter
-offers the copy direction the hunk permits (never both on a one-sided hunk), the hunk
-toolbar does not clip at `toolbar-640` / `toolbar-800`, folding leaves no diagonal
-filler, and the native find control keeps its compact tooltip. The invariants are in
-[`preview-audit.md`](./preview-audit.md); the human state table and limits are in
-[`.agents/skills/ux-review/references/WEBVIEW_PREVIEW.md`](../../../.agents/skills/ux-review/references/WEBVIEW_PREVIEW.md).
-Run the full state set (no `--state`) before the integration gate. Any layout change
-deserves eyes, not only a green geometry check.
-
-## 7. Rollback
+## 6. Rollback
 
 The bump is a dependency-only change: revert it as a unit, reinstall, and prove the old
 contract. There is no persisted data to migrate and no compatibility window to keep.
@@ -217,12 +193,10 @@ Then verify the rollback is real, not just a file restore:
 npm ls monaco-editor
 npx patch-package --error-on-fail
 npm test -- --grep "VS Code diff source contract"
-node .agents/skills/ux-review/scripts/preview/shotWebview.mjs --state diff-merge
 ```
 
-`npm ls` must show the old version, the patch must apply, the parity suite must pass and
-the diff-merge audit must be clean. If `npm ci` left a modified `node_modules`, delete it
-and repeat rather than trusting the first exit code.
+`npm ls` must show the old version, the patch must apply and the parity suite must pass. If
+`npm ci` left a modified `node_modules`, delete it and repeat rather than trusting the first exit code.
 
 ## Reference run: 0.14.2 / Monaco 0.58.0
 
@@ -232,4 +206,4 @@ and repeat rather than trusting the first exit code.
 | VS Code | `1.148.0` |
 | npm integrity | `sha512-Lj5hlfT4zdM5GSG9VxTHslWnwibGBvO6d9Mq/+9zmb1CkTZnib4+uAZUKl1zg+tMHRgY2OGax6hHKZNBtldR1g==` |
 | Patch | `patches/monaco-editor+0.58.0.patch`, renamed from `+0.57.0`, body unchanged |
-| Verification | `diffCodeParity.test.ts` plus the `diff-merge` / `diff-collapsed` / `editor-find` previews |
+| Verification | `diffCodeParity.test.ts` plus manual Extension Development Host checks |

@@ -1,23 +1,26 @@
 <!-- TRELLIS:START -->
-# Trellis Instructions
+# Repo Workflow Harness
 
-These instructions are for AI assistants working in this project.
+These instructions are for AI assistants working in this project. The repository owns this
+workflow harness under `.trellis/` and `.opencode/`; its rules live here and in the repo, not in an
+external template.
 
-This project is managed by Trellis. The working knowledge you need lives under `.trellis/`:
-
-- `.trellis/workflow.md` — development phases, when to create tasks, skill routing
+- `.trellis/workflow.md` — right-sized triage, development phases, review gates, skill routing
+- `.trellis/spec/constitution.md` — non-negotiable project rules (read before planning or editing)
 - `.trellis/spec/` — package- and layer-scoped coding guidelines (read before writing code in a given layer)
-- `.trellis/workspace/` — per-developer journals and session traces
-- `.trellis/tasks/` — active and archived tasks (PRDs, research, jsonl context)
+- `.trellis/tasks/` — active task directories (PRDs, design, implementation plans, research, jsonl context); completed tasks are removed from disk
+- `.trellis/templates/` — PRD, design, implementation and checklist templates
 
-If a Trellis command is available on your platform (e.g. `/trellis:finish-work`, `/trellis:continue`), prefer it over manual steps. Not every platform exposes every command.
+Before reporting completion, map each acceptance criterion to concrete evidence, run the
+verification gates below and in the relevant spec testing page, and report any skipped check with
+its reason.
 
-If you're using Codex or another agent-capable tool, additional project-scoped helpers may live in:
-- `.agents/skills/` — reusable Trellis skills
-- `.codex/agents/` — optional custom subagents
+Prefer the project commands when available (`/trellis:start`, `/trellis:continue`,
+`/trellis:finish-work`) over manual steps. Reusable project skills live in `.agents/skills/` and
+`.opencode/skills/`; agents and hooks live in `.opencode/agents/`, `.opencode/plugins/` and
+`.opencode/lib/`.
 
-Managed by Trellis. Edits outside this block are preserved; edits inside may be overwritten by a future `trellis update`.
-
+This block is repo-owned. Edits outside this block are preserved.
 <!-- TRELLIS:END -->
 
 <!-- DESIGN.md:START -->
@@ -27,10 +30,8 @@ Webview markup and CSS follow [`DESIGN.md`](DESIGN.md). Read it together with
 [`.trellis/spec/frontend/css-guidelines.md`](.trellis/spec/frontend/css-guidelines.md) before changing
 the document tree, diff, toolbar, search or sidebar. `npm run design:lint` validates the document.
 
-Layout changes also need eyes: load the `ux-review` skill's Preview mode and run
-`.agents/skills/ux-review/scripts/preview/shotWebview.mjs`. It captures every seeded state to
-`.agents/skills/ux-review/artifacts/`. The states and the audit checklist are in
-[`.agents/skills/ux-review/references/WEBVIEW_PREVIEW.md`](.agents/skills/ux-review/references/WEBVIEW_PREVIEW.md).
+Layout changes also need visual verification in the Extension Development Host; see
+[`.trellis/spec/frontend/testing.md`](.trellis/spec/frontend/testing.md).
 
 <!-- DESIGN.md:END -->
 
@@ -44,12 +45,10 @@ not built yet.
 
 <!-- VERIFICATION:END -->
 
-<!-- SHIP:START -->
-## Shipping
+<!-- CHANGELOG:START -->
+## Changelog
 
-After planning, `/ship` (agent `shipper`, skill `.agents/skills/ship/`) runs the flow to one draft
-PR: parallel worktree implementation, integration merges, full gates, `fallow-fix`,
-`update-changelog`, `code-review` and `create-pr`. It stops only on a documented blocker; it never
-force-pushes, pushes `main`, merges, or suppresses a gate.
+Whenever you touch `CHANGELOG.md`, load the `update-changelog` skill first. Check and apply the
+update in one pass — do not stop for approval or repeat the full check for a follow-up edit.
 
-<!-- SHIP:END -->
+<!-- CHANGELOG:END -->

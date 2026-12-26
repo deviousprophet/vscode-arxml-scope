@@ -19,6 +19,10 @@
  *   - No .trellis/ directory
  *   - No active task in the session runtime context
  *   - task.json malformed or missing status
+ *
+ * Verification-gate and acceptance-evidence reminders are not hardcoded here:
+ * they live inside the active-task [workflow-state:STATUS] bodies in
+ * workflow.md so the hook remains a single-purpose parser.
  */
 
 import { existsSync, readFileSync } from "fs"

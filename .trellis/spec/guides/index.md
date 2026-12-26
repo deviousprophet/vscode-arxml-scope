@@ -21,6 +21,7 @@ These guides help you **ask the right questions before coding**.
 
 | Guide | Purpose | When to Use |
 |-------|---------|-------------|
+| [Project Constitution](../constitution.md) | Non-negotiable repo rules, gates and safety boundaries | Before planning or editing anything |
 | [Code Reuse Thinking Guide](./code-reuse-thinking-guide.md) | Identify patterns and reduce duplication | When you notice repeated patterns |
 | [Cross-Layer Thinking Guide](./cross-layer-thinking-guide.md) | Think through data flow across layers | Features spanning multiple layers |
 | [Documentation Architecture Guide](./documentation-architecture-guide.md) | Keep docs audience-split with one canonical home per fact | Adding, moving, splitting or indexing a docs/spec page |

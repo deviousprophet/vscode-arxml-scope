@@ -1,22 +1,30 @@
 # Finish Work
 
-Wrap up the current session: archive the active task (and any other completed-but-unarchived tasks the user wants to clean up) and record the session journal. Code commits are NOT done here — those happen in workflow Phase 3.4 before you invoke this command.
+Wrap up the current session: run the finish gate, confirm the work is committed, and remove the completed task directory from disk. Nothing is archived or journaled. Code commits are NOT done here — those happen in workflow Phase 3.4 before you invoke this command.
 
 ## Step 1: Survey current state
 
 ```bash
-python ./.trellis/scripts/get_context.py --mode record
+python ./.trellis/scripts/get_context.py
+python ./.trellis/scripts/task.py current --source
+python ./.trellis/scripts/task.py list --mine
+git status --porcelain
+git log --oneline -5
 ```
 
-This prints:
+Review the active task and any other tasks that look done (code merged, acceptance criteria met). If other active tasks look done but are not the current task, ask once whether to complete them this round too: "These N tasks look done — complete and remove them too? [y/N]". Default is no; the current active task is always handled in Step 3 regardless.
 
-- **My active tasks** — review whether any besides the current one are actually done (code merged, AC met) and should be archived this round.
-- **Git status** — quick visual on what's dirty.
-- **Recent commits** — you'll need their hashes in Step 4 for `--commit`.
+## Step 2: Finish gate — converge review
 
-If `--mode record` surfaces other completed tasks not tied to the current session, surface them to the user with a one-shot confirmation: "These N tasks look done — archive them too in this round? [y/N]". Default is no; the current active task is always archived in Step 3 regardless.
+Before completing the task, confirm the Phase 3.3 converge review:
 
-## Step 2: Sanity check — classify dirty paths
+- Every acceptance criterion in `prd.md` has concrete evidence (test/command output or observed behavior), or a gap is listed explicitly.
+- Relevant repository gates from `AGENTS.md` and the changed specs ran; skipped checks are stated with reasons.
+- Durable lessons were written to `.trellis/spec/**` via `trellis-update-spec`, or the "nothing to update" judgment is recorded.
+
+If any criterion is unverified or the tree still needs a fix, stop and return to Phase 2.2/3.3. Do not complete or remove the task until the finish gate is clear.
+
+## Step 2.5: Sanity check — classify dirty paths
 
 Run:
 
@@ -24,7 +32,7 @@ Run:
 git status --porcelain
 ```
 
-Filter out paths under `.trellis/workspace/` and `.trellis/tasks/` — those are managed by `add_session.py` and `task.py archive` auto-commits and will appear dirty as part of this skill's own work.
+Filter out paths under the current task's `.trellis/tasks/<task>/` directory — that directory is removed in Step 3 and is not product work.
 
 For each remaining dirty path, decide whether it belongs to **the current task** or to **other parallel work** (e.g., another terminal window editing the same repo). Heuristics:
 
@@ -42,25 +50,20 @@ Then route:
   > "FYI, dirty files outside this task's scope — leaving them for the other window: `<list>`."
 - **Genuinely unsure** — ask the user once: "Are `<list>` this task's work I forgot to commit, or another window's? (commit / ignore)" — then route per their answer.
 
-## Step 3: Archive task(s)
+## Step 3: Complete task(s) and remove their directories
 
 ```bash
-python ./.trellis/scripts/task.py archive <task-name>
+python ./.trellis/scripts/task.py complete <task-name>
 ```
 
-At minimum: the current active task (if any). Plus any extra tasks the user confirmed in Step 1. Each archive produces a `chore(task): archive ...` commit via the script's auto-commit.
+At minimum: the current active task (if any). Plus any extra tasks the user confirmed in Step 1. Completion briefly marks `task.json.status=completed`, unlinks child parent references, clears runtime session pointers, runs `after_complete` hooks, and removes `.trellis/tasks/<task>/` from disk. No archive copy, journal entry, or automatic commit is produced.
 
-If there is no active task and the user did not confirm any cleanup archives, skip this step.
+If there is no active task and the user did not confirm any cleanup, skip this step.
 
-## Step 4: Record session journal
+## Step 4: Confirm final state
 
 ```bash
-python ./.trellis/scripts/add_session.py \
-  --title "Session Title" \
-  --commit "hash1,hash2" \
-  --summary "Brief summary"
+git status --porcelain
 ```
 
-Use the work-commit hashes produced in Phase 3.4 (visible in Step 1's `Recent commits` list, or via `git log --oneline`) for `--commit`. Do not include the archive commit hashes from Step 3. This produces a `chore: record journal` commit.
-
-Final git log order: `<work commits from 3.4>` → `chore(task): archive ...` (one or more) → `chore: record journal`.
+The completed task directory is gone and the working tree is clean except for unrelated parallel work reported in Step 2.5. There is no bookkeeping commit after the Phase 3.4 work commits.

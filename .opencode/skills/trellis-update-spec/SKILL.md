@@ -7,7 +7,7 @@ description: "Captures executable contracts and coding conventions into .trellis
 
 When you learn something valuable (from debugging, implementing, or discussion), use this to update the relevant code-spec documents.
 
-**Timing**: After completing a task, fixing a bug, or discovering a new pattern
+**Timing**: Phase 3.3 of the workflow — after the finish-gate converge review, before the Phase 3.4 commit.
 
 ---
 
@@ -61,13 +61,18 @@ For triggered tasks, include all sections below:
 
 ```
 .trellis/spec/
-├── <layer>/           # Per-layer coding standards (e.g., backend/, frontend/, api/)
+├── constitution.md    # Repo-wide non-negotiables
+├── <layer>/           # Per-layer coding standards (e.g., frontend/, backend/, api/)
 │   ├── index.md       # Overview and links
 │   └── *.md           # Topic-specific guidelines
 └── guides/            # Thinking checklists (NOT coding specs!)
     ├── index.md       # Guide index
     └── *.md           # Topic-specific guides
 ```
+
+Before updating a spec, confirm the Phase 3.3 converge review: every acceptance criterion has
+evidence or an explicit gap, and this spec update (or the "nothing to update" judgment) is recorded
+in the task evidence before the Phase 3.4 commit.
 
 ### CRITICAL: Code-Spec vs Guide - Know the Difference
 
@@ -334,15 +339,15 @@ Before finishing your code-spec update:
 
 ```
 Development Flow:
-  Learn something → /trellis:update-spec → Knowledge captured
-       ↑                                  ↓
-  /trellis:break-loop ←──────────────────── Future sessions benefit
+  Learn something → Phase 3.3 converge review + trellis-update-spec → Knowledge captured
+       ↑                                                                    ↓
+  trellis-break-loop ←────────────────────────────────── Future sessions benefit
   (deep bug analysis)
 ```
 
-- `/trellis:break-loop` - Analyzes bugs deeply, often reveals spec updates needed
-- `/trellis:update-spec` - Actually makes the updates
-- `/trellis:finish-work` - Reminds you to check if specs need updates
+- `trellis-break-loop` - Analyzes bugs deeply, often reveals spec updates needed
+- `trellis-update-spec` - Actually makes the updates
+- `/trellis:finish-work` - Checks that acceptance and spec updates are finished before the task is completed and removed
 
 ---
 

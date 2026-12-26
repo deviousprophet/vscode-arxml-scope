@@ -16,9 +16,8 @@ Usage:
     python task.py set-scope <dir> <scope>     # Set scope for PR title
     python task.py set-meta <dir> <key> <value>  # Set a task metadata key
     python task.py rename <dir> <new-slug> [--dry-run]  # Rename task + references
-    python task.py archive <task-dir> [--skip-branch-validation]  # Archive completed task
+    python task.py complete <task-dir> [--skip-branch-validation]  # Mark completed and remove the task directory
     python task.py list                        # List active tasks
-    python task.py list-archive [month]        # List archived tasks
     python task.py add-subtask <parent-dir> <child-dir>     # Link child to parent
     python task.py remove-subtask <parent-dir> <child-dir>  # Unlink child from parent
 """
@@ -60,7 +59,7 @@ from common.tasks import iter_active_tasks, children_progress
 from common.task_store import (
     cmd_create,
     cmd_rename,
-    cmd_archive,
+    cmd_complete,
     cmd_set_branch,
     cmd_set_base_branch,
     cmd_set_scope,
@@ -89,8 +88,8 @@ def _record_start_state(
 
     Both updates share one read/write: the status flip from planning, and the
     checked-out branch when `branch` is still empty. Recording at start is what
-    keeps `branch` trustworthy at archive time — a task whose branch is only
-    ever set by hand tends to reach archive with `branch: null`.
+    keeps `branch` trustworthy at completion time — a task whose branch is only
+    ever set by hand tends to reach completion with `branch: null`.
 
     Tolerant on purpose — a broken task.json does not fail `start`, because the
     session pointer is the point of the command. But the read overwrites the
@@ -152,11 +151,11 @@ def _record_start_state(
 
     if base_branch_conflict:
         # Recorded anyway — the value is true, it just cannot describe a PR.
-        # Archive refuses this shape, so say so now rather than at the gate.
+        # Completion refuses this shape, so say so now rather than at the gate.
         print(
             colored(
                 f"Warning: '{base_branch_conflict}' is also this task's base_branch; "
-                "a PR cannot target its own branch, and archive will refuse it.",
+                "a PR cannot target its own branch, and completion will refuse it.",
                 Colors.YELLOW,
             ),
             file=sys.stderr,
@@ -485,40 +484,6 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 # =============================================================================
-# Command: list-archive
-# =============================================================================
-
-def cmd_list_archive(args: argparse.Namespace) -> int:
-    """List archived tasks."""
-    repo_root = get_repo_root()
-    tasks_dir = get_tasks_dir(repo_root)
-    archive_dir = tasks_dir / "archive"
-    month = args.month
-
-    print(colored("Archived tasks:", Colors.BLUE))
-    print()
-
-    if month:
-        month_dir = archive_dir / month
-        if month_dir.is_dir():
-            print(f"[{month}]")
-            for d in sorted(month_dir.iterdir()):
-                if d.is_dir():
-                    print(f"  - {d.name}/")
-        else:
-            print(f"  No archives for {month}")
-    else:
-        if archive_dir.is_dir():
-            for month_dir in sorted(archive_dir.iterdir()):
-                if month_dir.is_dir():
-                    month_name = month_dir.name
-                    count = sum(1 for d in month_dir.iterdir() if d.is_dir())
-                    print(f"[{month_name}] - {count} task(s)")
-
-    return 0
-
-
-# =============================================================================
 # Help
 # =============================================================================
 
@@ -542,11 +507,10 @@ Usage:
   python task.py set-scope <dir> <scope>            Set scope for PR title
   python task.py set-meta <dir> <key> <value>       Set/overwrite a task metadata key
   python task.py rename <dir> <new-slug>            Rename task, identity fields and references
-  python task.py archive <task-dir>                 Archive completed task
+  python task.py complete <task-dir>                Mark completed and remove the task directory
   python task.py add-subtask <parent> <child>       Link child task to parent
   python task.py remove-subtask <parent> <child>    Unlink child from parent
   python task.py list [--mine] [--status <status>] [--json]  List tasks
-  python task.py list-archive [YYYY-MM]             List archived tasks
 
 Monorepo options:
   --package <pkg>      Package name (validated against config.yaml packages)
@@ -554,10 +518,9 @@ Monorepo options:
 Rename options:
   --dry-run            Print the change set without writing anything
 
-Archive options:
-  --no-commit                Skip the auto git commit after archiving
-  --skip-branch-validation   Archive despite missing or self-referential branch metadata.
-                             Archive normally refuses a task with no `branch` when it has a
+Complete options:
+  --skip-branch-validation   Complete despite missing or self-referential branch metadata.
+                             Completion normally refuses a task with no `branch` when it has a
                              `base_branch` and the repo has a remote, or with
                              `branch == base_branch`; repair those with `set-branch` /
                              `set-base-branch` instead. Use this flag only for tasks that
@@ -581,8 +544,8 @@ Examples:
   python task.py finish
   python task.py rename add-login add-sso --dry-run  # Preview the change set
   python task.py rename add-login add-sso
-  python task.py archive add-login
-  python task.py archive add-login --skip-branch-validation  # Task never had a branch of its own
+  python task.py complete add-login
+  python task.py complete add-login --skip-branch-validation  # Task never had a branch of its own
   python task.py add-subtask parent-task child-task  # Link existing tasks
   python task.py remove-subtask parent-task child-task
   python task.py list                               # List all active tasks
@@ -642,7 +605,7 @@ def main() -> int:
     p_create.add_argument(
         "--description",
         "-d",
-        help="Task description (required, non-empty — an empty one is refused at archive)",
+        help="Task description (required, non-empty — an empty one is refused at completion)",
     )
     p_create.add_argument("--parent", help="Parent task directory (establishes subtask link)")
     p_create.add_argument("--package", help="Package name for monorepo projects")
@@ -731,15 +694,14 @@ def main() -> int:
         help="Print the change set without writing anything",
     )
 
-    # archive
-    p_archive = subparsers.add_parser("archive", help="Archive task")
-    p_archive.add_argument("name", help="Task directory or name")
-    p_archive.add_argument("--no-commit", action="store_true", help="Skip auto git commit after archive")
-    p_archive.add_argument(
+    # complete
+    p_complete = subparsers.add_parser("complete", help="Complete task and remove its directory")
+    p_complete.add_argument("name", help="Task directory or name")
+    p_complete.add_argument(
         "--skip-branch-validation",
         action="store_true",
         help=(
-            "Archive even when branch metadata is missing or self-referential "
+            "Complete even when branch metadata is missing or self-referential "
             "(for tasks that were never PR-backed)"
         ),
     )
@@ -760,10 +722,6 @@ def main() -> int:
     p_rmsub.add_argument("parent_dir", help="Parent task directory")
     p_rmsub.add_argument("child_dir", help="Child task directory")
 
-    # list-archive
-    p_listarch = subparsers.add_parser("list-archive", help="List archived tasks")
-    p_listarch.add_argument("month", nargs="?", help="Month (YYYY-MM)")
-
     args = parser.parse_args()
 
     if not args.command:
@@ -783,11 +741,10 @@ def main() -> int:
         "set-scope": cmd_set_scope,
         "set-meta": cmd_set_meta,
         "rename": cmd_rename,
-        "archive": cmd_archive,
+        "complete": cmd_complete,
         "add-subtask": cmd_add_subtask,
         "remove-subtask": cmd_remove_subtask,
         "list": cmd_list,
-        "list-archive": cmd_list_archive,
     }
 
     if args.command in commands:
