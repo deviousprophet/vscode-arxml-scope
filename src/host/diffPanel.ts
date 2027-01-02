@@ -5,10 +5,12 @@
  * above the text-document sync ceiling is a host-owned `EcucDocument` buffer read
  * through `workspace.fs`, with the same copy/merge/save/search features.
  *
- * Refresh is a full re-scan after a short debounce, not an incremental update; the
- * page keeps its view mode, swap state, collapse set, selection, search and scroll.
- * If a side stops being ECUC while the panel is open, the last good document stays
- * visible with an error banner instead of silently showing stale ranges.
+ * Refresh runs after a short debounce and updates only the edited side's engine
+ * document incrementally; a failed update or whole-file reload reopens that side
+ * alone. The page keeps its view mode, swap state, collapse set, selection, search
+ * and scroll. If a side stops being ECUC while the panel is open, the last good
+ * document stays visible with an error banner instead of silently showing stale
+ * ranges.
  */
 import { randomBytes } from 'crypto';
 import * as vscode from 'vscode';
@@ -19,7 +21,7 @@ import { SORT_EXCEPTIONS } from '../core/ecuc/order';
 import { FileLabel, compareTitle } from '../core/diff/diffModel';
 import type { DiffCell, DiffDocument, DiffRow } from '../core/diff/diffModel';
 import { applyDiffPatch } from '../core/diff/diffPatch';
-import type { CoreEngine, EngineCopyRequest, EngineDiffPatchResult, EngineDiffSide } from './engine/coreEngine';
+import type { CoreEngine, EngineCopyRequest, EngineDiffPatchResult, EngineDiffSide, EngineTextChange } from './engine/coreEngine';
 import { diffShell } from './webviewShell';
 import { fileName } from './compareSelection';
 import { gateReason, VIEW_TYPE } from './ecucCustomEditorProvider';
@@ -75,11 +77,13 @@ export interface DiffSide {
 	dispose?(): void;
 }
 
-/** One side opened in the engine; the version makes a toggle safely reuse it. */
+/** One side opened in the engine; the version and text make a toggle safely reuse it. */
 interface PreparedSide {
 	side: DiffSide;
 	version: number;
 	docId: number;
+	/** Exact text last sent to the engine for this side. */
+	text: string;
 }
 
 /** Both sides, or `undefined` when either cannot be read (the read already warned). */
@@ -171,13 +175,82 @@ async function firstDocument(
 	}
 }
 
+/** One contiguous UTF-16 edit between two snapshots, or `undefined` when they match. */
+export function deriveTextEdit(previous: string, next: string): EngineTextChange | undefined {
+	if (previous === next) {
+		return undefined;
+	}
+	const shortest = Math.min(previous.length, next.length);
+	let start = 0;
+	while (start < shortest) {
+		const before = codePointAt(previous, start);
+		const after = codePointAt(next, start);
+		if (before.codePoint !== after.codePoint) {
+			break;
+		}
+		start += before.size;
+	}
+	let previousEnd = previous.length;
+	let nextEnd = next.length;
+	while (previousEnd > start && nextEnd > start) {
+		const before = codePointBefore(previous, previousEnd);
+		const after = codePointBefore(next, nextEnd);
+		if (before.codePoint !== after.codePoint) {
+			break;
+		}
+		previousEnd -= before.size;
+		nextEnd -= after.size;
+	}
+	return { start, end: previousEnd, text: next.slice(start, nextEnd) };
+}
+
+function codePointAt(text: string, at: number): { codePoint: number; size: number } {
+	const codePoint = text.codePointAt(at) ?? 0;
+	return { codePoint, size: codePoint > 0xffff ? 2 : 1 };
+}
+
+function codePointBefore(text: string, end: number): { codePoint: number; size: number } {
+	const low = text.charCodeAt(end - 1);
+	if (low >= 0xdc00 && low <= 0xdfff && end >= 2) {
+		const high = text.charCodeAt(end - 2);
+		if (high >= 0xd800 && high <= 0xdbff) {
+			return { codePoint: ((high - 0xd800) << 10) + (low - 0xdc00) + 0x10000, size: 2 };
+		}
+	}
+	return { codePoint: low, size: 1 };
+}
+
+/** A reload that replaced most of the buffer is reopened instead of uploaded as one edit. */
+function isFullReloadReplacement(
+	previous: string,
+	next: string,
+	edit: EngineTextChange
+): boolean {
+	const longest = Math.max(previous.length, next.length);
+	if (longest === 0) {
+		return false;
+	}
+	const kept = previous.length - (edit.end - edit.start);
+	return kept * 2 < longest;
+}
+
 /** The engine builds the rows and the diff; the host only uploads text. */
 export async function prepareSide(engine: CoreEngine, side: DiffSide): Promise<PreparedSide> {
-	const docId = await engine.openDocument(side.uri.toString(), () => side.text(), {
-		sort: 'all',
-		sortExcept: SORT_EXCEPTIONS
-	});
-	return { side, version: side.version(), docId };
+	let uploaded = side.text();
+	let uploadedVersion = side.version();
+	const docId = await engine.openDocument(
+		side.uri.toString(),
+		() => {
+			uploaded = side.text();
+			uploadedVersion = side.version();
+			return uploaded;
+		},
+		{
+			sort: 'all',
+			sortExcept: SORT_EXCEPTIONS
+		}
+	);
+	return { side, version: uploadedVersion, docId, text: uploaded };
 }
 
 function engineSide(side: PreparedSide, label: FileLabel): EngineDiffSide {
@@ -475,11 +548,17 @@ export class DiffPanel {
 	private static readonly panels = new Map<vscode.WebviewPanel, DiffSnapshot>();
 	/** Set once at activation so a large side can reveal nodes in the ECUC editor. */
 	private static revealTarget: ((uri: vscode.Uri, range: { start: number; end: number }) => Promise<void>) | undefined;
+	/** Host output channel sink; silent until activation wires it. */
+	private static log: (line: string) => void = () => undefined;
 
 	static setRevealTarget(
 		revealTarget: (uri: vscode.Uri, range: { start: number; end: number }) => Promise<void>
 	): void {
 		DiffPanel.revealTarget = revealTarget;
+	}
+
+	static setLog(log: (line: string) => void): void {
+		DiffPanel.log = log;
 	}
 
 	/** The document of the active diff panel, or the most recently updated one. */
@@ -615,6 +694,9 @@ export class DiffPanel {
 		let disposed = false;
 		let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 		let documentGeneration = 0;
+		/** True when an engine document moved ahead of the last posted document payload. */
+		let pendingEngineChange = false;
+		let refreshQueue: Promise<void> = Promise.resolve();
 		let mergeMode = false;
 		/** The copy in flight: one clock, the row key the page shows as pending, and its request id. */
 		let copyClock: CopyClock | undefined;
@@ -692,27 +774,102 @@ export class DiffPanel {
 			}
 		};
 
-		/** Re-opens both sides in the engine; false when a newer refresh won the race. */
-		const reopenSides = async (generation: number): Promise<boolean> => {
-			const previous = [preparedLeft, preparedRight];
-			preparedLeft = await prepareSide(engine, leftSide);
-			preparedRight = await prepareSide(engine, rightSide);
+		type SideName = 'left' | 'right';
+		type SideRefresh = 'stale' | 'unchanged' | 'changed';
+
+		const preparedFor = (which: SideName): PreparedSide =>
+			which === 'left' ? preparedLeft : preparedRight;
+
+		const storePrepared = (which: SideName, prepared: PreparedSide): void => {
+			if (which === 'left') {
+				preparedLeft = prepared;
+			} else {
+				preparedRight = prepared;
+			}
+		};
+
+		/**
+		 * Brings one engine document up to date. A normal edit is one incremental
+		 * `updateDocument`; only a failed update or a whole-file reload reopens that
+		 * side alone. The other side's engine document is never touched.
+		 */
+		const updatePreparedSide = async (
+			which: SideName,
+			generation: number,
+			reloadFromDisk: boolean
+		): Promise<SideRefresh> => {
 			if (isStale(disposed, generation, documentGeneration)) {
-				void engine.closeDocument(preparedLeft.docId);
-				void engine.closeDocument(preparedRight.docId);
-				return false;
+				return 'stale';
 			}
-			for (const side of previous) {
-				void engine.closeDocument(side.docId);
+			const side = sideOf(which);
+			const prepared = preparedFor(which);
+			const text = side.text();
+			const version = side.version();
+			if (text === prepared.text) {
+				if (version !== prepared.version) {
+					storePrepared(which, { ...prepared, version });
+				}
+				return isStale(disposed, generation, documentGeneration) ? 'stale' : 'unchanged';
 			}
-			return true;
+			const started = performance.now();
+			const edit = deriveTextEdit(prepared.text, text);
+			const reopenForReload =
+				reloadFromDisk && edit !== undefined && isFullReloadReplacement(prepared.text, text, edit);
+			let outcome: 'updated' | 'reopened' = 'reopened';
+			let reparse: 'full' | 'local' | undefined;
+			let reparseReason: string | undefined;
+			if (edit !== undefined && !reopenForReload) {
+				try {
+					const patch = await engine.updateDocument(prepared.docId, [edit]);
+					if (patch === undefined) {
+						outcome = 'reopened';
+					} else {
+						outcome = 'updated';
+						reparse = patch.reparse;
+						reparseReason = patch.reparseReason;
+					}
+				} catch {
+					outcome = 'reopened';
+				}
+			}
+			const elapsed = Math.round(performance.now() - started);
+			pendingEngineChange = true;
+			if (outcome === 'updated') {
+				// The engine holds the new text; keep its snapshot current even when a
+				// newer refresh made this pass stale, or the next diff would desync.
+				storePrepared(which, { ...prepared, text, version });
+				DiffPanel.log(
+					`[diff] ${fileName(side.uri)} refresh update ${elapsed}ms` +
+						(reparse === 'full' ? ` reparse full (${reparseReason ?? 'unknown'})` : '')
+				);
+				return isStale(disposed, generation, documentGeneration) ? 'stale' : 'changed';
+			}
+			if (isStale(disposed, generation, documentGeneration)) {
+				return 'stale';
+			}
+			const replacement = await prepareSide(engine, side);
+			if (isStale(disposed, generation, documentGeneration)) {
+				void engine.closeDocument(replacement.docId);
+				return 'stale';
+			}
+			const previousDocId = prepared.docId;
+			storePrepared(which, replacement);
+			void engine.closeDocument(previousDocId);
+			DiffPanel.log(
+				`[diff] ${fileName(side.uri)} refresh reopen ${elapsed}ms` +
+					(reopenForReload ? ' (full reload)' : ' (update fallback)')
+			);
+			return 'changed';
 		};
 
 		/** Posts only when no newer refresh started while the diff was built. */
-		const postDocumentIfFresh = async (generation: number): Promise<void> => {
-			if (!isStale(disposed, generation, documentGeneration)) {
-				await postDocument();
+		const postDocumentIfFresh = async (generation: number): Promise<boolean> => {
+			if (isStale(disposed, generation, documentGeneration)) {
+				return false;
 			}
+			await postDocument();
+			pendingEngineChange = false;
+			return true;
 		};
 
 		const reloadSides = async (reloadFromDisk: boolean): Promise<void> => {
@@ -735,7 +892,14 @@ export class DiffPanel {
 			return true;
 		};
 
-		const refreshDocuments = async (generation: number, reloadFromDisk: boolean): Promise<void> => {
+		const refreshDocuments = async (
+			generation: number,
+			reloadFromDisk: boolean,
+			forceDocument: boolean
+		): Promise<void> => {
+			if (isStale(disposed, generation, documentGeneration)) {
+				return;
+			}
 			await reloadSides(reloadFromDisk);
 			if (isStale(disposed, generation, documentGeneration)) {
 				return;
@@ -743,7 +907,17 @@ export class DiffPanel {
 			if (await postStaleSide()) {
 				return;
 			}
-			if (!(await reopenSides(generation))) {
+			const started = performance.now();
+			const left = await updatePreparedSide('left', generation, reloadFromDisk);
+			if (left === 'stale') {
+				return;
+			}
+			const right = await updatePreparedSide('right', generation, reloadFromDisk);
+			if (right === 'stale') {
+				return;
+			}
+			if (!pendingEngineChange && !forceDocument) {
+				await postLabels();
 				return;
 			}
 			current = await engine.computeDiff(
@@ -751,6 +925,7 @@ export class DiffPanel {
 				engineSide(preparedRight, rightLabel),
 				{ semanticMatching: semantic }
 			);
+			DiffPanel.log(`[diff] refresh ${Math.round(performance.now() - started)}ms`);
 			await postDocumentIfFresh(generation);
 		};
 
@@ -761,13 +936,17 @@ export class DiffPanel {
 			await postError(`The comparison could not be refreshed: ${errorMessage(error)}`);
 		};
 
-		const refreshNow = async (reloadFromDisk = false): Promise<void> => {
+		const refreshNow = async (reloadFromDisk = false, forceDocument = false): Promise<void> => {
 			const generation = ++documentGeneration;
-			try {
-				await refreshDocuments(generation, reloadFromDisk);
-			} catch (error) {
-				await reportRefreshFailure(generation, error);
-			}
+			const run = refreshQueue.then(async () => {
+				try {
+					await refreshDocuments(generation, reloadFromDisk, forceDocument);
+				} catch (error) {
+					await reportRefreshFailure(generation, error);
+				}
+			});
+			refreshQueue = run.catch(() => undefined);
+			await run;
 		};
 
 		const postMatchModeState = async (value: boolean): Promise<void> => {
@@ -778,9 +957,9 @@ export class DiffPanel {
 			return leftSide.version() !== preparedLeft.version || rightSide.version() !== preparedRight.version;
 		};
 
-		const fullRefresh = async (reloadFromDisk = false): Promise<void> => {
+		const fullRefresh = async (reloadFromDisk = false, forceDocument = false): Promise<void> => {
 			clearRefreshTimer();
-			await refreshNow(reloadFromDisk);
+			await refreshNow(reloadFromDisk, forceDocument);
 		};
 
 		const switchMatchMode = async (next: boolean, generation: number): Promise<void> => {
@@ -788,7 +967,7 @@ export class DiffPanel {
 				return;
 			}
 			if (preparedSidesStale()) {
-				await fullRefresh();
+				await fullRefresh(false, true);
 				return;
 			}
 			current = await engine.computeDiff(
@@ -1019,9 +1198,13 @@ export class DiffPanel {
 			side: 'left' | 'right',
 			plan: { start: number; end: number; text: string }
 		): Promise<void> => {
-			const docId = side === 'left' ? preparedLeft.docId : preparedRight.docId;
+			const prepared = side === 'left' ? preparedLeft : preparedRight;
+			const nextText =
+				prepared.text.slice(0, plan.start) + plan.text + prepared.text.slice(plan.end);
 			try {
-				await engine.updateDocument(docId, [{ start: plan.start, end: plan.end, text: plan.text }]);
+				await engine.updateDocument(prepared.docId, [{ start: plan.start, end: plan.end, text: plan.text }]);
+				storePrepared(side, { ...prepared, text: nextText });
+				pendingEngineChange = true;
 				const result = await engine.patchDiff(
 					engineSide(preparedLeft, leftLabel),
 					engineSide(preparedRight, rightLabel),
@@ -1029,6 +1212,7 @@ export class DiffPanel {
 				);
 				copyClock?.lap('patch');
 				if (await applyPatchAnswer(result)) {
+					pendingEngineChange = false;
 					await recordCopied(side, plan);
 					return;
 				}

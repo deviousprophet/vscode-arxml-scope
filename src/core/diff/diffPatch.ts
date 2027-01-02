@@ -16,7 +16,7 @@ export interface DiffPatch {
 	remove: number;
 	rows: DiffRow[];
 	ancestors: DiffRow[];
-	shift?: { side: 'left' | 'right'; after: number; by: number };
+	shift?: { side: 'left' | 'right'; after: number; by: number } | null;
 	summary: DiffSummary;
 	semanticSkipped: number;
 }
@@ -49,7 +49,7 @@ function isReplacementRow(at: number, insertAt: number, replacedEnd: number): bo
 /** Shifts every row after the edit, except the replacement rows themselves. */
 function shiftAfter(rows: DiffRow[], patch: DiffPatch): void {
 	const { shift, at: insertAt, rows: replacement } = patch;
-	if (shift === undefined) {
+	if (shift === undefined || shift === null) {
 		return;
 	}
 	const replacedEnd = insertAt + replacement.length;

@@ -30,7 +30,7 @@ surface is reviewed.
 | `editor/browser/widget/diffEditor/components/diffEditorSash.js` | `0ada5415d0c7716760816f11f9b01a12f2f508cf511e49dee2a5d30c1fcdd5a3` |
 | `editor/browser/widget/diffEditor/diffEditorWidget.js` | `b7095044c8e7e01a9b4a5aeb105c9502aa90bc32cbed0042f0a0a809fc2afc3a` |
 | `editor/browser/widget/diffEditor/diffEditor.contribution.js` | `9439f2380523da7676888d422a9d9b214ecd53c3357b7276b79de116b8afd7da` |
-| `editor/browser/widget/diffEditor/components/diffEditorViewZones/diffEditorViewZones.js` | `d4aa5e74257f984be8c98359b60bee2587432536397efeb6e1dd82eae4aa87a4` |
+| `editor/browser/widget/diffEditor/components/diffEditorViewZones/diffEditorViewZones.js` | `bc8db1ed0088640358bab899b7d786bdcc814587114ef59d13845f03ce935563` |
 | `platform/actions/browser/toolbar.js` | `0dd39ab76a6afb8d0d47c925cb934a2ddf10deb2d3e86f70cb2c2e88c5950de3` |
 
 `gutterFeature.js`, `diffEditorViewZones.js` and `toolbar.js` are the **patched** files. The
@@ -47,9 +47,15 @@ checkout matches the Linux CI runner.
   `arxml.copyRightAvailable` from `globalThis.__ARXML_GUTTER_AVAILABILITY__`.
 - `toolbar.js` lets the hunk toolbar use that scoped context-key service instead of the
   global one.
-- `diffEditorViewZones.js` marks the side-by-side diagonal-fill view zones with
-  `showInHiddenAreas: false`, so folding a container does not leave the filler visible
-  inside the hidden range. Top padding and inline-deleted-code zones are unchanged.
+- `diffEditorViewZones.js` makes the side-by-side filler view zones fold-aware:
+  it recomputes on `onDidChangeHiddenAreas` from both inner editors, measures visible
+  line counts (`visibleLineCountInRange`) instead of model line counts, uses them for
+  single-line outside-diff heights as well as hunk heights, anchors each filler on a
+  visible line (`visibleLineAnchor`), suppresses zero-delta zones and hides fillers
+  with `showInHiddenAreas: false`. It also skips the inline deleted-code zone when the
+  original side has no visible lines and anchors that zone on the visible line. Top
+  padding and moved-text alignments follow the same visible-line anchors so folding
+  leaves no stacked diagonal gap.
 
 The stock `DiffToolBar` uses one menu context for every hunk. Without the patch, hiding
 one impossible copy direction would hide it for every hunk. The patch is deliberately
@@ -67,7 +73,8 @@ the gutter audit fails and `diffCodeParity.test.ts` fails on the file hashes.
 | `src/webview/monaco/diffGutterActions.ts` | Registers exactly two commands and two `MenuId.DiffEditorHunkToolbar` items: `Copy Block to Left` / `Copy Block to Right`, with the scoped `ContextKeyExpr`s. |
 | `src/webview/monaco/diffGutterAvailability.ts` | Sets the per-item context keys from the hunk mapping and the displayed side; publishes a preview/debug snapshot. |
 | `src/webview/monaco/monacoInternals.d.ts` | Types the pinned internal imports used by the adapter. |
-| `src/webview/monaco/synthetic.ts` | Builds the independently shaped left/right ECUC documents and the line-key maps. |
+| `src/webview/monaco/synthetic.ts` | Builds the left/right ECUC documents and line-key maps; zips unmatched sibling subtrees by ordinal within each parent and blank-pads shorter aligned blocks. |
+| `src/webview/monaco/diffNavigation.ts` | Computes hidden unchanged ranges and the first visible change line for cursor normalization when Show diff collapses unchanged content. |
 
 No custom margin, arrow overlay, glyph merge arrow, placeholder mask, selection/subtree
 tint or semantic ruler decoration remains. `diffCodeParity.test.ts` scans the webview
@@ -77,13 +84,17 @@ TypeScript and CSS for those class names.
 
 - **Folding is enabled in both diff panes.** VS Code's diff editor disables folding on
   its inner editors. This is the intentional modified feature: the ARXML Collapse/Expand
-  toolbar actions call `editor.foldAll` / `editor.unfoldAll` on both sides. The preview
-  audit records the visible-row round trip.
+  toolbar actions call `editor.foldAll` / `editor.unfoldAll` on both sides; visual
+  checks in the Extension Development Host cover the visible-row round trip.
 - **The ARXML toolbar stays.** VS Code's editor-title diff toolbar, the selection hunk
   toolbar and the accessible diff viewer are out of scope.
-- **Per-side synthetic body.** Each side owns its module gaps, comments, cells and
-  braces. A missing side is not padded with numbered placeholders; Monaco paints its
-  native diagonal view zone.
+- **Per-side synthetic body with display alignment.** Each side owns its module gaps,
+  comments, cells and braces. Inside a parent, consecutive unmatched sibling subtrees
+  are zipped left-versus-right by ordinal and the shorter block is blank-padded with
+  unkeyed lines, recursively, without changing row keys, statuses or engine matching;
+  excess subtrees in a mixed run are blank-padded on the other side too. Unmatched rows
+  are never paired across different parents. Pure one-sided documents keep their own
+  shapes and Monaco's native diagonal view zone; no numbered placeholders are used.
 - **Scoped hunk availability.** Both copy directions are offered on a one-sided hunk; the
   empty-side action deletes from the owning side. Hunks with no semantic row expose none.
   The patch above makes that per-hunk rather than global.
@@ -92,7 +103,9 @@ TypeScript and CSS for those class names.
 
 - `src/test/webview/diffCodeParity.test.ts` — pinned version/integrity, upstream hashes,
   patch contents, page options, exactly two action registrations and no legacy classes.
-- `src/test/webview/syntheticDocument.test.ts` — per-side line counts, keys, folding and
-  one-sided shape.
+- `src/test/webview/syntheticDocument.test.ts` — per-side line counts, keys, folding,
+  aligned unmatched sibling runs, blank padding and no cross-parent pairing.
+- `src/test/extension/diffIncrementalRefresh.test.ts` — per-side incremental refresh,
+  copy patch path, stale generations and affected-side reopen fallback.
 
 Acceptance is code/DOM evidence, not a reference screenshot or pixel diff.

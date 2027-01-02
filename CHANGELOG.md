@@ -5,6 +5,19 @@ All notable changes to the ARXML Scope extension will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Editing a file while the semantic diff is open refreshes only the changed side's engine document instead of reopening both sides
+
+### Fixed
+
+- Unmatched sibling rows in the semantic diff view align side by side instead of rendering as separate one-sided blocks
+- `Show diff` collapses unchanged content even when the cursor or selection is on identical text, including from either pane and after `Swap sides`
+- Folding one-sided content in the diff view no longer leaves stacked diagonal gap lines on the opposite pane
+- Copying a same-length block in the diff view no longer reports a rebuild error
+
 ## [0.20.0] - 2026-12-18
 
 ### Added

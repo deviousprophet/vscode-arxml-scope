@@ -703,7 +703,6 @@ interface DiffBuild {
 	document: DiffDocument;
 	left: DiffSide;
 	right: DiffSide;
-	at: number;
 	hasModule: Record<DocumentSide, boolean>;
 }
 
@@ -779,9 +778,16 @@ function shouldOpenBlock(hasChildren: boolean, forceBlock: boolean): boolean {
 	return hasChildren || forceBlock;
 }
 
-function openSideBlock(build: DiffBuild, row: DiffRow, sideName: DocumentSide, forceBlock: boolean): number | undefined {
+
+function openSideBlock(
+	build: DiffBuild,
+	row: DiffRow,
+	index: number,
+	sideName: DocumentSide,
+	forceBlock: boolean
+): number | undefined {
 	const cell = sideCell(row, sideName);
-	if (cell === undefined || !shouldOpenBlock(sideHasChildren(build.document, build.at - 1, sideName), forceBlock)) {
+	if (cell === undefined || !shouldOpenBlock(sideHasChildren(build.document, index, sideName), forceBlock)) {
 		return undefined;
 	}
 	const startLine = build[sideName].rowLine.get(row.key);
@@ -801,42 +807,25 @@ function closeSideBlock(build: DiffBuild, row: DiffRow, sideName: DocumentSide, 
 	appendSideFolding(side.folding, sideCell(row, sideName), startLine, side.text.length);
 }
 
-function walkSideRow(build: DiffBuild, row: DiffRow, index: number, sideName: DocumentSide, forceBlock: boolean): void {
-	if (sideCell(row, sideName) === undefined) {
-		return;
-	}
-	appendSideModuleGap(build, row, sideName);
-	appendSideComments(build, row, sideName);
-	appendSideCell(build, row, sideName, sideHasChildren(build.document, index, sideName) || forceBlock);
-	build[sideName].rowLine.set(row.key, build[sideName].text.length);
+function isPairedRow(row: DiffRow): boolean {
+	return row.left !== undefined && row.right !== undefined;
 }
 
-function walkChildren(build: DiffBuild, row: DiffRow): void {
-	if (!row.hasChildren) {
-		return;
+/** Direct child row indexes of `parentIndex`; -1 walks the root siblings. */
+function directChildIndices(document: DiffDocument, parentIndex: number): number[] {
+	const rows = document.rows;
+	const start = parentIndex < 0 ? 0 : parentIndex + 1;
+	const end =
+		parentIndex < 0
+			? rows.length
+			: Math.min(rows.length, parentIndex + 1 + Math.max(0, rows[parentIndex].subtreeSize));
+	const children: number[] = [];
+	let at = start;
+	while (at < end) {
+		children.push(at);
+		at += 1 + Math.max(0, rows[at].subtreeSize);
 	}
-	const end = build.at + row.subtreeSize;
-	while (build.at < end && build.at < build.document.rows.length) {
-		walkDiffRow(build);
-	}
-}
-
-function walkDiffRow(build: DiffBuild): void {
-	const index = build.at;
-	const row = build.document.rows[index];
-	const forceBlock = pairedBlock(build.document, index);
-	build.at += 1;
-	for (const sideName of ['left', 'right'] as const) {
-		walkSideRow(build, row, index, sideName, forceBlock);
-	}
-	const starts = {
-		left: openSideBlock(build, row, 'left', forceBlock),
-		right: openSideBlock(build, row, 'right', forceBlock)
-	};
-	walkChildren(build, row);
-	closeSideBlock(build, row, 'left', starts.left);
-	closeSideBlock(build, row, 'right', starts.right);
-	appendSiblingBoundary(build, row);
+	return children;
 }
 
 /**
@@ -846,19 +835,267 @@ function walkDiffRow(build: DiffBuild): void {
  * the blank even when one side lacks the container, so the side that keeps the
  * siblings has an anchor on each side of the gap.
  */
-function appendSiblingBoundary(build: DiffBuild, row: DiffRow): void {
+function shouldEmitSiblingBoundary(document: DiffDocument, index: number): boolean {
+	const row = document.rows[index];
 	if (row.kind !== 'container') {
-		return;
+		return false;
 	}
-	const next = build.document.rows[build.at];
-	if (next === undefined || next.level > row.level) {
+	const next = document.rows[index + 1 + (row.hasChildren ? Math.max(0, row.subtreeSize) : 0)];
+	return next !== undefined && next.level <= row.level;
+}
+
+function emitSiblingBoundary(build: DiffBuild, index: number): void {
+	if (!shouldEmitSiblingBoundary(build.document, index)) {
 		return;
 	}
 	emitSideLine(build.left, '', undefined);
 	emitSideLine(build.right, '', undefined);
 }
 
-/** Sort and serialize a completed pair of synthetic sides. */
+function synchronizeSides(build: DiffBuild): void {
+	while (build.left.text.length < build.right.text.length) {
+		emitSideLine(build.left, '', undefined);
+	}
+	while (build.right.text.length < build.left.text.length) {
+		emitSideLine(build.right, '', undefined);
+	}
+}
+
+function emitPairedRow(build: DiffBuild, index: number): void {
+	const row = build.document.rows[index];
+	const forceBlock = pairedBlock(build.document, index);
+	for (const sideName of ['left', 'right'] as const) {
+		appendSideModuleGap(build, row, sideName);
+		appendSideComments(build, row, sideName);
+		const hasChildren = sideHasChildren(build.document, index, sideName);
+		appendSideCell(build, row, sideName, hasChildren || forceBlock);
+		build[sideName].rowLine.set(row.key, build[sideName].text.length);
+	}
+	const starts = {
+		left: openSideBlock(build, row, index, 'left', forceBlock),
+		right: openSideBlock(build, row, index, 'right', forceBlock)
+	};
+	emitSiblingGroup(build, directChildIndices(build.document, index));
+	closeSideBlock(build, row, 'left', starts.left);
+	closeSideBlock(build, row, 'right', starts.right);
+	emitSiblingBoundary(build, index);
+}
+
+/**
+ * A row that exists only on its own side. Its descendants keep the same shape as
+ * the side's own document; boundaries still emit on both sides so the opposite
+ * pane keeps its unchanged anchors.
+ */
+function emitOneSidedSubtree(build: DiffBuild, index: number, sideName: DocumentSide): void {
+	const row = build.document.rows[index];
+	if (sideCell(row, sideName) === undefined) {
+		return;
+	}
+	appendSideModuleGap(build, row, sideName);
+	appendSideComments(build, row, sideName);
+	const hasChildren = sideHasChildren(build.document, index, sideName);
+	appendSideCell(build, row, sideName, hasChildren);
+	build[sideName].rowLine.set(row.key, build[sideName].text.length);
+	const start = openSideBlock(build, row, index, sideName, false);
+	for (const child of directChildIndices(build.document, index)) {
+		const childRow = build.document.rows[child];
+		if (isPairedRow(childRow)) {
+			emitPairedRow(build, child);
+			continue;
+		}
+		const childSide = sideCell(childRow, sideName) !== undefined ? sideName : sideName === 'left' ? 'right' : 'left';
+		emitOneSidedSubtree(build, child, childSide);
+	}
+	closeSideBlock(build, row, sideName, start);
+	emitSiblingBoundary(build, index);
+}
+
+/**
+ * Emits a one-sided subtree and pads the opposite side to the same height, so a
+ * nested sibling followed by a closing brace stays aligned in both panes.
+ */
+function emitPaddedOneSided(build: DiffBuild, index: number, sideName: DocumentSide): void {
+	const leftBefore = build.left.text.length;
+	const rightBefore = build.right.text.length;
+	emitOneSidedSubtree(build, index, sideName);
+	const leftDelta = build.left.text.length - leftBefore;
+	const rightDelta = build.right.text.length - rightBefore;
+	for (let line = rightDelta; line < leftDelta; line += 1) {
+		emitSideLine(build.right, '', undefined);
+	}
+	for (let line = leftDelta; line < rightDelta; line += 1) {
+		emitSideLine(build.left, '', undefined);
+	}
+}
+
+/**
+ * Emits two unmatched sibling subtrees as one aligned visual band. Each logical
+ * line is emitted on both sides, padding the shorter side with a blank line;
+ * children are zipped by ordinal recursively.
+ */
+function emitAlignedPair(build: DiffBuild, leftIndex: number, rightIndex: number): void {
+	const leftRow = build.document.rows[leftIndex];
+	const rightRow = build.document.rows[rightIndex];
+	const leftCell = requireLeftCell(leftRow);
+	const rightCell = requireRightCell(rightRow);
+
+	const leftGap = leftRow.kind === 'module' && build.hasModule.left;
+	const rightGap = rightRow.kind === 'module' && build.hasModule.right;
+	if (leftRow.kind === 'module') {
+		build.hasModule.left = true;
+	}
+	if (rightRow.kind === 'module') {
+		build.hasModule.right = true;
+	}
+	if (leftGap || rightGap) {
+		emitSideLine(build.left, '', undefined);
+		emitSideLine(build.right, '', undefined);
+	}
+
+	const leftComments = sideCommentCount(leftCell);
+	const rightComments = sideCommentCount(rightCell);
+	const comments = Math.max(leftComments, rightComments);
+	for (let comment = 0; comment < comments; comment += 1) {
+		const hasLeft = comment < leftComments;
+		const hasRight = comment < rightComments;
+		emitSideLine(
+			build.left,
+			hasLeft ? commentText(leftCell, comment, leftRow.level) : '',
+			hasLeft ? leftRow.key : undefined
+		);
+		emitSideLine(
+			build.right,
+			hasRight ? commentText(rightCell, comment, rightRow.level) : '',
+			hasRight ? rightRow.key : undefined
+		);
+	}
+
+	const leftHasChildren = sideHasChildren(build.document, leftIndex, 'left');
+	const rightHasChildren = sideHasChildren(build.document, rightIndex, 'right');
+	const leftLine = cellLine(leftCell, leftRow, leftHasChildren);
+	const rightLine = cellLine(rightCell, rightRow, rightHasChildren);
+	emitSideLine(build.left, leftLine.text, leftRow.key, leftLine.searchSpans);
+	build.left.rowLine.set(leftRow.key, build.left.text.length);
+	emitSideLine(build.right, rightLine.text, rightRow.key, rightLine.searchSpans);
+	build.right.rowLine.set(rightRow.key, build.right.text.length);
+
+	let leftStart: number | undefined;
+	let rightStart: number | undefined;
+	if (leftHasChildren || rightHasChildren) {
+		if (leftHasChildren) {
+			leftStart = build.left.rowLine.get(leftRow.key);
+			emitSideLine(build.left, `${indent(leftRow.level)}{`, leftRow.key);
+		} else {
+			emitSideLine(build.left, '', undefined);
+		}
+		if (rightHasChildren) {
+			rightStart = build.right.rowLine.get(rightRow.key);
+			emitSideLine(build.right, `${indent(rightRow.level)}{`, rightRow.key);
+		} else {
+			emitSideLine(build.right, '', undefined);
+		}
+	}
+
+	if (leftHasChildren || rightHasChildren) {
+		const leftChildren = directChildIndices(build.document, leftIndex);
+		const rightChildren = directChildIndices(build.document, rightIndex);
+		const count = Math.max(leftChildren.length, rightChildren.length);
+		for (let child = 0; child < count; child += 1) {
+			const leftChild = leftChildren[child];
+			const rightChild = rightChildren[child];
+			if (leftChild !== undefined && rightChild !== undefined) {
+				emitAlignedPair(build, leftChild, rightChild);
+			} else if (leftChild !== undefined) {
+				emitPaddedOneSided(build, leftChild, 'left');
+			} else if (rightChild !== undefined) {
+				emitPaddedOneSided(build, rightChild, 'right');
+			}
+		}
+	}
+
+	if (leftStart !== undefined || rightStart !== undefined) {
+		if (leftStart !== undefined) {
+			emitSideLine(build.left, `${indent(leftRow.level)}}`, leftRow.key);
+			appendSideFolding(build.left.folding, leftCell, leftStart, build.left.text.length);
+		} else {
+			emitSideLine(build.left, '', undefined);
+		}
+		if (rightStart !== undefined) {
+			emitSideLine(build.right, `${indent(rightRow.level)}}`, rightRow.key);
+			appendSideFolding(build.right.folding, rightCell, rightStart, build.right.text.length);
+		} else {
+			emitSideLine(build.right, '', undefined);
+		}
+	}
+
+	emitSiblingBoundary(build, leftIndex);
+	emitSiblingBoundary(build, rightIndex);
+}
+
+function requireLeftCell(row: DiffRow): DiffCell {
+	if (row.left === undefined) {
+		throw new Error(`unmatched left row ${row.key} has no left cell`);
+	}
+	return row.left;
+}
+
+function requireRightCell(row: DiffRow): DiffCell {
+	if (row.right === undefined) {
+		throw new Error(`unmatched right row ${row.key} has no right cell`);
+	}
+	return row.right;
+}
+
+function emitSiblingGroup(build: DiffBuild, indices: readonly number[]): void {
+	let at = 0;
+	while (at < indices.length) {
+		const row = build.document.rows[indices[at]];
+		if (isPairedRow(row)) {
+			emitPairedRow(build, indices[at]);
+			at += 1;
+			continue;
+		}
+		const leftRun: number[] = [];
+		const rightRun: number[] = [];
+		while (at < indices.length && !isPairedRow(build.document.rows[indices[at]])) {
+			const index = indices[at];
+			const runRow = build.document.rows[index];
+			if (runRow.left !== undefined) {
+				leftRun.push(index);
+			}
+			if (runRow.right !== undefined) {
+				rightRun.push(index);
+			}
+			at += 1;
+		}
+		if (leftRun.length > 0 && rightRun.length > 0) {
+			synchronizeSides(build);
+		}
+		const mixedRun = leftRun.length > 0 && rightRun.length > 0;
+		const count = Math.max(leftRun.length, rightRun.length);
+		for (let ordinal = 0; ordinal < count; ordinal += 1) {
+			const leftIndex = leftRun[ordinal];
+			const rightIndex = rightRun[ordinal];
+			if (leftIndex !== undefined && rightIndex !== undefined) {
+				emitAlignedPair(build, leftIndex, rightIndex);
+			} else if (leftIndex !== undefined) {
+				if (mixedRun) {
+					emitPaddedOneSided(build, leftIndex, 'left');
+				} else {
+					emitOneSidedSubtree(build, leftIndex, 'left');
+				}
+			} else if (rightIndex !== undefined) {
+				if (mixedRun) {
+					emitPaddedOneSided(build, rightIndex, 'right');
+				} else {
+					emitOneSidedSubtree(build, rightIndex, 'right');
+				}
+			}
+		}
+	}
+}
+
+/** Serialize the merged diff rows into two independently shaped synthetic documents. */
 function finishDocuments(build: { left: DiffSide; right: DiffSide }): DiffSyntheticDocuments {
 	build.left.folding.sort(byStartLine);
 	build.right.folding.sort(byStartLine);
@@ -870,17 +1107,13 @@ function finishDocuments(build: { left: DiffSide; right: DiffSide }): DiffSynthe
 	};
 }
 
-/** Serialize the merged diff rows into two independently shaped synthetic documents. */
 export function buildDiffSyntheticDocuments(document: DiffDocument): DiffSyntheticDocuments {
 	const build: DiffBuild = {
 		document,
 		left: createDiffSide(),
 		right: createDiffSide(),
-		at: 0,
 		hasModule: { left: false, right: false }
 	};
-	while (build.at < document.rows.length) {
-		walkDiffRow(build);
-	}
+	emitSiblingGroup(build, directChildIndices(document, -1));
 	return finishDocuments(build);
 }

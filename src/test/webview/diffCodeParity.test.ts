@@ -59,7 +59,7 @@ suite('VS Code diff source contract', () => {
 			'node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/diffEditor.contribution.js':
 				'9439f2380523da7676888d422a9d9b214ecd53c3357b7276b79de116b8afd7da',
 			'node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/components/diffEditorViewZones/diffEditorViewZones.js':
-				'd4aa5e74257f984be8c98359b60bee2587432536397efeb6e1dd82eae4aa87a4',
+				'bc8db1ed0088640358bab899b7d786bdcc814587114ef59d13845f03ce935563',
 			'node_modules/monaco-editor/esm/vs/platform/actions/browser/toolbar.js':
 				'0dd39ab76a6afb8d0d47c925cb934a2ddf10deb2d3e86f70cb2c2e88c5950de3'
 		};
@@ -80,6 +80,18 @@ suite('VS Code diff source contract', () => {
 		assert.ok(
 			patch.includes('showInHiddenAreas: false'),
 			'the side-by-side filler view zones hide inside folded areas'
+		);
+		assert.ok(
+			patch.includes('onDidChangeHiddenAreas'),
+			'the filler view zones recompute when hidden areas change'
+		);
+		assert.ok(
+			patch.includes('visibleLineCountInRange'),
+			'the filler view zones measure visible lines inside folded areas'
+		);
+		assert.ok(
+			patch.includes('visibleLineAnchor'),
+			'the filler view zones anchor on visible lines'
 		);
 	});
 

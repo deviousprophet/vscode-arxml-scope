@@ -36,6 +36,7 @@ import {
 	adjacentChangeLineIndex,
 	displayedChangeLine,
 	originalChangeLine,
+	planHiddenSelectionMoves,
 	type DiffNavigationChange
 } from './monaco/diffNavigation';
 import {
@@ -61,6 +62,7 @@ let changesOnly = false;
 let contextActive = true;
 let semantic = true;
 let gutterAvailability: { sync(): void; dispose(): void } | undefined;
+let pendingCollapseUpdate: monaco.IDisposable | undefined;
 interface DiffNativeQuery {
 	query: string;
 	options: FindOptions;
@@ -418,6 +420,68 @@ function installSideFindBridge(target: monaco.editor.ITextModel, side: DiffSide)
 		},
 		request: requestDiffFind
 	});
+}
+
+interface DiffEditorWithUnchangedRegions extends monaco.editor.IStandaloneDiffEditor {
+	collapseAllUnchangedRegions?(): void;
+}
+
+/**
+ * Show diff must collapse unchanged content even when the cursor was clicked
+ * inside it: Monaco reveals the cursor's unchanged region, and a click while
+ * Show all is active expands that region's state before the option toggles.
+ * Move selections out of the newly hidden regions, then collapse every region.
+ * If Monaco has not produced line changes yet, wait for the next diff update
+ * instead of collapsing around a still-hidden cursor.
+ */
+function cancelPendingCollapse(): void {
+	if (pendingCollapseUpdate !== undefined) {
+		pendingCollapseUpdate.dispose();
+		pendingCollapseUpdate = undefined;
+	}
+}
+
+function collapseUnchangedForChangeOnly(): void {
+	if (diffEditor === undefined) {
+		return;
+	}
+	const original = originalEditor();
+	const modified = modifiedEditor();
+	const plan = planHiddenSelectionMoves(
+		diffEditor.getLineChanges(),
+		{
+			lineCount: original?.getModel()?.getLineCount() ?? 0,
+			selection: original?.getSelection() ?? null
+		},
+		{
+			lineCount: modified?.getModel()?.getLineCount() ?? 0,
+			selection: modified?.getSelection() ?? null
+		},
+		3,
+		contextActive ? 5 : 0
+	);
+	if (plan.pending) {
+		if (pendingCollapseUpdate === undefined) {
+			pendingCollapseUpdate = diffEditor.onDidUpdateDiff(() => {
+				cancelPendingCollapse();
+				if (changesOnly) {
+					collapseUnchangedForChangeOnly();
+				}
+			});
+		}
+		return;
+	}
+	cancelPendingCollapse();
+	if (original !== undefined && plan.moves.original !== undefined) {
+		original.setSelection(new monaco.Selection(plan.moves.original, 1, plan.moves.original, 1));
+	}
+	if (modified !== undefined && plan.moves.modified !== undefined) {
+		modified.setSelection(new monaco.Selection(plan.moves.modified, 1, plan.moves.modified, 1));
+	}
+	const collapse = (diffEditor as DiffEditorWithUnchangedRegions).collapseAllUnchangedRegions;
+	if (typeof collapse === 'function') {
+		collapse.call(diffEditor);
+	}
 }
 
 function updateDiffOptions(): void {
@@ -1465,15 +1529,20 @@ function mountToolbar(): void {
 	toolbar = new DiffToolbar({
 		onViewAll: function () {
 			changesOnly = false;
+			cancelPendingCollapse();
 			toolbar?.setViewMode(false);
 			updateDiffOptions();
 		},
 		onViewDiff: function () {
+			const enabling = !changesOnly;
 			changesOnly = true;
 			contextActive = true;
 			toolbar?.setViewMode(true);
 			toolbar?.setContext(true);
 			updateDiffOptions();
+			if (enabling) {
+				collapseUnchangedForChangeOnly();
+			}
 		},
 		onContext: function (active) {
 			contextActive = active;

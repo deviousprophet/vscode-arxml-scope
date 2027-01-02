@@ -49,9 +49,16 @@ invalid and the whole sticky model is dropped.
 `buildDiffSyntheticDocuments(document)` serializes the merged `DiffDocument` rows into
 two **independently shaped** documents plus `leftLineKeys`/`rightLineKeys`:
 
-- Each side keeps its own line count. A row that exists on only one side is absent from
-  the other model; the missing side is Monaco's native diagonal view zone, not a numbered
-  placeholder line.
+- Unmatched sibling runs at the same parent are display-aligned: consecutive unpaired
+  sibling subtrees are zipped left-versus-right by ordinal, recursively inside their
+  children, and the shorter block is blank-padded with unkeyed lines so every aligned
+  band has the same line count on both sides. Excess subtrees in a mixed run are
+  blank-padded on the shorter side too. This is view-only: row keys, statuses, copy/merge
+  semantics and engine matching do not change, and rows are never paired across
+  different parents.
+- Pure one-sided documents (no sibling on the other side) keep each side's own line
+  count; a missing row is absent from the other model and Monaco paints its native
+  diagonal view zone, not a numbered placeholder line.
 - Module gaps, annotations, braces, cells and field spans are emitted per side.
 - A blank line anchors every sibling-container boundary on both sides. It is unchanged, so
   Monaco's line diff cannot group one container's closing brace with the next container's
@@ -153,7 +160,16 @@ Ownership:
   `.view-overlays`, so it dims nothing. The class must land on the text spans.
 - `Show all` / `Show diff` and `Context` change `hideUnchangedRegions`:
   `enabled = changesOnly`, `contextLineCount = contextActive ? 5 : 0`,
-  `minimumLineCount: 3`. The toolbar control only changes these options.
+  `minimumLineCount: 3`. Turning **Show diff** on then normalizes both panes: any
+  cursor/selection inside a now-hidden unchanged range (mirroring Monaco's
+  `UnchangedRegion.fromDiffs` thresholds) moves to the first visible change line
+  (falling back to the first visible model line), and
+  `diffEditor.collapseAllUnchangedRegions()` collapses every collapsible region. If
+  `getLineChanges()` is `null` while Monaco recomputes, the toggle waits for the next
+  `onDidUpdateDiff` rather than collapsing around a hidden cursor; **Show all** cancels
+  that pending collapse. This keeps the click from revealing the unchanged region
+  again; **Show all** expands all regions and leaves a click in identical content
+  harmless. With genuinely no collapsible regions the toggle has no visual effect.
 - The ARXML Collapse/Expand actions call `editor.foldAll`/`editor.unfoldAll` on both inner
   editors. The diff editor rewrites sub-editor options on every update, so folding is
   re-enabled after each `updateOptions`/model change.
@@ -165,8 +181,8 @@ Ownership:
 
 Stock VS Code disables folding on the diff editor's inner editors. The ARXML diff
 re-enables `folding` on both sides; this is the modified feature, not an accident. The
-preview audit records the visible-row round trip (`visibleBefore`, `visibleCollapsed`,
-`visibleExpanded`) because chevrons are hover-controlled.
+visible-row round trip (`visibleBefore`, `visibleCollapsed`, `visibleExpanded`) is
+checked with real folding because chevrons are hover-controlled.
 `buildDiffSyntheticDocuments` starts every diff fold range on the owning node line, exactly
 like `buildSyntheticDocument`; a collapsed container therefore keeps its full node header
 with Monaco's `⋯` fold hint instead of leaving only the opening brace visible. Fold changes
@@ -177,9 +193,12 @@ the pane that lacks it. A collapsed row whose subtree contains a changed/added/r
 a glyph-margin dot (`.arxml-fold-has-diff`); it carries no count or text and is cleared on
 expansion. The marker requires the collapsed row itself to exist on both sides, and a rename of
 that row alone does not mark it; descendant changes still do.
-The pinned `diffEditorViewZones.js` patch sets `showInHiddenAreas: false` for side-by-side
-filler view zones, so a folded block does not leave a striped diagonal-fill gap. Expanded
-one-sided hunks keep the native fill.
+The pinned `diffEditorViewZones.js` patch makes filler view zones fold-aware: it
+recomputes when either inner editor's hidden areas change, measures visible line counts
+instead of model line counts for both hunk and single-line outside-diff heights, anchors
+fillers on visible lines, suppresses zero-delta zones, guards and visibly anchors the
+inline deleted-code zone and sets `showInHiddenAreas: false`. Folding therefore leaves no stacked diagonal-fill gap on the
+opposite pane; expanded one-sided hunks keep the native fill.
 
 ### Gutter and copy actions
 
@@ -213,16 +232,22 @@ one-sided hunks keep the native fill.
 ## Tests Required
 
 - `src/test/webview/syntheticDocument.test.ts` — per-side line counts, keys, editable
-  spans, folding ranges and one-sided shape.
+  spans, folding ranges, one-sided shape and unmatched sibling alignment.
+- `src/test/webview/diffNavigation.test.ts` — hidden unchanged range thresholds,
+  selection normalization and first visible change line.
 - `src/test/webview/diffCodeParity.test.ts` — version/integrity, upstream hashes, patch
   contents, page options, exactly two action registrations and no legacy classes.
+- `src/test/extension/diffIncrementalRefresh.test.ts` — diff refresh updates only the
+  changed engine document, with copy-patch and reopen fallback coverage.
 
 ## Wrong vs Correct
 
 | Wrong | Correct |
 |---|---|
 | Parse the Monaco text back into ECUC rows | Keep the row store as the source of truth and read `rowLine`/`fieldSpans` |
-| Add a numbered placeholder line for a missing diff side | Leave the side without a line; Monaco paints the native diagonal gap |
+| Add a numbered placeholder line for a missing diff side | Leave a pure one-sided document unpadded; Monaco paints the native diagonal gap |
+| Bind unmatched rows by text across different parents | Zip unmatched sibling subtrees by ordinal within each parent and blank-pad the shorter aligned block |
+| Rely on `hideUnchangedRegions` alone when the cursor sits in unchanged content | Normalize selections out of hidden ranges and call `collapseAllUnchangedRegions()` |
 | Rebuild both diff models for a one-row patch | Apply `applyDiffPatch` and update the mapped line |
 | Mount a second row renderer for the diff | Use `buildDiffSyntheticDocuments` and Monaco's diff editor |
 | Let Monaco search the synthetic text | Patch the find hooks and answer from `doc.search`/`diff.search` |
