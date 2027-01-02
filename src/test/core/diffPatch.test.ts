@@ -91,6 +91,12 @@ suite('diff patch', () => {
 		assert.deepStrictEqual(rightRange(patched.rows[3]), { start: 24, end: 34 });
 	});
 
+	test('a null shift leaves every range unchanged', () => {
+		const document = documentOf([row('a', 'Alpha', 0, 10), row('b', 'Bravo', 10, 20)]);
+		const patched = applyDiffPatch(document, patchOf({ at: 1, remove: 1, rows: [row('b', 'Beta', 10, 20)], shift: null }));
+		assert.deepStrictEqual(patched.rows[1].right?.range, { start: 10, end: 20 });
+	});
+
 	test('the summary and skip counters follow the patch', () => {
 		const document = documentOf([row('a', 'Alpha', 0, 10)]);
 		const patched = applyDiffPatch(

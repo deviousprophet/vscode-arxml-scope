@@ -54,8 +54,34 @@ diff --git a/node_modules/monaco-editor/esm/vs/platform/actions/browser/toolbar.
 diff --git a/node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/components/diffEditorViewZones/diffEditorViewZones.js b/node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/components/diffEditorViewZones/diffEditorViewZones.js
 --- a/node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/components/diffEditorViewZones/diffEditorViewZones.js
 +++ b/node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/components/diffEditorViewZones/diffEditorViewZones.js
-@@ -247,7 +247,7 @@ let DiffEditorViewZones = class DiffEditorViewZones extends Disposable {
-                             afterLineNumber: a.originalRange.endLineNumberExclusive - 1,
+@@ -72,6 +72,12 @@ let DiffEditorViewZones = class DiffEditorViewZones extends Disposable {
+         this._register(this._editors.modified.onDidChangeViewZones((_args) => { if (!this._canIgnoreViewZoneUpdateEvent()) {
+             updateImmediately.schedule();
+         } }));
++        this._register(this._editors.original.onDidChangeHiddenAreas(() => {
++            updateImmediately.schedule();
++        }));
++        this._register(this._editors.modified.onDidChangeHiddenAreas(() => {
++            updateImmediately.schedule();
++        }));
+         this._register(this._editors.original.onDidChangeConfiguration((args) => {
+             if (args.hasChanged(170 /* EditorOption.wrappingInfo */) || args.hasChanged(75 /* EditorOption.lineHeight */)) {
+                 updateImmediately.schedule();
+@@ -171,7 +177,7 @@ let DiffEditorViewZones = class DiffEditorViewZones extends Disposable {
+             const mightContainRTL = this._editors.original.getModel()?.mightContainRTL() ?? false;
+             const renderOptions = RenderOptions.fromEditor(this._editors.modified);
+             for (const a of alignmentsVal) {
+-                if (a.diff && !renderSideBySide && (!this._options.useTrueInlineDiffRendering.read(reader) || !allowsTrueInlineDiffRendering(a.diff))) {
++                if (a.diff && !renderSideBySide && a.originalVisibleLineCount !== 0 && (!this._options.useTrueInlineDiffRendering.read(reader) || !allowsTrueInlineDiffRendering(a.diff))) {
+                     if (!a.originalRange.isEmpty) {
+                         originalModelTokenizationCompleted.read(reader); // Update view-zones once tokenization completes
+                         const deletedCodeDomNode = document.createElement('div');
+@@ -244,14 +250,14 @@ let DiffEditorViewZones = class DiffEditorViewZones extends Disposable {
+                             continue;
+                         }
+                         origViewZones.push({
+-                            afterLineNumber: a.originalRange.endLineNumberExclusive - 1,
++                            afterLineNumber: a.originalAnchorLine,
                              domNode: createFakeLinesDiv(),
                              heightInPx: delta,
 -                            showInHiddenAreas: true,
@@ -63,7 +89,17 @@ diff --git a/node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/
                              suppressMouseDown: true,
                          });
                      }
-@@ -274,7 +274,7 @@ let DiffEditorViewZones = class DiffEditorViewZones extends Disposable {
+-                    else {
++                    else if (delta < 0) {
+                         if (syncedMovedText?.lineRangeMapping.modified.delta(-1).deltaLength(2).contains(a.modifiedRange.endLineNumberExclusive - 1)) {
+                             continue;
+                         }
+@@ -270,11 +276,11 @@ let DiffEditorViewZones = class DiffEditorViewZones extends Disposable {
+                             marginDomNode = createViewZoneMarginArrow();
+                         }
+                         modViewZones.push({
+-                            afterLineNumber: a.modifiedRange.endLineNumberExclusive - 1,
++                            afterLineNumber: a.modifiedAnchorLine,
                              domNode: createFakeLinesDiv(),
                              heightInPx: -delta,
                              marginDomNode,
@@ -72,8 +108,12 @@ diff --git a/node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/
                              suppressMouseDown: true,
                          });
                      }
-@@ -292,7 +292,7 @@ let DiffEditorViewZones = class DiffEditorViewZones extends Disposable {
-                         afterLineNumber: a.originalRange.endLineNumberExclusive - 1,
+@@ -289,19 +295,19 @@ let DiffEditorViewZones = class DiffEditorViewZones extends Disposable {
+                 const delta = a.modifiedHeightInPx - a.originalHeightInPx;
+                 if (delta > 0) {
+                     origViewZones.push({
+-                        afterLineNumber: a.originalRange.endLineNumberExclusive - 1,
++                        afterLineNumber: a.originalAnchorLine,
                          domNode: createFakeLinesDiv(),
                          heightInPx: delta,
 -                        showInHiddenAreas: true,
@@ -81,8 +121,11 @@ diff --git a/node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/
                          suppressMouseDown: true,
                      });
                  }
-@@ -301,7 +301,7 @@ let DiffEditorViewZones = class DiffEditorViewZones extends Disposable {
-                         afterLineNumber: a.modifiedRange.endLineNumberExclusive - 1,
+-                else {
++                else if (delta < 0) {
+                     modViewZones.push({
+-                        afterLineNumber: a.modifiedRange.endLineNumberExclusive - 1,
++                        afterLineNumber: a.modifiedAnchorLine,
                          domNode: createFakeLinesDiv(),
                          heightInPx: -delta,
 -                        showInHiddenAreas: true,
@@ -90,3 +133,105 @@ diff --git a/node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/
                          suppressMouseDown: true,
                      });
                  }
+@@ -389,6 +395,8 @@ function computeRangeAlignment(originalEditor, modifiedEditor, diffs, originalEd
+     const modifiedLineHeightOverrides = new ArrayQueue(getAdditionalLineHeights(modifiedEditor, modifiedEditorAlignmentViewZones));
+     const origLineHeight = originalEditor.getOption(75 /* EditorOption.lineHeight */);
+     const modLineHeight = modifiedEditor.getOption(75 /* EditorOption.lineHeight */);
++    const originalHiddenRanges = getHiddenLineRanges(originalEditor);
++    const modifiedHiddenRanges = getHiddenLineRanges(modifiedEditor);
+     const result = [];
+     let lastOriginalLineNumber = 0;
+     let lastModifiedLineNumber = 0;
+@@ -430,6 +438,10 @@ function computeRangeAlignment(originalEditor, modifiedEditor, diffs, originalEd
+                 modifiedRange: LineRange.ofLength(modNext.lineNumber, 1),
+                 originalHeightInPx: origLineHeight + origNext.heightInPx,
+                 modifiedHeightInPx: modLineHeight + modNext.heightInPx,
++                originalVisibleLineCount: visibleLineCountInRange(originalEditor, origNext.lineNumber, origNext.lineNumber + 1, originalHiddenRanges),
++                modifiedVisibleLineCount: visibleLineCountInRange(modifiedEditor, modNext.lineNumber, modNext.lineNumber + 1, modifiedHiddenRanges),
++                originalAnchorLine: visibleLineAnchor(originalEditor, origNext.lineNumber, originalHiddenRanges),
++                modifiedAnchorLine: visibleLineAnchor(modifiedEditor, modNext.lineNumber, modifiedHiddenRanges),
+                 diff: undefined,
+             });
+         }
+@@ -463,11 +475,17 @@ function computeRangeAlignment(originalEditor, modifiedEditor, diffs, originalEd
+             const modifiedAdditionalHeight = modifiedLineHeightOverrides
+                 .takeWhile(v => v.lineNumber < modLineNumberExclusive)
+                 ?.reduce((p, c) => p + c.heightInPx, 0) ?? 0;
++            const originalVisibleLineCount = visibleLineCountInRange(originalEditor, originalRange.startLineNumber, originalRange.endLineNumberExclusive, originalHiddenRanges);
++            const modifiedVisibleLineCount = visibleLineCountInRange(modifiedEditor, modifiedRange.startLineNumber, modifiedRange.endLineNumberExclusive, modifiedHiddenRanges);
+             result.push({
+                 originalRange,
+                 modifiedRange,
+-                originalHeightInPx: originalRange.length * origLineHeight + originalAdditionalHeight,
+-                modifiedHeightInPx: modifiedRange.length * modLineHeight + modifiedAdditionalHeight,
++                originalHeightInPx: originalVisibleLineCount * origLineHeight + originalAdditionalHeight,
++                modifiedHeightInPx: modifiedVisibleLineCount * modLineHeight + modifiedAdditionalHeight,
++                originalVisibleLineCount,
++                modifiedVisibleLineCount,
++                originalAnchorLine: visibleLineAnchor(originalEditor, originalRange.endLineNumberExclusive - 1, originalHiddenRanges),
++                modifiedAnchorLine: visibleLineAnchor(modifiedEditor, modifiedRange.endLineNumberExclusive - 1, modifiedHiddenRanges),
+                 diff: m.lineRangeMapping,
+             });
+             lastOrigLineNumber = origLineNumberExclusive;
+@@ -495,6 +513,61 @@ function computeRangeAlignment(originalEditor, modifiedEditor, diffs, originalEd
+     handleAlignmentsOutsideOfDiffs(Number.MAX_VALUE, Number.MAX_VALUE);
+     return result;
+ }
++function getHiddenLineRanges(editor) {
++    const model = editor.getModel();
++    const viewModel = editor._getViewModel();
++    const lineCount = model?.getLineCount() ?? 0;
++    const areas = viewModel?.getHiddenAreas?.() ?? [];
++    if (lineCount === 0 || areas.length === 0) {
++        return [];
++    }
++    const ranges = [];
++    for (const area of areas) {
++        const startLineNumber = Math.max(1, area.startLineNumber);
++        const endLineNumber = Math.min(lineCount, area.endLineNumber);
++        if (startLineNumber <= endLineNumber) {
++            ranges.push({ startLineNumber, endLineNumber });
++        }
++    }
++    ranges.sort((a, b) => a.startLineNumber - b.startLineNumber);
++    return ranges;
++}
++function visibleLineCountInRange(editor, startLineNumber, endLineNumberExclusive, hiddenRanges) {
++    const model = editor.getModel();
++    const lineCount = model?.getLineCount() ?? 0;
++    const from = Math.max(1, Math.min(startLineNumber, lineCount + 1));
++    const to = Math.max(from, Math.min(endLineNumberExclusive, lineCount + 1));
++    if (to <= from) {
++        return 0;
++    }
++    let hiddenLineCount = 0;
++    for (const range of hiddenRanges) {
++        if (range.endLineNumber < from) {
++            continue;
++        }
++        if (range.startLineNumber >= to) {
++            break;
++        }
++        const overlapStart = Math.max(from, range.startLineNumber);
++        const overlapEnd = Math.min(to - 1, range.endLineNumber);
++        if (overlapStart <= overlapEnd) {
++            hiddenLineCount += overlapEnd - overlapStart + 1;
++        }
++    }
++    return to - from - hiddenLineCount;
++}
++function visibleLineAnchor(editor, preferredLineNumber, hiddenRanges) {
++    const lineCount = editor.getModel()?.getLineCount() ?? 0;
++    let lineNumber = Math.min(Math.max(preferredLineNumber, 0), lineCount);
++    while (lineNumber > 0) {
++        const containing = hiddenRanges.find(range => lineNumber >= range.startLineNumber && lineNumber <= range.endLineNumber);
++        if (!containing) {
++            return lineNumber;
++        }
++        lineNumber = containing.startLineNumber - 1;
++    }
++    return 0;
++}
+ function getAdditionalLineHeights(editor, viewZonesToIgnore) {
+     const viewZoneHeights = [];
+     const wrappingZoneHeights = [];

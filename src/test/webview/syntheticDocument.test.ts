@@ -226,6 +226,62 @@ function diffFixture(leftFixture: string, rightFixture: string): DiffDocument {
 }
 
 /** A removed subtree, an added one and a shared one, as the merged list produces them. */
+function namedModule(
+	id: string,
+	label: string,
+	shortName: string,
+	subtreeSize = 0
+): EcucRow {
+	return {
+		...moduleRow(),
+		id,
+		subtreeSize,
+		hasChildren: subtreeSize > 0,
+		label,
+		shortName,
+		definitionRef: `/P/${shortName}`,
+		title: `/P/${shortName}`,
+		meta: [{ cls: 'short', text: `"${shortName}"`, title: shortName }],
+		haystack: `${label} ${shortName}`.toLowerCase()
+	};
+}
+
+function namedContainer(
+	id: string,
+	parentId: string,
+	label: string,
+	shortName: string,
+	subtreeSize = 0
+): EcucRow {
+	return {
+		...containerRow(),
+		id,
+		parentId,
+		subtreeSize,
+		hasChildren: subtreeSize > 0,
+		label,
+		shortName,
+		definitionRef: `/P/${shortName}`,
+		title: `/P/${shortName}`,
+		meta: [{ cls: 'short', text: `"${shortName}"`, title: shortName }],
+		haystack: `${label} ${shortName}`.toLowerCase()
+	};
+}
+
+function namedParameter(id: string, parentId: string, label: string): EcucRow {
+	return {
+		...parameterRow(),
+		id,
+		parentId,
+		label,
+		definitionRef: `/P/${label}`,
+		title: `/P/${label}`,
+		value: '1',
+		shownValue: '1',
+		haystack: `${label} 1`.toLowerCase()
+	};
+}
+
 function oneSidedDiffDocument(): DiffDocument {
 	const removedModule: EcucRow = {
 		...moduleRow(),
@@ -1036,6 +1092,243 @@ suite('synthetic ECUC document', () => {
 			!left.slice(leftParentB + 1, leftBClose).some((line) => line.includes('Moved')),
 			'the mirror empty block has no child'
 		);
+	});
+
+
+	test('unmatched sibling runs align by ordinal with nested padding and shared maps', () => {
+		const leftModule = namedModule('module:left#0', 'P.Left', 'Left', 3);
+		const leftContainer = namedContainer(
+			'container:left#0',
+			'module:left#0',
+			'LeftItems',
+			'LeftItems',
+			2
+		);
+		const leftParam1 = namedParameter(
+			'container:left#0/param:First#0',
+			'container:left#0',
+			'LeftFirst'
+		);
+		const leftParam2 = namedParameter(
+			'container:left#0/param:Second#0',
+			'container:left#0',
+			'LeftSecond'
+		);
+		const rightModule = namedModule('module:right#0', 'P.Right', 'Right', 2);
+		const rightContainer = namedContainer(
+			'container:right#0',
+			'module:right#0',
+			'RightItems',
+			'RightItems',
+			1
+		);
+		const rightParam1 = namedParameter(
+			'container:right#0/param:First#0',
+			'container:right#0',
+			'RightFirst'
+		);
+		const sharedModule = namedModule('module:shared#0', 'P.Shared', 'Shared', 0);
+		const document: DiffDocument = {
+			left: { name: 'left.arxml', path: 'left.arxml' },
+			right: { name: 'right.arxml', path: 'right.arxml' },
+			leftHeader: { packages: ['P.Preview'] },
+			rightHeader: { packages: ['P.Preview'] },
+			labels: ['left.arxml', 'right.arxml'],
+			rows: [
+				oneSidedDiffRow(leftModule, 'removed', leftModule.id, 'left'),
+				oneSidedDiffRow(leftContainer, 'removed', leftContainer.id, 'left'),
+				oneSidedDiffRow(leftParam1, 'removed', leftParam1.id, 'left'),
+				oneSidedDiffRow(leftParam2, 'removed', leftParam2.id, 'left'),
+				oneSidedDiffRow(rightModule, 'added', rightModule.id, 'right'),
+				oneSidedDiffRow(rightContainer, 'added', rightContainer.id, 'right'),
+				oneSidedDiffRow(rightParam1, 'added', rightParam1.id, 'right'),
+				diffRow(sharedModule, 'unchanged', sharedModule.id)
+			],
+			summary: { changed: 0, added: 3, removed: 4, unchanged: 1, renamed: 0 },
+			semanticSkipped: 0
+		};
+		const before = document.rows.map((row) => ({
+			key: row.key,
+			status: row.status,
+			left: row.left?.label,
+			right: row.right?.label
+		}));
+
+		const perSide = buildDiffSyntheticDocuments(document);
+		const left = perSide.left.text.split('\n');
+		const right = perSide.right.text.split('\n');
+
+		assert.deepStrictEqual(
+			document.rows.map((row) => ({
+				key: row.key,
+				status: row.status,
+				left: row.left?.label,
+				right: row.right?.label
+			})),
+			before,
+			'the synthetic build does not mutate row keys, statuses or cells'
+		);
+		assert.strictEqual(perSide.leftLineKeys.length, left.length);
+		assert.strictEqual(perSide.rightLineKeys.length, right.length);
+
+		const leftModuleLine = left.findIndex((line) => line.includes('module P.Left "Left"'));
+		const rightModuleLine = right.findIndex((line) => line.includes('module P.Right "Right"'));
+		assert.ok(leftModuleLine >= 0 && rightModuleLine >= 0, 'both module headers render');
+		assert.strictEqual(leftModuleLine, rightModuleLine, 'the unmatched modules share a visual band');
+
+		const leftContainerLine = left.findIndex((line) => line.includes('LeftItems "LeftItems"'));
+		const rightContainerLine = right.findIndex((line) => line.includes('RightItems "RightItems"'));
+		assert.strictEqual(leftContainerLine, rightContainerLine, 'the nested containers align');
+
+		const leftParam1Line = left.findIndex((line) => line.includes('LeftFirst'));
+		const rightParam1Line = right.findIndex((line) => line.includes('RightFirst'));
+		assert.ok(leftParam1Line > leftContainerLine && rightParam1Line > rightContainerLine);
+		assert.strictEqual(leftParam1Line, rightParam1Line, 'ordinal child 1 aligns across the pair');
+
+		const leftParam2Line = left.findIndex((line) => line.includes('LeftSecond'));
+		assert.ok(leftParam2Line > leftParam1Line, 'the extra left child keeps its line');
+		assert.strictEqual(right[leftParam2Line], '', 'the shorter side is blank padded');
+		assert.strictEqual(perSide.rightLineKeys[leftParam2Line], undefined, 'the pad carries no row key');
+		assert.strictEqual(perSide.leftLineKeys[leftParam2Line], leftParam2.id);
+
+		assert.strictEqual(perSide.left.rowLine.get(leftModule.id), leftModuleLine + 1);
+		assert.strictEqual(perSide.right.rowLine.get(rightModule.id), rightModuleLine + 1);
+		assert.strictEqual(perSide.left.rowLine.get(leftContainer.id), leftContainerLine + 1);
+		assert.strictEqual(perSide.right.rowLine.get(rightContainer.id), rightContainerLine + 1);
+		assert.strictEqual(perSide.left.rowLine.has(rightParam1.id), false);
+		assert.strictEqual(perSide.right.rowLine.has(leftParam2.id), false);
+
+		const sharedLeft = left.findIndex((line) => line.includes('module P.Shared "Shared"'));
+		const sharedRight = right.findIndex((line) => line.includes('module P.Shared "Shared"'));
+		assert.strictEqual(sharedLeft, sharedRight, 'a later paired row stays line-aligned after padding');
+		assert.strictEqual(perSide.left.rowLine.get(sharedModule.id), sharedLeft + 1);
+		assert.strictEqual(perSide.right.rowLine.get(sharedModule.id), sharedRight + 1);
+
+		for (const side of [perSide.left, perSide.right]) {
+			assert.ok(
+				side.foldingRanges.some((range) => range.startLine === perSide.left.rowLine.get(leftModule.id)),
+				'module folding starts at the aligned header'
+			);
+			assert.ok(
+				side.foldingRanges.some((range) => range.startLine === perSide.right.rowLine.get(rightModule.id)),
+				'module folding starts at the right aligned header'
+			);
+			assert.ok(
+				side.foldingRanges.some((range) => range.startLine === perSide.left.rowLine.get(leftContainer.id)),
+				'container folding starts at the aligned header'
+			);
+		}
+	});
+
+	test('an excess subtree in a mixed run is blank padded only on the shorter side', () => {
+		const target = namedModule('module:target#0', 'P.Target', 'Target', 0);
+		const leftFirst = namedModule('module:left-a#0', 'P.LeftA', 'LeftA', 0);
+		const rightFirst = namedModule('module:right-a#0', 'P.RightA', 'RightA', 0);
+		const leftExtra = namedModule('module:left-b#0', 'P.LeftB', 'LeftB', 0);
+		const document: DiffDocument = {
+			left: { name: 'left.arxml', path: 'left.arxml' },
+			right: { name: 'right.arxml', path: 'right.arxml' },
+			leftHeader: { packages: ['P.Preview'] },
+			rightHeader: { packages: ['P.Preview'] },
+			labels: ['left.arxml', 'right.arxml'],
+			rows: [
+				oneSidedDiffRow(leftFirst, 'removed', leftFirst.id, 'left'),
+				oneSidedDiffRow(rightFirst, 'added', rightFirst.id, 'right'),
+				oneSidedDiffRow(leftExtra, 'removed', leftExtra.id, 'left'),
+				diffRow(target, 'unchanged', target.id)
+			],
+			summary: { changed: 0, added: 1, removed: 2, unchanged: 1, renamed: 0 },
+			semanticSkipped: 0
+		};
+		const perSide = buildDiffSyntheticDocuments(document);
+		const left = perSide.left.text.split('\n');
+		const right = perSide.right.text.split('\n');
+
+		const leftA = left.findIndex((line) => line.includes('module P.LeftA "LeftA"'));
+		const rightA = right.findIndex((line) => line.includes('module P.RightA "RightA"'));
+		assert.strictEqual(leftA, rightA, 'the zipped pair starts on the same visual band');
+
+		const leftB = left.findIndex((line) => line.includes('module P.LeftB "LeftB"'));
+		assert.ok(leftB > leftA, 'the excess subtree follows the aligned pair');
+		assert.strictEqual(right[leftB], '', 'the shorter side receives blank padding');
+		assert.strictEqual(perSide.leftLineKeys[leftB], leftExtra.id);
+		assert.strictEqual(perSide.rightLineKeys[leftB], undefined);
+
+		const targetLeft = left.findIndex((line) => line.includes('module P.Target "Target"'));
+		const targetRight = right.findIndex((line) => line.includes('module P.Target "Target"'));
+		assert.strictEqual(targetLeft, targetRight, 'a later paired row remains aligned');
+		assert.strictEqual(perSide.left.rowLine.get(target.id), targetLeft + 1);
+		assert.strictEqual(perSide.right.rowLine.get(target.id), targetRight + 1);
+	});
+
+	test('unmatched rows under different paired parents are never paired across parents', () => {
+		const parentA = namedModule('module:a#0', 'P.ParentA', 'ParentA', 1);
+		const childA = namedContainer(
+			'container:a#0/child#0',
+			'module:a#0',
+			'ChildA',
+			'ChildA',
+			0
+		);
+		const parentB = namedModule('module:b#0', 'P.ParentB', 'ParentB', 1);
+		const childB = namedContainer(
+			'container:b#0/child#0',
+			'module:b#0',
+			'ChildB',
+			'ChildB',
+			0
+		);
+		const document: DiffDocument = {
+			left: { name: 'left.arxml', path: 'left.arxml' },
+			right: { name: 'right.arxml', path: 'right.arxml' },
+			leftHeader: { packages: ['P.Preview'] },
+			rightHeader: { packages: ['P.Preview'] },
+			labels: ['left.arxml', 'right.arxml'],
+			rows: [
+				diffRow(parentA, 'unchanged', parentA.id),
+				oneSidedDiffRow(childA, 'removed', childA.id, 'left'),
+				diffRow(parentB, 'unchanged', parentB.id),
+				oneSidedDiffRow(childB, 'added', childB.id, 'right')
+			],
+			summary: { changed: 0, added: 1, removed: 1, unchanged: 2, renamed: 0 },
+			semanticSkipped: 0
+		};
+		const perSide = buildDiffSyntheticDocuments(document);
+		const left = perSide.left.text.split('\n');
+		const right = perSide.right.text.split('\n');
+
+		const leftChildA = left.findIndex((line) => line.includes('ChildA "ChildA"'));
+		const rightChildB = right.findIndex((line) => line.includes('ChildB "ChildB"'));
+		assert.ok(leftChildA >= 0, 'the left child renders on the left');
+		assert.ok(rightChildB >= 0, 'the right child renders on the right');
+		assert.strictEqual(perSide.leftLineKeys[leftChildA], childA.id);
+		assert.strictEqual(perSide.rightLineKeys[rightChildB], childB.id);
+		assert.notStrictEqual(perSide.rightLineKeys[leftChildA], childB.id);
+		assert.notStrictEqual(perSide.leftLineKeys[rightChildB], childA.id);
+		assert.ok(!right.some((line) => line.includes('ChildA')), 'the left child never appears on the right');
+		assert.ok(!left.some((line) => line.includes('ChildB')), 'the right child never appears on the left');
+	});
+
+	test('a fixture diff keeps its summary and row keys after alignment', () => {
+		const document = diffFixture('diff/left.arxml', 'diff/right.arxml');
+		const summary = { ...document.summary };
+		const keys = document.rows.map((row) => row.key);
+		const perSide = buildDiffSyntheticDocuments(document);
+		assert.deepStrictEqual(document.summary, summary);
+		assert.deepStrictEqual(
+			document.rows.map((row) => row.key),
+			keys
+		);
+		for (const row of document.rows) {
+			if (row.left !== undefined) {
+				assert.ok(perSide.left.rowLine.has(row.key), `${row.key} has a left line`);
+			}
+			if (row.right !== undefined) {
+				assert.ok(perSide.right.rowLine.has(row.key), `${row.key} has a right line`);
+			}
+		}
+		assert.ok(perSide.leftLineKeys.every((key) => key === undefined || keys.includes(key)));
+		assert.ok(perSide.rightLineKeys.every((key) => key === undefined || keys.includes(key)));
 	});
 
 	test('a diff row with no label colors its quoted short name as the node label', () => {
