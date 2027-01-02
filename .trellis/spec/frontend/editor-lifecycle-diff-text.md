@@ -111,9 +111,10 @@ same node index that produced the ids, because `EcucRow` deliberately carries no
    refresh derives one contiguous UTF-16 edit per changed text snapshot and calls
    `engine.updateDocument` for the changed side only; the other side's engine document is untouched and
    `openDocument` is not called on a normal edit. Both sides edited inside one debounce coalesce into one
-   update per side, then one `computeDiff` and one `document` post. If an update throws or a disk reload
-   replaces most of the buffer, only that side is closed and reopened; a stale pass closes any document
-   it just opened and never posts. A refresh with no text change does no engine work and only reposts
+   update per side, then one `computeDiff` and one `document` post. If an update throws, returns no
+   patch or a disk reload replaces most of the buffer, only that side is closed and reopened; a stale
+   pass closes any document it just opened and never posts. An applied full-reparse answer still keeps
+   that side's doc id and snapshot. A refresh with no text change does no engine work and only reposts
    labels. A `matchMode` request reuses the prepared rows/ranges and the `DiffSession` document cache;
    if either `TextDocument.version` changed it falls back to `refreshNow` instead of showing stale rows.
    Per-side refresh timings and a full-reparse reason are logged through the host log sink. If a side
@@ -180,7 +181,8 @@ same node index that produced the ids, because `EcucRow` deliberately carries no
 | A refresh throws | Last good document stays; `error` carries the exception text. |
 | One side's buffer is edited | One `updateDocument` for that doc id only; no `openDocument`, one `computeDiff`, one `document` post. |
 | Both sides are edited within one debounce | One `updateDocument` per changed side, one shared `computeDiff`. |
-| `updateDocument` rejects or the engine doc is unknown | Close and reopen only the affected side; the other side's doc id and snapshot stay. |
+| `updateDocument` rejects, returns no patch, or the engine doc is unknown | Close and reopen only the affected side; the other side's doc id and snapshot stay. |
+| `updateDocument` answers with an applied full reparse | Keep that side's doc id and update its snapshot; no reopen. |
 | A disk reload replaces most of a buffer side | Reopen only that side instead of uploading a whole-buffer edit. |
 | A stale refresh finishes after a newer edit | It updates its side's text snapshot but posts no document; the fresh generation diffs the latest text. |
 | Panel is disposed during a refresh | Generation check returns; any newly opened replacement doc is closed; nothing is posted. |
