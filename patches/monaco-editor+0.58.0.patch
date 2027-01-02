@@ -76,6 +76,15 @@ diff --git a/node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/
                      if (!a.originalRange.isEmpty) {
                          originalModelTokenizationCompleted.read(reader); // Update view-zones once tokenization completes
                          const deletedCodeDomNode = document.createElement('div');
+@@ -229,7 +235,7 @@ let DiffEditorViewZones = class DiffEditorViewZones extends Disposable {
+                     const marginDomNode = document.createElement('div');
+                     marginDomNode.className = 'gutter-delete';
+                     origViewZones.push({
+-                        afterLineNumber: a.originalRange.endLineNumberExclusive - 1,
++                        afterLineNumber: a.originalAnchorLine,
+                         domNode: createFakeLinesDiv(),
+                         heightInPx: a.modifiedHeightInPx,
+                         marginDomNode,
 @@ -244,14 +250,14 @@ let DiffEditorViewZones = class DiffEditorViewZones extends Disposable {
                              continue;
                          }
@@ -142,18 +151,27 @@ diff --git a/node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/
      const result = [];
      let lastOriginalLineNumber = 0;
      let lastModifiedLineNumber = 0;
-@@ -430,6 +438,10 @@ function computeRangeAlignment(originalEditor, modifiedEditor, diffs, originalEd
+@@ -425,11 +433,17 @@ function computeRangeAlignment(originalEditor, modifiedEditor, diffs, originalEd
+                 originalLineHeightOverrides.dequeue();
+                 modifiedLineHeightOverrides.dequeue();
+             }
++            const originalVisibleLineCount = visibleLineCountInRange(originalEditor, origNext.lineNumber, origNext.lineNumber + 1, originalHiddenRanges);
++            const modifiedVisibleLineCount = visibleLineCountInRange(modifiedEditor, modNext.lineNumber, modNext.lineNumber + 1, modifiedHiddenRanges);
+             result.push({
+                 originalRange: LineRange.ofLength(origNext.lineNumber, 1),
                  modifiedRange: LineRange.ofLength(modNext.lineNumber, 1),
-                 originalHeightInPx: origLineHeight + origNext.heightInPx,
-                 modifiedHeightInPx: modLineHeight + modNext.heightInPx,
-+                originalVisibleLineCount: visibleLineCountInRange(originalEditor, origNext.lineNumber, origNext.lineNumber + 1, originalHiddenRanges),
-+                modifiedVisibleLineCount: visibleLineCountInRange(modifiedEditor, modNext.lineNumber, modNext.lineNumber + 1, modifiedHiddenRanges),
+-                originalHeightInPx: origLineHeight + origNext.heightInPx,
+-                modifiedHeightInPx: modLineHeight + modNext.heightInPx,
++                originalHeightInPx: originalVisibleLineCount === 0 ? 0 : origLineHeight + origNext.heightInPx,
++                modifiedHeightInPx: modifiedVisibleLineCount === 0 ? 0 : modLineHeight + modNext.heightInPx,
++                originalVisibleLineCount,
++                modifiedVisibleLineCount,
 +                originalAnchorLine: visibleLineAnchor(originalEditor, origNext.lineNumber, originalHiddenRanges),
 +                modifiedAnchorLine: visibleLineAnchor(modifiedEditor, modNext.lineNumber, modifiedHiddenRanges),
                  diff: undefined,
              });
          }
-@@ -463,11 +475,17 @@ function computeRangeAlignment(originalEditor, modifiedEditor, diffs, originalEd
+@@ -463,11 +477,17 @@ function computeRangeAlignment(originalEditor, modifiedEditor, diffs, originalEd
              const modifiedAdditionalHeight = modifiedLineHeightOverrides
                  .takeWhile(v => v.lineNumber < modLineNumberExclusive)
                  ?.reduce((p, c) => p + c.heightInPx, 0) ?? 0;
@@ -173,7 +191,7 @@ diff --git a/node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/
                  diff: m.lineRangeMapping,
              });
              lastOrigLineNumber = origLineNumberExclusive;
-@@ -495,6 +513,61 @@ function computeRangeAlignment(originalEditor, modifiedEditor, diffs, originalEd
+@@ -495,6 +515,61 @@ function computeRangeAlignment(originalEditor, modifiedEditor, diffs, originalEd
      handleAlignmentsOutsideOfDiffs(Number.MAX_VALUE, Number.MAX_VALUE);
      return result;
  }

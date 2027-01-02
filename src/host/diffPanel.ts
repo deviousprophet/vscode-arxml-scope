@@ -821,9 +821,13 @@ export class DiffPanel {
 			if (edit !== undefined && !reopenForReload) {
 				try {
 					const patch = await engine.updateDocument(prepared.docId, [edit]);
-					outcome = 'updated';
-					reparse = patch?.reparse;
-					reparseReason = patch?.reparseReason;
+					if (patch === undefined) {
+						outcome = 'reopened';
+					} else {
+						outcome = 'updated';
+						reparse = patch.reparse;
+						reparseReason = patch.reparseReason;
+					}
 				} catch {
 					outcome = 'reopened';
 				}

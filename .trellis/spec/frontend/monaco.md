@@ -162,9 +162,12 @@ Ownership:
   `enabled = changesOnly`, `contextLineCount = contextActive ? 5 : 0`,
   `minimumLineCount: 3`. Turning **Show diff** on then normalizes both panes: any
   cursor/selection inside a now-hidden unchanged range (mirroring Monaco's
-  `UnchangedRegion.fromDiffs` thresholds) moves to the first visible change line, or is
-  cleared when there is none, and `diffEditor.collapseAllUnchangedRegions()` collapses
-  every collapsible region. This keeps the click from revealing the unchanged region
+  `UnchangedRegion.fromDiffs` thresholds) moves to the first visible change line
+  (falling back to the first visible model line), and
+  `diffEditor.collapseAllUnchangedRegions()` collapses every collapsible region. If
+  `getLineChanges()` is `null` while Monaco recomputes, the toggle waits for the next
+  `onDidUpdateDiff` rather than collapsing around a hidden cursor; **Show all** cancels
+  that pending collapse. This keeps the click from revealing the unchanged region
   again; **Show all** expands all regions and leaves a click in identical content
   harmless. With genuinely no collapsible regions the toggle has no visual effect.
 - The ARXML Collapse/Expand actions call `editor.foldAll`/`editor.unfoldAll` on both inner
@@ -192,9 +195,9 @@ expansion. The marker requires the collapsed row itself to exist on both sides, 
 that row alone does not mark it; descendant changes still do.
 The pinned `diffEditorViewZones.js` patch makes filler view zones fold-aware: it
 recomputes when either inner editor's hidden areas change, measures visible line counts
-instead of model line counts, anchors fillers on visible lines, suppresses zero-delta
-zones, guards the inline deleted-code zone when nothing is visible and sets
-`showInHiddenAreas: false`. Folding therefore leaves no stacked diagonal-fill gap on the
+instead of model line counts for both hunk and single-line outside-diff heights, anchors
+fillers on visible lines, suppresses zero-delta zones, guards and visibly anchors the
+inline deleted-code zone and sets `showInHiddenAreas: false`. Folding therefore leaves no stacked diagonal-fill gap on the
 opposite pane; expanded one-sided hunks keep the native fill.
 
 ### Gutter and copy actions

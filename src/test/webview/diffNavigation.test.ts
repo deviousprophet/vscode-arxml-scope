@@ -5,6 +5,7 @@ import {
 	collapsedUnchangedRanges,
 	displayedChangeLine,
 	firstVisibleChangeLine,
+	planHiddenSelectionMoves,
 	nextChangeLineIndex,
 	originalChangeLine,
 	overlapsLineSpan,
@@ -112,5 +113,60 @@ suite('diff navigation', () => {
 		// If the change candidate itself is hidden, fall back to the first visible line.
 		assert.strictEqual(firstVisibleChangeLine(changes, 'modified', 12, hidden), 1);
 		assert.strictEqual(firstVisibleChangeLine(changes, 'original', 12, hidden), 1);
+	});
+
+	test('Show diff waits for line changes instead of collapsing around a hidden cursor', () => {
+		const pane = { lineCount: 67, selection: { startLineNumber: 40, endLineNumber: 40 } };
+		assert.deepStrictEqual(planHiddenSelectionMoves(null, pane, pane, 3, 5), {
+			pending: true,
+			moves: undefined
+		});
+	});
+
+	test('Show diff selection plan normalizes either pane and follows independent line counts', () => {
+		const changes: DiffLineChange[] = [
+			{
+				originalStartLineNumber: 7,
+				originalEndLineNumber: 7,
+				modifiedStartLineNumber: 7,
+				modifiedEndLineNumber: 7
+			},
+			{
+				originalStartLineNumber: 25,
+				originalEndLineNumber: 0,
+				modifiedStartLineNumber: 25,
+				modifiedEndLineNumber: 25
+			}
+		];
+		const pane = (lineCount: number, selectionLine: number | null) => ({
+			lineCount,
+			selection:
+				selectionLine === null
+					? null
+					: { startLineNumber: selectionLine, endLineNumber: selectionLine }
+		});
+		const originalHidden = pane(67, 40);
+		const modifiedHidden = pane(70, 40);
+		assert.deepStrictEqual(
+			planHiddenSelectionMoves(changes, originalHidden, pane(70, 10), 3, 5),
+			{ pending: false, moves: { original: 7, modified: undefined } }
+		);
+		assert.deepStrictEqual(
+			planHiddenSelectionMoves(changes, pane(67, 10), modifiedHidden, 3, 5),
+			{ pending: false, moves: { original: undefined, modified: 7 } }
+		);
+		assert.deepStrictEqual(
+			planHiddenSelectionMoves(changes, originalHidden, modifiedHidden, 3, 5),
+			{ pending: false, moves: { original: 7, modified: 7 } }
+		);
+		assert.deepStrictEqual(
+			planHiddenSelectionMoves(changes, pane(67, null), pane(70, null), 3, 5),
+			{ pending: false, moves: { original: undefined, modified: undefined } }
+		);
+		// A cursor already on visible content stays put.
+		assert.deepStrictEqual(
+			planHiddenSelectionMoves(changes, pane(67, 10), pane(70, 25), 3, 5),
+			{ pending: false, moves: { original: undefined, modified: undefined } }
+		);
 	});
 });

@@ -59,7 +59,7 @@ suite('VS Code diff source contract', () => {
 			'node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/diffEditor.contribution.js':
 				'9439f2380523da7676888d422a9d9b214ecd53c3357b7276b79de116b8afd7da',
 			'node_modules/monaco-editor/esm/vs/editor/browser/widget/diffEditor/components/diffEditorViewZones/diffEditorViewZones.js':
-				'9c27b29fa6b83d77847d6147a997df2686faaf996c770831f3a6f786351b53dd',
+				'bc8db1ed0088640358bab899b7d786bdcc814587114ef59d13845f03ce935563',
 			'node_modules/monaco-editor/esm/vs/platform/actions/browser/toolbar.js':
 				'0dd39ab76a6afb8d0d47c925cb934a2ddf10deb2d3e86f70cb2c2e88c5950de3'
 		};

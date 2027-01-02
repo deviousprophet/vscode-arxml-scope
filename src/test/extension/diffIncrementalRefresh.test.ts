@@ -26,6 +26,8 @@ type EngineCall =
 
 interface EngineControl {
 	failNextUpdate?: boolean;
+	undefinedNextUpdate?: boolean;
+	fullReparseNextUpdate?: boolean;
 	updateGate?: Promise<void>;
 }
 
@@ -47,12 +49,23 @@ function spiedEngine(engine: CoreEngine, calls: EngineCall[], control: EngineCon
 						control.failNextUpdate = false;
 						throw new Error('simulated update failure');
 					}
+					if (control.undefinedNextUpdate) {
+						control.undefinedNextUpdate = false;
+						return undefined;
+					}
 					if (control.updateGate) {
 						const gate = control.updateGate;
 						control.updateGate = undefined;
 						await gate;
 					}
-					return target.updateDocument(...args);
+					const answered = await target.updateDocument(...args);
+					if (control.fullReparseNextUpdate) {
+						control.fullReparseNextUpdate = false;
+						return answered === undefined
+							? undefined
+							: { ...answered, reparse: 'full' as const, reparseReason: 'test-full' };
+					}
+					return answered;
 				};
 			}
 			if (prop === 'closeDocument') {
@@ -356,6 +369,55 @@ suite('diff refresh incremental parse', function () {
 				[opened.leftDocId],
 				'the old left doc closed; the right side stayed untouched'
 			);
+			assert.strictEqual(calls.filter((call) => call.op === 'diff').length, 1);
+		} finally {
+			opened?.panel.dispose();
+			removeScratch(dir);
+		}
+	});
+
+	test('an undefined update answer reopens only the affected side', async () => {
+		const { dir, left, right } = scratchPair();
+		const calls: EngineCall[] = [];
+		const control: EngineControl = { undefinedNextUpdate: true };
+		const spied = spiedEngine(engine, calls, control);
+		let opened: OpenPanel | undefined;
+		try {
+			opened = await openDiff(left, right, spied, calls);
+			calls.length = 0;
+			await replaceInDocument(left, '<VALUE>10</VALUE>', '<VALUE>12</VALUE>');
+			await waitFor('the fallback refreshed diff', () => documentHasValue('12'));
+			assert.strictEqual(calls.filter((call) => call.op === 'update').length, 1);
+			const opens = calls.filter((call) => call.op === 'open');
+			assert.strictEqual(opens.length, 1, 'the affected side reopened');
+			assert.strictEqual(opens[0].op === 'open' && opens[0].uri, left.toString());
+			assert.deepStrictEqual(
+				calls
+					.filter((call) => call.op === 'close')
+					.map((call) => call.op === 'close' && call.docId),
+				[opened.leftDocId]
+			);
+			assert.strictEqual(calls.filter((call) => call.op === 'diff').length, 1);
+		} finally {
+			opened?.panel.dispose();
+			removeScratch(dir);
+		}
+	});
+
+	test('a full reparse answer keeps the side doc id and refreshes the diff', async () => {
+		const { dir, left, right } = scratchPair();
+		const calls: EngineCall[] = [];
+		const control: EngineControl = { fullReparseNextUpdate: true };
+		const spied = spiedEngine(engine, calls, control);
+		let opened: OpenPanel | undefined;
+		try {
+			opened = await openDiff(left, right, spied, calls);
+			calls.length = 0;
+			await replaceInDocument(left, '<VALUE>10</VALUE>', '<VALUE>12</VALUE>');
+			await waitFor('the full-reparse refreshed diff', () => documentHasValue('12'));
+			assert.strictEqual(calls.filter((call) => call.op === 'update').length, 1);
+			assert.strictEqual(calls.filter((call) => call.op === 'open').length, 0, 'no side reopens');
+			assert.strictEqual(calls.filter((call) => call.op === 'close').length, 0, 'doc ids stay');
 			assert.strictEqual(calls.filter((call) => call.op === 'diff').length, 1);
 		} finally {
 			opened?.panel.dispose();

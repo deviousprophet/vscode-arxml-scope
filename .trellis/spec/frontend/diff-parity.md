@@ -30,7 +30,7 @@ surface is reviewed.
 | `editor/browser/widget/diffEditor/components/diffEditorSash.js` | `0ada5415d0c7716760816f11f9b01a12f2f508cf511e49dee2a5d30c1fcdd5a3` |
 | `editor/browser/widget/diffEditor/diffEditorWidget.js` | `b7095044c8e7e01a9b4a5aeb105c9502aa90bc32cbed0042f0a0a809fc2afc3a` |
 | `editor/browser/widget/diffEditor/diffEditor.contribution.js` | `9439f2380523da7676888d422a9d9b214ecd53c3357b7276b79de116b8afd7da` |
-| `editor/browser/widget/diffEditor/components/diffEditorViewZones/diffEditorViewZones.js` | `9c27b29fa6b83d77847d6147a997df2686faaf996c770831f3a6f786351b53dd` |
+| `editor/browser/widget/diffEditor/components/diffEditorViewZones/diffEditorViewZones.js` | `bc8db1ed0088640358bab899b7d786bdcc814587114ef59d13845f03ce935563` |
 | `platform/actions/browser/toolbar.js` | `0dd39ab76a6afb8d0d47c925cb934a2ddf10deb2d3e86f70cb2c2e88c5950de3` |
 
 `gutterFeature.js`, `diffEditorViewZones.js` and `toolbar.js` are the **patched** files. The
@@ -49,11 +49,13 @@ checkout matches the Linux CI runner.
   global one.
 - `diffEditorViewZones.js` makes the side-by-side filler view zones fold-aware:
   it recomputes on `onDidChangeHiddenAreas` from both inner editors, measures visible
-  line counts (`visibleLineCountInRange`) instead of model line counts, anchors each
-  filler on a visible line (`visibleLineAnchor`), suppresses zero-delta zones and hides
-  fillers with `showInHiddenAreas: false`. It also skips the inline deleted-code zone
-  when the original side has no visible lines. Top padding and moved-text alignments
-  follow the same visible-line anchors so folding leaves no stacked diagonal gap.
+  line counts (`visibleLineCountInRange`) instead of model line counts, uses them for
+  single-line outside-diff heights as well as hunk heights, anchors each filler on a
+  visible line (`visibleLineAnchor`), suppresses zero-delta zones and hides fillers
+  with `showInHiddenAreas: false`. It also skips the inline deleted-code zone when the
+  original side has no visible lines and anchors that zone on the visible line. Top
+  padding and moved-text alignments follow the same visible-line anchors so folding
+  leaves no stacked diagonal gap.
 
 The stock `DiffToolBar` uses one menu context for every hunk. Without the patch, hiding
 one impossible copy direction would hide it for every hunk. The patch is deliberately

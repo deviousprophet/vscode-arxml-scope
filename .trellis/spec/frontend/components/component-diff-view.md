@@ -46,10 +46,12 @@ src/test/webview/diffCodeParity.test.ts
   status fills, word spans, diagonal gaps, overview ruler, unchanged widgets and both scroll axes.
 - The ARXML Collapse/Expand toolbar actions call `editor.foldAll`/`editor.unfoldAll` on both inner
   editors; the shell does not render folding controls.
-- Turning **Show diff** on applies `hideUnchangedRegions`, moves or clears any cursor/selection in
-  a now-hidden unchanged range (using the same minimum/context thresholds as Monaco), then calls
-  `collapseAllUnchangedRegions()`. A click on identical content must not reopen its region;
-  **Show all** expands all regions and a click in identical content is harmless.
+- Turning **Show diff** on applies `hideUnchangedRegions`, moves any cursor/selection in a
+  now-hidden unchanged range to the first visible change line (falling back to the first visible
+  model line, using the same minimum/context thresholds as Monaco), then calls
+  `collapseAllUnchangedRegions()`. If Monaco reports no line changes yet, it waits for the next
+  diff update before normalizing and collapsing. A click on identical content must not reopen its
+  region; **Show all** expands all regions and cancels any pending collapse.
 - `Copy Block to Left` / `Copy Block to Right` are `MenuId.DiffEditorHunkToolbar` actions registered
   by `diffGutterActions.ts`; a one-sided hunk offers both directions.
 - Visual verification in the Extension Development Host (see `testing.md`) checks the real

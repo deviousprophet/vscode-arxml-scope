@@ -230,3 +230,61 @@ export function firstVisibleChangeLine(
 	}
 	return firstVisibleLine(lineCount, hidden);
 }
+
+export interface DiffSelectionPane {
+	lineCount: number;
+	selection: { startLineNumber: number; endLineNumber: number } | null;
+}
+
+export interface HiddenSelectionMoves {
+	original: number | undefined;
+	modified: number | undefined;
+}
+
+export type HiddenSelectionPlan =
+	| { pending: true; moves: undefined }
+	| { pending: false; moves: HiddenSelectionMoves };
+
+/**
+ * Decides where Show diff moves each pane's selection after hiding unchanged
+ * regions. `null` line changes mean Monaco has not computed the diff yet, so
+ * the caller must wait instead of collapsing around a still-hidden cursor.
+ */
+export function planHiddenSelectionMoves(
+	changes: readonly DiffLineChange[] | null,
+	original: DiffSelectionPane,
+	modified: DiffSelectionPane,
+	minimumLineCount: number,
+	contextLineCount: number
+): HiddenSelectionPlan {
+	if (changes === null) {
+		return { pending: true, moves: undefined };
+	}
+	const hidden = collapsedUnchangedRanges(
+		changes,
+		original.lineCount,
+		modified.lineCount,
+		minimumLineCount,
+		contextLineCount
+	);
+	const target = (
+		side: DiffSideName,
+		pane: DiffSelectionPane,
+		spans: readonly LineSpan[]
+	): number | undefined => {
+		if (pane.selection === null || pane.lineCount <= 0) {
+			return undefined;
+		}
+		if (!overlapsLineSpan(spans, pane.selection.startLineNumber, pane.selection.endLineNumber)) {
+			return undefined;
+		}
+		return firstVisibleChangeLine(changes, side, pane.lineCount, spans);
+	};
+	return {
+		pending: false,
+		moves: {
+			original: target('original', original, hidden.original),
+			modified: target('modified', modified, hidden.modified)
+		}
+	};
+}
