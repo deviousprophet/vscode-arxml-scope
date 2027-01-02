@@ -7,7 +7,7 @@
  */
 import * as assert from 'assert';
 import { applyLineEdit, type LineEdit } from '../../core/diff/minimalEdit';
-import { patchModelText, type ModelTextTarget } from '../../webview/monaco/modelText';
+import { appendModelLines, patchModelText, type ModelLineAppendTarget, type ModelTextTarget } from '../../webview/monaco/modelText';
 
 const DOCUMENT = [
 	'module Gen.LoadMod_0 "LoadMod_0" (VariantPreCompile)',
@@ -21,13 +21,30 @@ const DOCUMENT = [
 	''
 ].join('\n');
 
-class RecordingModel implements ModelTextTarget {
+class RecordingModel implements ModelTextTarget, ModelLineAppendTarget {
 	edits: LineEdit[] = [];
+	insertions: Array<{ lineNumber: number; column: number; text: string }> = [];
 
 	constructor(public text: string) {}
 
 	getValue(): string {
 		return this.text;
+	}
+
+	getLineCount(): number {
+		return this.text.split('\n').length;
+	}
+
+	getLineMaxColumn(lineNumber: number): number {
+		return (this.text.split('\n')[lineNumber - 1] ?? '').length + 1;
+	}
+
+	insertText(lineNumber: number, column: number, text: string): void {
+		this.insertions.push({ lineNumber, column, text });
+		const lines = this.text.split('\n');
+		const current = lines[lineNumber - 1] ?? '';
+		lines[lineNumber - 1] = current.slice(0, column - 1) + text + current.slice(column - 1);
+		this.text = lines.join('\n');
 	}
 
 	replaceLines(edit: LineEdit): void {
@@ -70,6 +87,17 @@ suite('model text write path', () => {
 			text: '        Parameter_B = 2\n'
 		});
 		assert.strictEqual(model.text, next);
+	});
+
+	test('REC-46 streaming appends only add tail lines and preserve the trailing newline', () => {
+		const model = new RecordingModel(DOCUMENT);
+		assert.strictEqual(appendModelLines(model, []), false);
+		assert.strictEqual(appendModelLines(model, ['    Parameter_B = 2', '}']), true);
+		assert.deepStrictEqual(model.insertions, [
+			{ lineNumber: 9, column: 1, text: '    Parameter_B = 2\n}\n' }
+		]);
+		assert.strictEqual(model.text, DOCUMENT + '    Parameter_B = 2\n}\n');
+		assert.strictEqual(patchModelText(new RecordingModel(model.text), DOCUMENT + '    Parameter_B = 2\n}\n'), false);
 	});
 
 	test('a changed block never replaces the whole document', () => {

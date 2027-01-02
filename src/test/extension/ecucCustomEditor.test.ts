@@ -128,13 +128,26 @@ suite('ECUC custom editor lifecycle', () => {
 		warningApi.showWarningMessage = (async () => 'Keep My Changes') as typeof vscode.window.showWarningMessage;
 	});
 
-	suiteTeardown(() => {
+	suiteTeardown(async () => {
 		warningApi.showWarningMessage = suiteWarning;
 		for (const panel of scratchPanels) {
 			panel.dispose();
 		}
+		// The workspace watcher can hold a scratch directory briefly after the panel
+		// disposes on Windows; retry asynchronously so later suites see a clean workspace.
+		await sleep(50);
 		for (const dir of scratchDirs) {
-			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+			for (let attempt = 0; ; attempt += 1) {
+				try {
+					fs.rmSync(dir, { recursive: true, force: true });
+					break;
+				} catch (error) {
+					if (attempt >= 40) {
+						throw error;
+					}
+					await sleep(50);
+				}
+			}
 		}
 		scratchDirs.length = 0;
 	});

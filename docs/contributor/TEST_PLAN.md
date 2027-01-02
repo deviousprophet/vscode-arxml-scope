@@ -478,3 +478,9 @@ Added with the `12-16-editor-runtime-recovery` task tree. Each ID names the beha
 | REC-42 | source contract: the editor page delegates find requests to the lifecycle | `src/test/webview/findRequestLifecycle.test.ts` |
 | REC-43 | incremental prefix builds equal the all-at-once document across chunks | `src/test/webview/syntheticDocument.test.ts` |
 | REC-44 | incremental prefix builds place the module gap when a later module streams | `src/test/webview/syntheticDocument.test.ts` |
+| REC-45 | incremental streaming appends return only new lines and equal the one-shot build | `src/test/webview/syntheticDocument.test.ts` |
+| REC-46 | streaming model appends add only tail lines and keep the trailing newline | `src/test/webview/modelText.test.ts` |
+| REC-47 | stream row batches coalesce into bounded slices and complete only on the final slice | `src/test/webview/streamRows.test.ts` |
+| REC-48 | stream slices pause during active edits and resume without dropping rows | `src/test/webview/streamRows.test.ts` |
+| REC-49 | discarding a stream revision cancels queued slices | `src/test/webview/streamRows.test.ts` |
+| REC-50 | a row-indexed operation flushes only through the needed queued slices | `src/test/webview/streamRows.test.ts` |

@@ -506,6 +506,34 @@ suite('synthetic ECUC document', () => {
 		assert.deepStrictEqual(assembled, full);
 	});
 
+	test('REC-45 incremental streaming appends report only new lines and match the full build', () => {
+		const header = { schema: '00048', packages: ['P.Preview'] };
+		const all = rows();
+		const full = buildSyntheticDocument(all, header);
+		const stream = createSyntheticDocumentBuilder(header);
+		const lineTexts: string[] = [];
+		const folding: { startLine: number; endLine: number }[] = [];
+		const chunks = [all.slice(0, 1), all.slice(1, 2), all.slice(2)];
+		for (const [index, chunk] of chunks.entries()) {
+			const complete = index === chunks.length - 1;
+			const incremented = stream.appendIncremental(chunk, complete);
+			assert.strictEqual(incremented.appendOnly, true);
+			assert.ok(incremented.addedLines.every((line, at, lines) => at === 0 || line.line > lines[at - 1].line));
+			lineTexts.push(...incremented.addedLines.map((line) => line.text));
+			folding.push(...incremented.addedFoldingRanges);
+			if (complete) {
+				assert.ok(incremented.completeDocument);
+				assert.deepStrictEqual(incremented.completeDocument, full);
+			} else {
+				assert.strictEqual(incremented.completeDocument, undefined);
+			}
+		}
+		const headerLines = buildSyntheticDocument([], header).lines.map((line) => line.text);
+		assert.deepStrictEqual([...headerLines, ...lineTexts], full.lines.map((line) => line.text));
+		folding.sort((left, right) => left.startLine - right.startLine || left.endLine - right.endLine);
+		assert.deepStrictEqual(folding, full.foldingRanges);
+	});
+
 	test('a container with no definition label starts with its short name as the node label', () => {
 		const row = noLabelContainerRow();
 		const document = buildSyntheticDocument([moduleRow(), row]);

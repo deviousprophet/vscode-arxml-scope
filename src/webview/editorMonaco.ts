@@ -26,8 +26,10 @@ import {
 	searchRangeOnLine,
 	spanTextForRaw,
 	syntheticRowLine,
+	type FoldingRange,
 	type SyntheticDocument,
 	type SyntheticDocumentBuilder,
+	type SyntheticDocumentIncrement,
 	type SyntheticLine,
 	type FieldSpan,
 	selectionInsideField
@@ -43,7 +45,8 @@ import {
 	type RenameIntent,
 	type RenameResolution
 } from '../core/ecuc/editOrder';
-import { patchModelText } from './monaco/modelText';
+import { appendModelLines, patchModelText } from './monaco/modelText';
+import { StreamRowsScheduler } from './streamRows';
 import { shouldUseLocalRedo, shouldUseLocalUndo } from './monaco/draftUndo';
 import { fieldTextFromWholeLine } from '../core/ecuc/lineEdit';
 import { localValueError } from '../core/ecuc/valueValidation';
@@ -195,6 +198,34 @@ let pendingRows: PendingRows | undefined;
 const rowBatches = new RowBatchStore();
 /** Incremental document builder for the rows of the open stream. */
 let rowStreamBuilder: SyntheticDocumentBuilder | undefined;
+const STREAM_SLICE_ROWS = 2000;
+const STREAM_REFRESH_DELAY_MS = 120;
+let streamRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+let streamFoldingTimer: ReturnType<typeof setTimeout> | undefined;
+let streamFoldingLastAt = 0;
+let streamProgressText: string | undefined;
+let streamProgressReady = false;
+const STREAM_EDIT_PAUSE_MS = 150;
+let lastUserEditAt = Number.NEGATIVE_INFINITY;
+const streamScheduler = new StreamRowsScheduler({
+	apply: applyStreamRows,
+	shouldPause: () => localEditPending() || Date.now() - lastUserEditAt < STREAM_EDIT_PAUSE_MS,
+	schedule: scheduleStreamSlice,
+	maxRowsPerSlice: STREAM_SLICE_ROWS
+});
+
+function scheduleStreamSlice(callback: () => void, delayMs: number): () => void {
+	if (
+		delayMs === 0 &&
+		typeof requestAnimationFrame === 'function' &&
+		typeof cancelAnimationFrame === 'function'
+	) {
+		const handle = requestAnimationFrame(() => callback());
+		return () => cancelAnimationFrame(handle);
+	}
+	const handle = setTimeout(callback, delayMs);
+	return () => clearTimeout(handle);
+}
 /** Row ids a merge copy wrote into this document and the user has not saved. */
 let copiedIds = new Set<string>();
 /** True once the host proves it speaks the revisioned edit protocol. */
@@ -1310,6 +1341,7 @@ function updateFieldDraft(
 	row: EcucRow,
 	line: number
 ): void {
+	lastUserEditAt = Date.now();
 	const key = draftKey(nodeId, field);
 	staleDrafts.delete(key);
 	const error = localValueError(row, field, raw);
@@ -2043,24 +2075,29 @@ function overlayEditOnLine(line: SyntheticLine, edit: QueuedEdit): void {
 	span.endColumn = span.startColumn + edit.display.length;
 }
 
-function overlayLocalEdits(doc: SyntheticDocument): void {
+function overlayLocalEditsOnLines(lines: SyntheticLine[]): void {
 	const local = latestLocalEdits();
-	if (local.length > 0) {
-		const touched = new Set(local.map((edit) => edit.nodeId));
-		for (let index = 0; index < doc.lines.length; index += 1) {
-			const base = doc.lines[index];
-			if (base.rowId === undefined || !touched.has(base.rowId)) {
-				continue;
-			}
-			const line: SyntheticLine = {
-				...base,
-				fieldSpans: base.fieldSpans.map((span) => ({ ...span })),
-				searchSpans: base.searchSpans.map((span) => ({ ...span }))
-			};
-			overlayLocalOnLine(line, local);
-			doc.lines[index] = line;
-		}
+	if (local.length === 0) {
+		return;
 	}
+	const touched = new Set(local.map((edit) => edit.nodeId));
+	for (let index = 0; index < lines.length; index += 1) {
+		const base = lines[index];
+		if (base.rowId === undefined || !touched.has(base.rowId)) {
+			continue;
+		}
+		const line: SyntheticLine = {
+			...base,
+			fieldSpans: base.fieldSpans.map((span) => ({ ...span })),
+			searchSpans: base.searchSpans.map((span) => ({ ...span }))
+		};
+		overlayLocalOnLine(line, local);
+		lines[index] = line;
+	}
+}
+
+function overlayLocalEdits(doc: SyntheticDocument): void {
+	overlayLocalEditsOnLines(doc.lines);
 	doc.text = doc.lines.map((line) => line.text).join('\n');
 }
 
@@ -2169,10 +2206,125 @@ function rebuildRows(
 	invalidateNativeFind();
 }
 
+function appendLinesToModel(lines: readonly SyntheticLine[]): void {
+	if (lines.length === 0 || model === undefined) {
+		return;
+	}
+	applyingModel = true;
+	try {
+		appendModelLines(
+			{
+				getLineCount: () => model?.getLineCount() ?? 0,
+				getLineMaxColumn: (lineNumber) => model?.getLineMaxColumn(lineNumber) ?? 1,
+				insertText: (lineNumber, column, text) => {
+					model?.applyEdits([
+						{
+							range: new monaco.Range(lineNumber, column, lineNumber, column),
+							text
+						}
+					]);
+				}
+			},
+			lines.map((line) => line.text)
+		);
+	} finally {
+		applyingModel = false;
+	}
+}
+
+function applyIncrementalLines(addedLines: SyntheticLine[]): void {
+	if (addedLines.length === 0) {
+		return;
+	}
+	overlayLocalEditsOnLines(addedLines);
+	documentModel.lines.push(...addedLines);
+	appendLinesToModel(addedLines);
+}
+
+function applyStreamFolding(): void {
+	if (model === undefined) {
+		return;
+	}
+	documentModel.foldingRanges.sort(
+		(left, right) => left.startLine - right.startLine || left.endLine - right.endLine
+	);
+	setModelFolding(model, documentModel.foldingRanges);
+}
+
+function clearStreamRefreshTimer(): void {
+	if (streamRefreshTimer !== undefined) {
+		clearTimeout(streamRefreshTimer);
+		streamRefreshTimer = undefined;
+	}
+	if (streamFoldingTimer !== undefined) {
+		clearTimeout(streamFoldingTimer);
+		streamFoldingTimer = undefined;
+	}
+}
+
+function scheduleStreamFoldingUpdate(): void {
+	if (streamFoldingTimer !== undefined) {
+		return;
+	}
+	const delay = Math.max(0, 250 - (Date.now() - streamFoldingLastAt));
+	streamFoldingTimer = setTimeout(() => {
+		streamFoldingTimer = undefined;
+		if (pendingRows === undefined) {
+			return;
+		}
+		streamFoldingLastAt = Date.now();
+		applyStreamFolding();
+	}, delay);
+}
+
+function scheduleStreamRefresh(): void {
+	if (streamRefreshTimer !== undefined) {
+		clearTimeout(streamRefreshTimer);
+	}
+	streamRefreshTimer = setTimeout(() => {
+		streamRefreshTimer = undefined;
+		refreshStreamDeferred();
+	}, STREAM_REFRESH_DELAY_MS);
+}
+
+function refreshStreamDeferred(): void {
+	if (pendingRows === undefined || rowStreamBuilder === undefined) {
+		return;
+	}
+	if (localDraftExists()) {
+		scheduleStreamRefresh();
+		return;
+	}
+	refreshRows();
+	applyDecorations();
+	applyStreamFolding();
+	invalidateNativeFind();
+}
+
+function refreshStreamSelection(nextRows: readonly EcucRow[]): void {
+	if (selectedId === undefined || !nextRows.some((row) => row.id === selectedId)) {
+		return;
+	}
+	subtreeIds = subtreeRowIdsOf(selectedId);
+	updateInspector();
+	applyDecorations();
+}
+
+function applyStreamIncrement(increment: SyntheticDocumentIncrement, complete: boolean): void {
+	applyIncrementalLines(increment.addedLines);
+	if (increment.addedFoldingRanges.length > 0) {
+		documentModel.foldingRanges.push(...increment.addedFoldingRanges);
+		if (!complete) {
+			scheduleStreamFoldingUpdate();
+		}
+	}
+	if (complete) {
+		documentModel.text = documentModel.lines.map((line) => line.text).join('\n');
+	}
+}
+
 /** Extends the installed document with the next contiguous row prefix. */
 function appendRowPrefix(nextRows: EcucRow[], complete: boolean, builder: SyntheticDocumentBuilder): void {
-	const anchor = captureCursor();
-	const viewState = currentViewState();
 	const offset = rows.length;
 	for (let index = 0; index < nextRows.length; index += 1) {
 		const row = nextRows[index];
@@ -2184,19 +2336,56 @@ function appendRowPrefix(nextRows: EcucRow[], complete: boolean, builder: Synthe
 		remapDraftsAfterRename();
 		recoverReturnedStaleDrafts();
 	}
-	documentModel = builder.append(nextRows, complete);
-	overlayLocalEdits(documentModel);
-	replaceModelText(viewState);
+	const increment = builder.appendIncremental(nextRows, complete);
+	if (!increment.appendOnly) {
+		documentModel = increment.completeDocument ?? builder.append([], complete);
+		overlayLocalEdits(documentModel);
+		replaceModelText(currentViewState());
+	} else {
+		applyStreamIncrement(increment, complete);
+	}
 	if (complete) {
 		followDeadSelection();
-	}
-	refreshRows();
-	if (complete) {
 		resolvedRenames = new Map();
+		return;
 	}
+	refreshStreamSelection(nextRows);
+	scheduleStreamRefresh();
+}
+
+function finishStreamRows(pending: PendingRows): void {
+	pendingRows = undefined;
+	rowStreamBuilder = undefined;
+	clearStreamRefreshTimer();
+	refreshRows();
 	applyDecorations();
-	restoreCursor(anchor);
+	applyStreamFolding();
 	invalidateNativeFind();
+	validateHistory(editorHistory.entries[editorHistory.cursor - 1]);
+	updateErrorState();
+	endAuthoritativePush(pending.expected);
+	streamProgressText = undefined;
+	streamProgressReady = false;
+	editorToolbar?.setProgress(undefined);
+}
+
+function applyStreamRows(nextRows: EcucRow[], complete: boolean): void {
+	const pending = pendingRows;
+	if (pending === undefined) {
+		return;
+	}
+	if (rowStreamBuilder === undefined) {
+		rowStreamBuilder = createSyntheticDocumentBuilder(pending.header);
+		rebuildRows(nextRows, pending.header, pending.selectedId, {
+			builder: rowStreamBuilder,
+			complete
+		});
+	} else {
+		appendRowPrefix(nextRows, complete, rowStreamBuilder);
+	}
+	if (complete) {
+		finishStreamRows(pending);
+	}
 }
 
 function currentViewState(): ReturnType<monaco.editor.IStandaloneCodeEditor['saveViewState']> | undefined {
@@ -2650,10 +2839,12 @@ function applySidebarVisibility(hidden: boolean): void {
 }
 
 function foldAll(): void {
+	applyStreamFolding();
 	editor?.trigger('toolbar', 'editor.foldAll', null);
 }
 
 function unfoldAll(): void {
+	applyStreamFolding();
 	editor?.trigger('toolbar', 'editor.unfoldAll', null);
 }
 
@@ -2860,6 +3051,7 @@ function handleEdit(event: monaco.editor.IModelContentChangedEvent): void {
 	if (isApplyingEdit()) {
 		return;
 	}
+	lastUserEditAt = Date.now();
 	if (event.changes.length > 1) {
 		handleMultiChange(event);
 		return;
@@ -3306,6 +3498,9 @@ function endAuthoritativePush(expected: 'edit' | 'history' | undefined): void {
 function abandonPendingRows(): void {
 	const pending = pendingRows;
 	pendingRows = undefined;
+	rowStreamBuilder = undefined;
+	clearStreamRefreshTimer();
+	streamScheduler.discard();
 	if (pending !== undefined) {
 		endAuthoritativePush(pending.expected);
 	}
@@ -3316,7 +3511,8 @@ function handleDocumentMessage(message: EditorMessage<'document'>): void {
 		return;
 	}
 	abandonPendingRows();
-	rowStreamBuilder = undefined;
+	streamProgressText = undefined;
+	streamProgressReady = false;
 	editorToolbar?.setProgress(undefined);
 	const expected = beginAuthoritativePush();
 	optimisticValues.clear();
@@ -3341,27 +3537,21 @@ function handleDocumentRowsMessage(message: EditorMessage<'documentRows'>): void
 	if (accepted === undefined) {
 		return;
 	}
-	const pending = pendingRows;
 	if (accepted.rows.length > 0 || accepted.complete) {
-		if (rowStreamBuilder === undefined) {
-			rowStreamBuilder = createSyntheticDocumentBuilder(pending.header);
-			rebuildRows(accepted.rows, pending.header, pending.selectedId, {
-				builder: rowStreamBuilder,
-				complete: accepted.complete
-			});
-		} else {
-			appendRowPrefix(accepted.rows, accepted.complete, rowStreamBuilder);
-		}
+		streamScheduler.enqueue(accepted.rows, accepted.complete);
 	}
-	if (!accepted.complete) {
+}
+
+function renderStreamProgress(): void {
+	if (streamProgressReady && pendingRows === undefined && !streamScheduler.hasPending) {
+		editorToolbar?.setProgress(undefined);
 		return;
 	}
-	pendingRows = undefined;
-	rowStreamBuilder = undefined;
-	editorToolbar?.setProgress(undefined);
-	validateHistory(editorHistory.entries[editorHistory.cursor - 1]);
-	updateErrorState();
-	endAuthoritativePush(pending.expected);
+	if (streamProgressText !== undefined) {
+		editorToolbar?.setProgress(streamProgressText);
+	} else if (streamProgressReady) {
+		editorToolbar?.setProgress(undefined);
+	}
 }
 
 function handleParseProgressMessage(message: EditorMessage<'parseProgress'>): void {
@@ -3369,14 +3559,16 @@ function handleParseProgressMessage(message: EditorMessage<'parseProgress'>): vo
 		return;
 	}
 	if (message.phase === 'ready') {
-		editorToolbar?.setProgress(undefined);
+		streamProgressReady = true;
+		renderStreamProgress();
 		return;
 	}
-	const text =
+	streamProgressReady = false;
+	streamProgressText =
 		message.rowsTotal === undefined
 			? `parsing ${message.rowsDone} rows`
 			: `parsing ${message.rowsDone}/${message.rowsTotal} rows`;
-	editorToolbar?.setProgress(text);
+	renderStreamProgress();
 }
 
 function handleDocumentPatchMessage(message: EditorMessage<'documentPatch'>): void {
@@ -3390,6 +3582,10 @@ function handleDocumentPatchMessage(message: EditorMessage<'documentPatch'>): vo
 		return;
 	}
 	optimisticValues.clear();
+	const neededRows = message.patch.at + message.patch.remove;
+	if (neededRows > rows.length) {
+		streamScheduler.flushThrough(() => rows.length >= neededRows);
+	}
 	applyPatch(message.patch, message.header, message.selectedId);
 	validateHistory(editorHistory.entries[editorHistory.cursor - 1]);
 	updateErrorState();
@@ -3437,6 +3633,9 @@ function handleConditionsMessage(message: EditorMessage<'conditions'>): void {
 }
 
 function handleSelectMessage(message: EditorMessage<'select'>): void {
+	if (!rowById.has(message.nodeId) && streamScheduler.hasPending) {
+		streamScheduler.flushThrough(() => rowById.has(message.nodeId) || !streamScheduler.hasPending);
+	}
 	if (rowById.has(message.nodeId)) {
 		setSelection(message.nodeId, true);
 	}
