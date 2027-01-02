@@ -52,3 +52,12 @@ Whenever you touch `CHANGELOG.md`, load the `update-changelog` skill first. Chec
 update in one pass — do not stop for approval or repeat the full check for a follow-up edit.
 
 <!-- CHANGELOG:END -->
+
+<!-- OPEN-GH-PR:START -->
+## Pull requests
+
+Whenever opening, creating, updating, or relabeling a GitHub pull request, load the `open-gh-pr`
+skill at `.agents/skills/open-gh-pr/SKILL.md` and follow it for preflight, title, body, labels and
+publishing.
+
+<!-- OPEN-GH-PR:END -->
