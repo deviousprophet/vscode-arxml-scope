@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Editing a file while the semantic diff is open refreshes only the changed side's engine document instead of reopening both sides
+- Large ECUC files stay usable while their rows stream: arriving rows append incrementally and you can scroll, inspect and edit visible rows while `parsing N/M rows` continues
 
 ### Fixed
 
