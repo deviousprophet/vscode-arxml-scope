@@ -2,10 +2,14 @@ import * as assert from 'assert';
 
 import {
 	adjacentChangeLineIndex,
+	collapsedUnchangedRanges,
 	displayedChangeLine,
+	firstVisibleChangeLine,
 	nextChangeLineIndex,
 	originalChangeLine,
+	overlapsLineSpan,
 	previousChangeLineIndex,
+	type DiffLineChange,
 	type DiffNavigationChange
 } from '../../webview/monaco/diffNavigation';
 
@@ -44,5 +48,69 @@ suite('diff navigation', () => {
 		assert.strictEqual(displayedChangeLine({ originalStartLineNumber: 0, modifiedStartLineNumber: 8 }, false), 8);
 		assert.strictEqual(displayedChangeLine({ originalStartLineNumber: 8, modifiedStartLineNumber: 0 }, false), 8);
 		assert.strictEqual(displayedChangeLine({ originalStartLineNumber: 8, modifiedStartLineNumber: 0 }, true), 8);
+	});
+
+	test('collapsed unchanged ranges mirror Monaco context and minimum thresholds', () => {
+		const change: DiffLineChange = {
+			originalStartLineNumber: 12,
+			originalEndLineNumber: 12,
+			modifiedStartLineNumber: 12,
+			modifiedEndLineNumber: 12
+		};
+		const hidden = collapsedUnchangedRanges([change], 30, 30, 3, 5);
+		assert.deepStrictEqual(hidden.original, [
+			{ startLine: 1, endLine: 6 },
+			{ startLine: 18, endLine: 30 }
+		]);
+		assert.deepStrictEqual(hidden.modified, hidden.original);
+	});
+
+	test('short unchanged gaps and identical documents stay visible', () => {
+		const lead: DiffLineChange = {
+			originalStartLineNumber: 8,
+			originalEndLineNumber: 8,
+			modifiedStartLineNumber: 8,
+			modifiedEndLineNumber: 8
+		};
+		// A 7-line leading gap stays visible; 8 is the 3 + 5 threshold.
+		assert.deepStrictEqual(collapsedUnchangedRanges([lead], 8, 8, 3, 5), {
+			original: [],
+			modified: []
+		});
+		const shortMiddle: DiffLineChange[] = [
+			{ originalStartLineNumber: 1, originalEndLineNumber: 1, modifiedStartLineNumber: 1, modifiedEndLineNumber: 1 },
+			{ originalStartLineNumber: 10, originalEndLineNumber: 10, modifiedStartLineNumber: 10, modifiedEndLineNumber: 10 }
+		];
+		// Middle gap lines 2..9 has length 8, below 3 + 2*5; trailing gap 11..12 is short.
+		assert.deepStrictEqual(collapsedUnchangedRanges(shortMiddle, 12, 12, 3, 5), {
+			original: [],
+			modified: []
+		});
+		assert.deepStrictEqual(collapsedUnchangedRanges([], 40, 40, 3, 5), {
+			original: [],
+			modified: []
+		});
+	});
+
+	test('selection overlap and visible change lines prefer a change line', () => {
+		const hidden = [{ startLine: 5, endLine: 9 }];
+		assert.strictEqual(overlapsLineSpan(hidden, 1, 4), false);
+		assert.strictEqual(overlapsLineSpan(hidden, 9, 12), true);
+		assert.strictEqual(overlapsLineSpan(hidden, 2, 20), true);
+		const changes: DiffLineChange[] = [
+			{
+				originalStartLineNumber: 4,
+				originalEndLineNumber: 0,
+				modifiedStartLineNumber: 5,
+				modifiedEndLineNumber: 7
+			}
+		];
+		// Insertion after original line 4: both sides resolve to the change at line 5.
+		const leadingHidden = [{ startLine: 1, endLine: 4 }];
+		assert.strictEqual(firstVisibleChangeLine(changes, 'modified', 12, leadingHidden), 5);
+		assert.strictEqual(firstVisibleChangeLine(changes, 'original', 12, leadingHidden), 5);
+		// If the change candidate itself is hidden, fall back to the first visible line.
+		assert.strictEqual(firstVisibleChangeLine(changes, 'modified', 12, hidden), 1);
+		assert.strictEqual(firstVisibleChangeLine(changes, 'original', 12, hidden), 1);
 	});
 });

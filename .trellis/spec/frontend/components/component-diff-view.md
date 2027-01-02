@@ -46,21 +46,28 @@ src/test/webview/diffCodeParity.test.ts
   status fills, word spans, diagonal gaps, overview ruler, unchanged widgets and both scroll axes.
 - The ARXML Collapse/Expand toolbar actions call `editor.foldAll`/`editor.unfoldAll` on both inner
   editors; the shell does not render folding controls.
+- Turning **Show diff** on applies `hideUnchangedRegions`, moves or clears any cursor/selection in
+  a now-hidden unchanged range (using the same minimum/context thresholds as Monaco), then calls
+  `collapseAllUnchangedRegions()`. A click on identical content must not reopen its region;
+  **Show all** expands all regions and a click in identical content is harmless.
 - `Copy Block to Left` / `Copy Block to Right` are `MenuId.DiffEditorHunkToolbar` actions registered
   by `diffGutterActions.ts`; a one-sided hunk offers both directions.
-- The preview audit reads the real `.gutter`, `.gutterItem`, `.monaco-sash`, action labels, folding
-  round trip and sash widths. A deleted feature must fail the audit.
+- Visual verification in the Extension Development Host (see `testing.md`) checks the real
+  `.gutter`, `.gutterItem`, `.monaco-sash`, action labels, Show diff/Show all, folding round trip,
+  diagonal gaps and sash widths. A deleted feature must fail the check.
 
 ## Validation & error matrix
 
 | Condition | Behaviour |
 |---|---|
 | One-sided hunk | Both copy actions are rendered; the missing side uses Monaco's diagonal gap |
+| Unmatched siblings | Left and right subtrees at the same parent render side-by-side by ordinal; shorter blocks are blank padded; rows never pair across parents |
+| Folded one-sided block | No stacked diagonal-fill gaps on the opposite pane; unfolding restores the fill height |
 | Sibling container change | The hunk stops at the changed node's last line; the next container's header is never part of it |
 | Emptied paired container | The header and braces stay context; the empty side keeps a block and the removed/added child content is painted inside it |
 | Merge off | `.gutterItem` hidden with `visibility`, `.gutter`/`.monaco-sash` still mounted |
 | Swap | Title labels and model pairs flip; horizontal offsets reset; sash ratio and vertical position stay |
-| Change-only view | `hideUnchangedRegions` owns the collapsed runs; no custom body rows |
+| Change-only view | `hideUnchangedRegions` owns the collapsed runs; Show diff normalizes selection out of hidden ranges and collapses all; no custom body rows |
 | Empty document | `#diff-empty` shown, no editor rows |
 | Engine/compare error | `#diff-notice` shows the error banner |
 
@@ -68,3 +75,5 @@ src/test/webview/diffCodeParity.test.ts
 
 - `src/test/webview/components/diffView.test.ts`: shell markup, title strip and CSS ownership.
 - `src/test/webview/diffCodeParity.test.ts`: static source/hash contract for the pinned Monaco surface.
+- `src/test/webview/diffNavigation.test.ts`: hidden-range thresholds and cursor normalization helpers.
+- `src/test/webview/syntheticDocument.test.ts`: unmatched sibling alignment and blank padding.

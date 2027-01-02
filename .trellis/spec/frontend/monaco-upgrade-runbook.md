@@ -165,9 +165,13 @@ npm run lint
 ```
 
 `diffCodeParity.test.ts` also asserts the source contracts around the patch (commands,
-menu ids, scoped context keys, gutter availability, folded fillers and the compact find
+menu ids, scoped context keys, gutter availability, folded fillers, hidden-area
+recomputation/visible-line anchors in `diffEditorViewZones.js` and the compact find
 tooltip), so a real upstream behaviour change surfaces here rather than only in the
-rendered page. The ladder and full-suite rules are in [`testing.md`](./testing.md).
+rendered page. Keep all hunks in the three patched files; the view-zone patch must keep
+`showInHiddenAreas: false`, `onDidChangeHiddenAreas`, `visibleLineCountInRange` and
+`visibleLineAnchor` when rebasing it. The ladder and full-suite rules are in
+[`testing.md`](./testing.md).
 
 ## 6. Rollback
 

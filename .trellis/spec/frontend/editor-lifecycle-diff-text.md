@@ -105,12 +105,19 @@ same node index that produced the ids, because `EcucRow` deliberately carries no
    `enableScripts: true`, `retainContextWhenHidden: true` and `localResourceRoots: [extensionUri]`, sets
    `diffShell(...)`, arms the 10 s boot watchdog, and answers `ready` with the current `DiffDocument` on
    the `document` channel.
-6. **An edit is a full re-scan after 150 ms; a mode toggle is not.** A change to either URI schedules
-   one `refreshNow`; a generation token makes an older async refresh stale. A successful read rebuilds
-   both sides and posts a new `document`. A `matchMode` request reuses the prepared rows/ranges and the
-   `DiffSession` document cache; if either `TextDocument.version` changed it falls back to
-   `refreshNow` instead of showing stale rows. If a side stops being ECUC, the last good document stays
-   visible and `error` explains why it stopped updating.
+6. **An edit incrementally updates only the changed side after 150 ms; a mode toggle is not.**
+   A change to either URI schedules one queued `refreshNow`; a generation token makes an older async
+   refresh stale. Each prepared side stores its engine `docId`, version and last uploaded text. A
+   refresh derives one contiguous UTF-16 edit per changed text snapshot and calls
+   `engine.updateDocument` for the changed side only; the other side's engine document is untouched and
+   `openDocument` is not called on a normal edit. Both sides edited inside one debounce coalesce into one
+   update per side, then one `computeDiff` and one `document` post. If an update throws or a disk reload
+   replaces most of the buffer, only that side is closed and reopened; a stale pass closes any document
+   it just opened and never posts. A refresh with no text change does no engine work and only reposts
+   labels. A `matchMode` request reuses the prepared rows/ranges and the `DiffSession` document cache;
+   if either `TextDocument.version` changed it falls back to `refreshNow` instead of showing stale rows.
+   Per-side refresh timings and a full-reparse reason are logged through the host log sink. If a side
+   stops being ECUC, the last good document stays visible and `error` explains why it stopped updating.
 7. **The match-mode toggle acknowledges the click.** The page flips `aria-pressed`/the label, sets
    `aria-busy` and writes a live `Switching to …` status before posting `matchMode`. When the host can
    reuse the displayed document it answers with `matchModeState`; otherwise it posts the changed
@@ -144,11 +151,13 @@ same node index that produced the ids, because `EcucRow` deliberately carries no
     enter `displayIndexByKey` or search/F7 navigation.
 12. **Dispose everything.** `panel.onDidDispose` sets `disposed`, disposes the watchdog, clears the
     pending refresh timer and every subscription. In-flight async work checks `disposed` before posting.
-13. **A copy is patched, then acknowledged, then tracked.** `applyPlan` applies one `WorkspaceEdit` and
-    updates the prepared side's version; `patchAfterCopy` sends the same span to `doc.update` +
-    `diff.patch` and posts `documentPatch`. The page applies the patch as a line-level model edit and
-    restores both view states, so scroll, folds, selection and the sash survive. A refused patch falls
-    back to the debounced rebuild, and the copy is still acknowledged: the write did happen.
+13. **A copy is patched, then acknowledged, then tracked.** `applyPlan` applies one `WorkspaceEdit`,
+    updates the prepared side's version and skips the document-change refresh; `patchAfterCopy` sends
+    the same span to `doc.update` + `diff.patch`, advances the prepared side's text snapshot and posts
+    `documentPatch`. The page applies the patch as a line-level model edit and restores both view
+    states, so scroll, folds, selection and the sash survive. A failed patch update or refused
+    `diff.patch` falls back to `refreshNow` without double-updating the already-applied snapshot, and
+    the copy is still acknowledged: the write did happen.
 14. **Copied rows are host state, not page state.** After the patch the host records
     `{ keys, start, end, version }` in `copyDirty` (`src/core/copy/copyDirty.ts`) keyed by
     the **target** document URI and posts `copyDirty` (`{ left: string[], right: string[] }`). Row keys
@@ -169,7 +178,12 @@ same node index that produced the ids, because `EcucRow` deliberately carries no
 | `compareSelected` sees fewer/more than two files | Warning: select exactly two; no panel. |
 | A side becomes non-ECUC while open | Last good document stays; `error` banner explains the refresh stopped. |
 | A refresh throws | Last good document stays; `error` carries the exception text. |
-| Panel is disposed during a refresh | Generation check returns; nothing is posted. |
+| One side's buffer is edited | One `updateDocument` for that doc id only; no `openDocument`, one `computeDiff`, one `document` post. |
+| Both sides are edited within one debounce | One `updateDocument` per changed side, one shared `computeDiff`. |
+| `updateDocument` rejects or the engine doc is unknown | Close and reopen only the affected side; the other side's doc id and snapshot stay. |
+| A disk reload replaces most of a buffer side | Reopen only that side instead of uploading a whole-buffer edit. |
+| A stale refresh finishes after a newer edit | It updates its side's text snapshot but posts no document; the fresh generation diffs the latest text. |
+| Panel is disposed during a refresh | Generation check returns; any newly opened replacement doc is closed; nothing is posted. |
 | `reveal` key is missing or has no cell on that side | No-op. |
 | Reveal source cannot be opened | `error` banner reports the failing side. |
 | Search has no matches | `0 / 0` count; no jump. |
@@ -193,6 +207,10 @@ same node index that produced the ids, because `EcucRow` deliberately carries no
 
 - `src/test/extension/compare.test.ts` — stash lifecycle, command guards, two-file selection, gate
   refusals and panel creation.
+- `src/test/extension/diffIncrementalRefresh.test.ts` — spied-engine refresh: per-side
+  `updateDocument`, coalesced edits, stale generation, affected-side reopen fallback, buffer reload
+  reopen and copy patch path.
+- `src/test/core/diffPatch.test.ts` — null-shift patch answers leave ranges untouched.
 - `src/test/core/diffModel.test.ts` — pairing (content, subtree, sort identity, base id), status,
   merged order, summary, visibility, flattening, next-change wrap, labels/title.
 - `src/test/core/wordDiff.test.ts` — tokenizer (whitespace, identifiers, one-character punctuation,
