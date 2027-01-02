@@ -94,22 +94,6 @@ type WarningApi = {
 const warningApi = vscode.window as unknown as WarningApi;
 let suiteWarning: typeof vscode.window.showWarningMessage;
 
-suiteSetup(() => {
-	// External-change prompts are modal; tests must never open a real one.
-	suiteWarning = warningApi.showWarningMessage;
-	warningApi.showWarningMessage = (async () => 'Keep My Changes') as typeof vscode.window.showWarningMessage;
-});
-
-suiteTeardown(() => {
-	warningApi.showWarningMessage = suiteWarning;
-	for (const panel of scratchPanels) {
-		panel.dispose();
-	}
-	for (const dir of scratchDirs) {
-		fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-	}
-});
-
 interface Fixture {
 	uri: vscode.Uri;
 	provider: EcucCustomEditorProvider;
@@ -138,6 +122,23 @@ async function openFixture(source?: DefinitionSource, base?: string, engine?: Co
 }
 
 suite('ECUC custom editor lifecycle', () => {
+	suiteSetup(() => {
+		// External-change prompts are modal; tests must never open a real one.
+		suiteWarning = warningApi.showWarningMessage;
+		warningApi.showWarningMessage = (async () => 'Keep My Changes') as typeof vscode.window.showWarningMessage;
+	});
+
+	suiteTeardown(() => {
+		warningApi.showWarningMessage = suiteWarning;
+		for (const panel of scratchPanels) {
+			panel.dispose();
+		}
+		for (const dir of scratchDirs) {
+			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+		}
+		scratchDirs.length = 0;
+	});
+
 	test('opening registers the buffer with the index source', async () => {
 		const tracked: Array<{ uri: string; text: string }> = [];
 		const source: DefinitionSource = {
