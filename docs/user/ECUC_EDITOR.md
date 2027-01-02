@@ -349,4 +349,4 @@ collection is recomputed after every index change.
   definition symbols, links, hover and references.
 - The editor imposes no size cap or open-time warning. It is a custom document, not a
   synchronized extension-host text document, so it does not inherit VS Code's 50 MB ceiling. A very
-  large file can be slow to render; the measured cost is in `docs/contributor/BENCHMARKS.md`.
+  large file can be slow to render; rows stream in progress batches so you can scroll, inspect details and edit already visible rows while `parsing N/M rows` continues, and the measured cost is in `docs/contributor/BENCHMARKS.md`.

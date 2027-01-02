@@ -78,6 +78,13 @@ two **independently shaped** documents plus `leftLineKeys`/`rightLineKeys`:
 
 - **Must** rebuild the synthetic model from the row store after a document payload, a
   full re-scan or a structural change.
+- Incomplete row streams use `SyntheticDocumentBuilder.appendIncremental`: it returns
+  only the newly appended lines/folding ranges, enforces the append-only prefix
+  invariant (falling back to the full model write if a future feature breaks it), and
+  must equal `buildSyntheticDocument` once complete. `appendModelLines` writes those
+  new lines as one tail insertion at the trailing-newline model; the page skips
+  view-state/folding/decorations full resets while rows append and does a completion
+  refresh.
 - **Must** update one line in place for a one-row `documentPatch`; keep the line map and
   folding ranges consistent.
 - **Must** apply a `documentPatch` as the smallest line edit (`minimalLineEdit`) and
@@ -232,7 +239,12 @@ opposite pane; expanded one-sided hunks keep the native fill.
 ## Tests Required
 
 - `src/test/webview/syntheticDocument.test.ts` — per-side line counts, keys, editable
-  spans, folding ranges, one-sided shape and unmatched sibling alignment.
+  spans, folding ranges, one-sided shape, unmatched sibling alignment and incremental
+  streaming prefix parity.
+- `src/test/webview/modelText.test.ts` — line-diff writes and tail appends preserve the
+  model text/trailing newline.
+- `src/test/webview/streamRows.test.ts` — stream batch coalescing, slice budget, edit
+  pause, discard and flush-through policy.
 - `src/test/webview/diffNavigation.test.ts` — hidden unchanged range thresholds,
   selection normalization and first visible change line.
 - `src/test/webview/diffCodeParity.test.ts` — version/integrity, upstream hashes, patch

@@ -25,3 +25,30 @@ export function patchModelText(model: ModelTextTarget, text: string): boolean {
 	model.replaceLines(edit);
 	return true;
 }
+
+/** The slice of a Monaco model needed to append new tail lines. */
+export interface ModelLineAppendTarget {
+	getLineCount(): number;
+	getLineMaxColumn(lineNumber: number): number;
+	insertText(lineNumber: number, column: number, text: string): void;
+}
+
+/**
+ * Append synthetic lines after the current content using one tail insertion.
+ * Keeps the model's trailing-newline convention and leaves every existing line
+ * (and Monaco's cursor/folds above the tail) untouched.
+ */
+export function appendModelLines(target: ModelLineAppendTarget, texts: readonly string[]): boolean {
+	if (texts.length === 0) {
+		return false;
+	}
+	const lastLine = target.getLineCount();
+	const lastColumn = target.getLineMaxColumn(lastLine);
+	const emptyLastLine = lastColumn === 1;
+	target.insertText(
+		lastLine,
+		lastColumn,
+		`${emptyLastLine ? '' : '\n'}${texts.join('\n')}\n`
+	);
+	return true;
+}

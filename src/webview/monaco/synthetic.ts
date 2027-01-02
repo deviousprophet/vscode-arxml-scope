@@ -393,9 +393,22 @@ export function buildSyntheticDocument(
 }
 
 /** Incremental builder for a row prefix that arrives in chunks. */
+export interface SyntheticDocumentIncrement {
+	/** Only the lines this append added; existing prefixes are never rewritten. */
+	addedLines: SyntheticLine[];
+	/** Folding ranges closed by this append (unsorted until the final document). */
+	addedFoldingRanges: FoldingRange[];
+	/** True when every added line sits after the previous prefix. */
+	appendOnly: boolean;
+	/** Present once the stream is complete (or when a full snapshot is needed). */
+	completeDocument?: SyntheticDocument;
+}
+
 export interface SyntheticDocumentBuilder {
 	/** Append the next row prefix; pass `complete` once the final rows arrived. */
 	append(rows: readonly EcucRow[], complete?: boolean): SyntheticDocument;
+	/** Streaming variant that reports only the appended lines/ranges. */
+	appendIncremental(rows: readonly EcucRow[], complete?: boolean): SyntheticDocumentIncrement;
 }
 
 export function createSyntheticDocumentBuilder(
@@ -414,21 +427,39 @@ export function createSyntheticDocumentBuilder(
 	for (const builder of headerLines(header)) {
 		pushLine(state, builder);
 	}
+	const appendRows = (nextRows: readonly EcucRow[], complete: boolean): void => {
+		for (const row of nextRows) {
+			rows.push(row);
+		}
+		for (const item of flat.append(nextRows, complete)) {
+			appendFlatItem(state, item);
+		}
+	};
+	const snapshot = (): SyntheticDocument => ({
+		text: state.lines.map((line) => line.text).join('\n'),
+		lines: state.lines.slice(),
+		rowLine: state.rowLine,
+		foldingRanges: state.folding.slice()
+	});
 	return {
 		append(nextRows: readonly EcucRow[], complete = false): SyntheticDocument {
-			for (const row of nextRows) {
-				rows.push(row);
-			}
-			for (const item of flat.append(nextRows, complete)) {
-				appendFlatItem(state, item);
-			}
+			appendRows(nextRows, complete);
 			state.folding.sort((left, right) => left.startLine - right.startLine);
-			return {
-				text: state.lines.map((line) => line.text).join('\n'),
-				lines: state.lines.slice(),
-				rowLine: state.rowLine,
-				foldingRanges: state.folding.slice()
-			};
+			return snapshot();
+		},
+		appendIncremental(nextRows: readonly EcucRow[], complete = false): SyntheticDocumentIncrement {
+			const startLine = state.lines.length;
+			const startFolding = state.folding.length;
+			appendRows(nextRows, complete);
+			const addedLines = state.lines.slice(startLine);
+			const addedFoldingRanges = state.folding.slice(startFolding);
+			const appendOnly = addedLines.every((line, index) => line.line === startLine + index + 1);
+			let completeDocument: SyntheticDocument | undefined;
+			if (complete) {
+				state.folding.sort((left, right) => left.startLine - right.startLine);
+				completeDocument = snapshot();
+			}
+			return { addedLines, addedFoldingRanges, appendOnly, ...(completeDocument ? { completeDocument } : {}) };
 		}
 	};
 }

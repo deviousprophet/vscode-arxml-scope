@@ -77,9 +77,17 @@ TypeScript fallback.
 
 - `documentRows` batches are revision-scoped (`revision`, `seq`, `last`); the page
   installs each contiguous prefix incrementally and resets only on a newer revision.
-  `parseProgress` (`revision`, `phase: 'rows' | 'ready'`, `rowsDone`, `rowsTotal?`)
-  drives the non-blocking status text and restarts the boot watchdog's ready timer
-  while rows keep arriving.
+  The webview coalesces accepted rows through `StreamRowsScheduler` into bounded
+  animation-frame slices (at most `STREAM_SLICE_ROWS`), appends only the new synthetic
+  lines at the model tail without restoring view state/rebuilding decorations or
+  folding, and pauses slices for a short idle window after local editor/details input
+  so typing, caret, selection and folds stay stable. Expensive derived refreshes
+  (conditions/details/decorations/folding/find) are deferred until idle or completion.
+  A row-indexed `documentPatch`/selection flushes queued slices through that row first;
+  a newer revision/document discards the old queue. `parseProgress`
+  (`revision`, `phase: 'rows' | 'ready'`, `rowsDone`, `rowsTotal?`) drives the
+  non-blocking status text, keeps progress visible until the final queued slice is
+  applied, and restarts the boot watchdog's ready timer while rows keep arriving.
 - Index notifications never repaint rows. The host posts `details`
   (`nodeId`, optional `definition`, optional `definitionCount`) only when the selected
   node's identity changes; the page updates that row's definition metadata in place.
